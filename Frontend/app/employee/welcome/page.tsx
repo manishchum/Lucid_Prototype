@@ -1181,8 +1181,8 @@ export default function EmployeeWelcome() {
                         <SelectValue placeholder="Select role" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="user">User Role</SelectItem>
-                        <SelectItem value="admin">Admin Role</SelectItem>
+                        <SelectItem value="user">User </SelectItem>
+                        <SelectItem value="admin">Admin </SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
