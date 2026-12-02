@@ -266,8 +266,8 @@ const FEATURE_DEFINITIONS: FeatureDefinition[] = [
   },
   {
     id: "voice_agent",
-    label: "Voice Agent",
-    description: "Enable Voice Agent on the employee welcome dashboard.",
+    label: "Voice Notes",
+    description: "Enable Voice Notes on the employee welcome dashboard.",
     category: "addon",
   },
   {

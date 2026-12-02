@@ -1210,7 +1210,7 @@ export default function EmployeeWelcome() {
                 <Button
                   onClick={() => router.push("/employee/voice-notes")}
                   className="h-10 w-10 shrink-0 rounded-[8px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white flex items-center justify-center"
-                  title="Open Voice Agent"
+                  title="Open Voice Notes"
                   size="icon"
                 >
                   <Mic className="h-5 w-5" />
