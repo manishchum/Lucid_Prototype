@@ -112,7 +112,7 @@ interface TrainingModule {
 const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL; 
 export default function EmployeesPage() {
   const router  = useRouter();
-  const { user, loading: authLoading, isAdmin, isSuperAdmin, userRoles, refreshProfile } = useAuth();
+  const { user, loading: authLoading, rolesLoaded, isAdmin, isSuperAdmin, userRoles, refreshProfile, canSwitchDemoRole, demoRoleMode } = useAuth();
   const { hasFeature, activeCompanyId, activeCompany, isDeveloperMode, addCompanyToContext, refreshCompanies } = useTenant();
   const isDeveloper = isDeveloperMode || (userRoles || []).some((r: string) => (r || '').toUpperCase() === 'DEVELOPER');
   const [admin, setAdmin] = useState<Admin | null>(null);
@@ -162,9 +162,13 @@ export default function EmployeesPage() {
   const bootstrapStarted = useRef(false);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !rolesLoaded) return;
     if (!user) {
       router.push("/login");
+      return;
+    }
+    if (canSwitchDemoRole && demoRoleMode === "user") {
+      router.push("/employee/welcome");
       return;
     }
 
@@ -172,7 +176,7 @@ export default function EmployeesPage() {
     bootstrapStarted.current = true;
 
     checkAdminAccess();
-  }, [authLoading, user?.email]);
+  }, [authLoading, rolesLoaded, user?.email, canSwitchDemoRole, demoRoleMode]);
 
   useEffect(() => {
     if (!effectiveCompanyId) return;
