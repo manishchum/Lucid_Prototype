@@ -7,6 +7,13 @@ import { auth } from "@/lib/firebase"
 import { createCacheKey, sharedDataClient } from "@/lib/data-client"
 import { fetchWithAuth, getFirebaseIdToken, isTransientNetworkError, invalidateCachedIdToken } from "@/lib/fetch-with-auth"
 import { getDeviceId } from "@/lib/device"
+import {
+  type DemoRoleMode,
+  isDemoRoleSwitchEligible,
+  getSavedDemoRole,
+  setSavedDemoRole,
+  clearSavedDemoRole,
+} from "@/lib/demo-role-switch"
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL
 const MANUAL_AUTH_STORAGE_KEY = "lucid:manual-auth-user"
@@ -59,6 +66,9 @@ interface AuthContextType {
   employeeData: any | null
   initialTenantData?: any | null
   initialNotificationsData?: any | null
+  canSwitchDemoRole: boolean
+  demoRoleMode: DemoRoleMode
+  setDemoRoleMode: (role: DemoRoleMode) => void
   login: (userData: any) => Promise<void>
   logout: (reason?: string) => Promise<void>
   refreshProfile: () => Promise<void>
@@ -78,6 +88,9 @@ const AuthContext = createContext<AuthContextType>({
   employeeData: null,
   initialTenantData: null,
   initialNotificationsData: null,
+  canSwitchDemoRole: false,
+  demoRoleMode: "user",
+  setDemoRoleMode: () => {},
   login: async () => {},
   logout: async () => {},
   refreshProfile: async () => {},
@@ -447,6 +460,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [employeeData, setEmployeeData] = useState<any | null>(null)
   const [initialTenantData, setInitialTenantData] = useState<any | null>(null)
   const [initialNotificationsData, setInitialNotificationsData] = useState<any | null>(null)
+  const [demoRoleMode, setDemoRoleModeState] = useState<DemoRoleMode>("user")
+
+  const demoIdentityKey = userId || employeeData?.user_id || user?.email || employeeData?.email || null
+  const canSwitchDemoRole = isDemoRoleSwitchEligible(
+    user?.email || employeeData?.email,
+    userId || employeeData?.user_id
+  )
+
+  useEffect(() => {
+    if (!canSwitchDemoRole || !demoIdentityKey) {
+      setDemoRoleModeState("user")
+      return
+    }
+    setDemoRoleModeState(getSavedDemoRole(demoIdentityKey))
+  }, [canSwitchDemoRole, demoIdentityKey])
+
+  const setDemoRoleMode = (role: DemoRoleMode) => {
+    setDemoRoleModeState(role)
+    if (demoIdentityKey) {
+      setSavedDemoRole(demoIdentityKey, role)
+    }
+  }
 
   // Hydrate cached browser session immediately after mount (before Firebase resolves)
   useEffect(() => {
@@ -1102,6 +1137,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsManager(false)
     setIsManagerofUsers(false)
     setRolesLoaded(false)
+    clearSavedDemoRole(demoIdentityKey)
+    setDemoRoleModeState("user")
 
     try {
       if (typeof BroadcastChannel !== "undefined") {
@@ -1156,22 +1193,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const effectiveUserRoles = canSwitchDemoRole
+    ? (demoRoleMode === "user" ? ["user"] : (isAdmin ? userRoles : ["admin"]))
+    : userRoles
+  const effectiveIsAdmin = canSwitchDemoRole ? demoRoleMode === "admin" : isAdmin
+  const effectiveIsSuperAdmin = canSwitchDemoRole ? (demoRoleMode === "admin" ? isSuperAdmin : false) : isSuperAdmin
+  const effectiveIsDeveloper = canSwitchDemoRole ? (demoRoleMode === "admin" ? isDeveloper : false) : isDeveloper
+  const effectiveIsManager = canSwitchDemoRole ? (demoRoleMode === "admin" ? isManager : false) : isManager
+  const effectiveIsManagerofUsers = canSwitchDemoRole ? (demoRoleMode === "admin" ? isManagerofUsers : false) : isManagerofUsers
+
   return (
     <AuthContext.Provider 
       value={{ 
         user, 
         loading, 
         rolesLoaded,
-        userRoles, 
-        isAdmin, 
-        isSuperAdmin,
-        isDeveloper,
-        isManager,
-        isManagerofUsers,
+        userRoles: effectiveUserRoles, 
+        isAdmin: effectiveIsAdmin, 
+        isSuperAdmin: effectiveIsSuperAdmin,
+        isDeveloper: effectiveIsDeveloper,
+        isManager: effectiveIsManager,
+        isManagerofUsers: effectiveIsManagerofUsers,
         userId, 
         employeeData, 
         initialTenantData,
         initialNotificationsData,
+        canSwitchDemoRole,
+        demoRoleMode,
+        setDemoRoleMode,
         login, 
         logout,
         refreshProfile
