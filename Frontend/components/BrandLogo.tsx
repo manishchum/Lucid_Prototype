@@ -20,7 +20,7 @@ export default function BrandLogo({
     return (
       <Link href={linkHref} className={`flex items-center gap-2.5 group w-fit ${className}`}>
         {/* EY Brand Logo */}
-        <div className="relative h-12 sm:h-14 md:h-16 w-auto flex-shrink-0 flex items-center">
+        <div className="relative h-16 sm:h-20 md:h-24 w-auto flex-shrink-0 flex items-center">
           <img
             src={eyLogoSrc}
             alt="EY Logo"
