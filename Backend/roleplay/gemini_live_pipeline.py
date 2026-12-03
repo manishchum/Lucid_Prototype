@@ -13,6 +13,7 @@ from websockets.asyncio.client import connect
 
 from config import GEMINI_API_KEY
 from utils.db import roleplay_db
+from roleplay.session_resume import clean_resume_transcript, build_resume_recap
 from utils.supabase_client import supabase_admin
 from ai.cost_calculator import CostCalculator
 from ai.types import UsageLog
@@ -121,11 +122,24 @@ async def run_gemini_live_loop(
 
     # Build prompt and sandwich with Indian accent instructions so context attenuation over long calls does not drift accent
     base_prompt = build_system_prompt_fn(scenario_context)
+
+    # Reconnect after a dropped connection: keep what was already said and tell the model to
+    # continue the same conversation instead of opening it again.
+    resume_mode = bool(scenario_context.get("resume"))
+    resume_seed = (
+        clean_resume_transcript(scenario_context.get("resume_transcript"), "avatar")
+        if resume_mode else []
+    )
+    if resume_mode:
+        base_prompt = base_prompt + build_resume_recap(resume_seed, "avatar")
+        log_event("[resume]", f"RESUMING session {session_id} with {len(resume_seed)} prior messages")
     full_system_prompt = f"{INDIAN_ACCENT_INSTRUCTION}\n\n{base_prompt}\n\n{INDIAN_ACCENT_INSTRUCTION}"
 
     log_event("🎙️", f"Starting session {session_id} | Model={model_code} | Voice={voice} | Accent=Indian English")
 
-    conversation_transcript: List[Dict[str, str]] = []
+    conversation_transcript: List[Dict[str, str]] = [
+        {**m, "timestamp": datetime.utcnow().isoformat()} for m in resume_seed
+    ]
     current_turn_bot_text: List[str] = []
     current_turn_user_text: List[str] = []
     realtime_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
@@ -209,7 +223,7 @@ async def run_gemini_live_loop(
 
             # 2. Trigger Opening Line if present
             initial_prompt_val = scenario_context.get("initial_prompt")
-            if initial_prompt_val and str(initial_prompt_val).strip():
+            if initial_prompt_val and str(initial_prompt_val).strip() and not resume_mode:
                 bot_is_speaking = True
                 ai_is_generating = True
                 opening_line = str(initial_prompt_val).strip()
@@ -395,6 +409,10 @@ async def run_gemini_live_loop(
                                     await websocket.send_json({"type": "speech_started"})
                             else:
                                 consecutive_speech_chunks = 0
+
+                        elif msg_type == "ping":
+                            # Client heartbeat: lets a silent/dead network be detected quickly.
+                            await websocket.send_json({"type": "pong"})
 
                         elif msg_type == "end_session":
                             flush_pending_turns()

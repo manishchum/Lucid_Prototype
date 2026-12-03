@@ -27,6 +27,12 @@ from utils.auth import (
 )
 
 from utils.db import roleplay_db
+from roleplay.session_resume import (
+    claim_session,
+    release_session,
+    clean_resume_transcript,
+    build_resume_recap,
+)
 from utils.db.permissions import check_user_permission
 from utils.supabase_client import supabase_admin
 from ai.model_manager import ModelManager
@@ -1627,6 +1633,9 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
             "employee_id":    auth_context.user_id,
             "session_id":     init_data.get("sessionId"),
             "voice_gender":   init_data.get("voiceGender", "female"),
+            # Reconnect after a dropped connection: same session id, transcript heard so far.
+            "resume":         bool(init_data.get("resume")),
+            "resume_transcript": init_data.get("resumeTranscript"),
         }
 
         logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
@@ -1663,6 +1672,11 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                 await websocket.close(code=1008)
                 return
             
+        # One live socket per session: a reconnect replaces the stale (likely dead) connection.
+        await claim_session(scenario_context.get("session_id"), websocket)
+        if scenario_context.get("resume"):
+            logger.info("[Realtime Resume] Resuming session %s", scenario_context.get("session_id"))
+
         # Determine feature key based on company subscription addons
         feature_key = "roleplay_realtime"
         company_id = getattr(auth_context, "company_id", None)
@@ -1721,6 +1735,15 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
         # ✅ FIX: Use additional_headers parameter with websockets library
 
+        # Reconnect: transcript from before the drop, and a recap so the model continues seamlessly.
+        resume_mode = bool(scenario_context.get("resume"))
+        resume_seed = (
+            clean_resume_transcript(scenario_context.get("resume_transcript"), "bot")
+            if resume_mode else []
+        )
+        resume_recap = build_resume_recap(resume_seed, "bot") if resume_mode else ""
+        scenario_context["_resume_seed"] = resume_seed
+
         async with connect(realtime_url, additional_headers=headers) as openai_ws:
             logger.info("[Realtime] ✅ Connected to OpenAI Realtime API")
 
@@ -1740,7 +1763,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                 "type": "session.update",
                 "session": {
                     "type": "realtime",
-                    "instructions": build_system_prompt(scenario_context),
+                    "instructions": build_system_prompt(scenario_context) + resume_recap,
                     "audio": {
                         "output": {
                             "voice": voice
@@ -1763,7 +1786,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
             # Trigger the opening greeting without overriding the session system prompt
             initial_prompt_val = scenario_context.get("initial_prompt")
-            if initial_prompt_val and str(initial_prompt_val).strip():
+            if initial_prompt_val and str(initial_prompt_val).strip() and not resume_mode:
                 # 1. Add a system message telling it to start WITH THE FULL PROMPT and speak the exact initial line
                 full_prompt = build_system_prompt(scenario_context)
                 opening_line = str(initial_prompt_val).strip()
@@ -1808,6 +1831,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                 "audio": msg.get("audio")
                             }))
 
+                        elif msg_type == "ping":
+                            # Client heartbeat: lets a silent/dead network be detected quickly.
+                            await websocket.send_json({"type": "pong"})
+
                         elif msg_type == "end_session":
                             final_transcript = []
                             for iid in item_ids_order:
@@ -1820,6 +1847,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                         })
                             if not final_transcript and conversation_transcript:
                                final_transcript = conversation_transcript
+                            final_transcript = resume_seed + final_transcript
                             conversation_transcript = final_transcript
 
                             logger.info(
@@ -2001,6 +2029,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
     finally:
         sid = scenario_context.get("session_id") if scenario_context else "unknown"
+        await release_session(sid, websocket)
 
         if realtime_model_config and (
             realtime_usage["total_tokens"] or sid != "unknown"
@@ -2058,7 +2087,11 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                     })
         if not final_transcript and conversation_transcript:
             final_transcript = conversation_transcript
-            
+        # Keep what was said before a reconnect (not re-sent by the provider).
+        _seed = scenario_context.get("_resume_seed") if scenario_context else None
+        if _seed and not (final_transcript and final_transcript[: len(_seed)] == _seed):
+            final_transcript = _seed + final_transcript
+
         logger.info(f"[Realtime] 🔌 Disconnected, session {sid}. Final backend transcript has {len(final_transcript)} messages.")
         if len(final_transcript) > 0:
             logger.info(f"[Realtime] Last message: {final_transcript[-1]['text'][:100]}")
