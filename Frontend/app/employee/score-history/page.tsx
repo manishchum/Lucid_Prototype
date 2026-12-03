@@ -1042,15 +1042,6 @@ return {
                                       </div>
 
                                       <div className="mt-8 space-y-8">
-                                        <div>
-                                          <h3 className="mb-4 text-lg font-bold text-slate-900">AI Feedback Summary</h3>
-                                          <AIFeedbackSections
-                                            feedback={
-                                              item.feedback?.replace("[Your Name]", "Lucid").replace("Dear Employee", `Dear ${employeeName || "Employee"}`) ||
-                                              "No feedback available."
-                                            }
-                                          />
-                                        </div>
                                         {item.question_feedback && (
                                           <div>
                                             <h3 className="mb-4 text-lg font-bold text-slate-900">Question-Specific Feedback</h3>
@@ -1063,6 +1054,15 @@ return {
                                             />
                                           </div>
                                         )}
+                                        <div>
+                                          <h3 className="mb-4 text-lg font-bold text-slate-900">AI Feedback Summary</h3>
+                                          <AIFeedbackSections
+                                            feedback={
+                                              item.feedback?.replace("[Your Name]", "Lucid").replace("Dear Employee", `Dear ${employeeName || "Employee"}`) ||
+                                              "No feedback available."
+                                            }
+                                          />
+                                        </div>
                                       </div>
                                     </div>
                                   );

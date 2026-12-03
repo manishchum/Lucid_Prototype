@@ -5,6 +5,14 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { DemoRoleMode } from "@/lib/demo-role-switch";
 import TaskDashboard from "@/components/task-manager/TaskDashboard";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
@@ -179,7 +187,7 @@ function mapBackendTasksToAssignedTasks(backendTasks: Task[]): AssignedTask[] {
 }
 
 export default function EmployeeWelcome() {
-  const { user, loading: authLoading, logout, employeeData, isAdmin, isSuperAdmin, isDeveloper, isManager } = useAuth();
+  const { user, loading: authLoading, logout, employeeData, isAdmin, isSuperAdmin, isDeveloper, isManager, canSwitchDemoRole, demoRoleMode, setDemoRoleMode } = useAuth();
   const { activeCompanyId, isDeveloperMode, hasFeature } = useTenant();
   const router = useRouter();
   const hasTaskManagementAccess = hasFeature(FEATURES.TASK_MANAGEMENT);
@@ -1157,6 +1165,28 @@ export default function EmployeeWelcome() {
                     ? `Welcome, ${employee.name.split(" ")[0]}`
                     : "Learner Dashboard"}
                 </h1>
+                {canSwitchDemoRole && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Role:
+                    </span>
+                    <Select
+                      value={demoRoleMode}
+                      onValueChange={(value) => setDemoRoleMode(value as DemoRoleMode)}
+                    >
+                      <SelectTrigger
+                        className="h-8 w-[150px] bg-white border-slate-200 text-xs font-medium text-slate-700 shadow-xs"
+                        aria-label="Switch demo role"
+                      >
+                        <SelectValue placeholder="Select role" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="user">User </SelectItem>
+                        <SelectItem value="admin">Admin </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
 
               </div>
             </div>
@@ -1180,7 +1210,7 @@ export default function EmployeeWelcome() {
                 <Button
                   onClick={() => router.push("/employee/voice-notes")}
                   className="h-10 w-10 shrink-0 rounded-[8px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white flex items-center justify-center"
-                  title="Open Voice Agent"
+                  title="Open Voice Notes"
                   size="icon"
                 >
                   <Mic className="h-5 w-5" />
