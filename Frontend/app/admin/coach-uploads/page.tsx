@@ -1489,8 +1489,8 @@ export default function CoachUploadsPage() {
   )
 
   return (
-    <div className="min-h-screen bg-background p-6 md:p-10 font-sans">
-      <div className="max-w-7xl mx-auto flex flex-col gap-8">
+    <div className="min-h-screen bg-background p-4 sm:p-6 md:p-10 font-sans overflow-x-hidden">
+      <div className="max-w-7xl mx-auto w-full min-w-0 flex flex-col gap-6 sm:gap-8">
 
         {/* Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
