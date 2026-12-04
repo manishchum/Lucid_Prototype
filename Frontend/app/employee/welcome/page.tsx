@@ -1155,7 +1155,7 @@ export default function EmployeeWelcome() {
         />
 
 
-        <div className="max-w-6xl mx-auto w-full">
+        <div className="max-w-6xl mx-auto w-full min-w-0 overflow-x-hidden">
           {/* Dashboard Header */}
           <div className="mb-2 md:mb-4 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
             <div className="flex items-center gap-3 sm:gap-4 min-w-0 w-full sm:w-auto">
@@ -1234,7 +1234,7 @@ export default function EmployeeWelcome() {
             </div>
           </div>
 
-        <div className="grid gap-2 md:gap-4">
+        <div className="grid gap-2 md:gap-4 min-w-0">
           {/* AI Performance Coach Banner Card */}
           {/* <Card className="rounded-[8px] border-none shadow-sm bg-gradient-to-r from-indigo-50/70 via-white to-purple-50/50 overflow-hidden border border-indigo-100/70">
             <CardContent className="p-4 sm:p-5">

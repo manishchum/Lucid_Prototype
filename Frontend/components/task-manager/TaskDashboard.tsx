@@ -79,7 +79,9 @@ export default function TaskDashboard({ assignedTasks, onStartCreateTask, userRo
   }
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed'>('active');
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'grid' : 'list'
+  );
   const [sortBy, setSortBy] = useState('title');
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
@@ -787,7 +789,7 @@ export default function TaskDashboard({ assignedTasks, onStartCreateTask, userRo
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
 
 
       <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm mb-4 space-y-4">
@@ -893,8 +895,8 @@ export default function TaskDashboard({ assignedTasks, onStartCreateTask, userRo
           )}
         </div>
       ) : (
-        <div className={viewMode === 'list' ? "bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden mb-6 overflow-x-auto" : ""}>
-          <div className={viewMode === 'list' ? "min-w-[900px]" : ""}>
+        <div className={viewMode === 'list' ? "bg-white rounded-3xl border border-gray-100 shadow-sm mb-6 overflow-x-auto w-full max-w-full" : "w-full min-w-0"}>
+          <div className={viewMode === 'list' ? "md:min-w-[900px]" : ""}>
             {viewMode === 'list' && (
               <div className={`grid ${userRole === 'admin' ? 'grid-cols-[3fr_2fr_3fr]' : 'grid-cols-[3fr_1fr_1fr_2fr_2fr]'} gap-4 px-6 py-4 border-b border-gray-100 text-[11px] font-bold text-[#64748B] uppercase tracking-wider bg-white`}>
                 <div>Task Name</div>
