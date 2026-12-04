@@ -91,7 +91,7 @@ export default function TaskCreatorWizard({
   const [dueTime, setDueTime] = useState<string>('23:59');
   const [strictDeadline, setStrictDeadline] = useState<boolean>(true);
 
-  const [recurrence, setRecurrence] = useState<'none' | 'every_2_days' | 'weekly' | 'monthly'>(
+  const [recurrence, setRecurrence] = useState<'none' | 'daily' | 'every_2_days' | 'weekly' | 'monthly'>(
     initialTask ? (initialTask.recurrence as any) || 'none' : 'none'
   );
 
@@ -1704,6 +1704,7 @@ className="border rounded-[8px] text-xs p-2"
                       <div className="grid grid-cols-2 gap-3">
                         {[
                           { id: 'none', label: 'One-time Task', desc: 'No recurrence pattern' },
+                          { id: 'daily', label: 'Daily Task', desc: 'Runs every day' },
                           { id: 'every_2_days', label: 'Every 2 Days', desc: 'Interval recurrence' },
                           { id: 'weekly', label: 'Weekly Repeat', desc: 'Runs every 7 days' },
                           { id: 'monthly', label: 'Monthly Repeat', desc: 'Runs every calendar month' }

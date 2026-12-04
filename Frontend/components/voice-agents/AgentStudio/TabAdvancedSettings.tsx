@@ -144,7 +144,6 @@ export const TabAdvancedSettings: React.FC<TabAdvancedSettingsProps> = ({ agent 
                   <span>Copy</span>
                 </button>
               </div>
-
               {!canEditPrompts && (
                 <div className="flex items-center gap-1.5 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
                   <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600" />

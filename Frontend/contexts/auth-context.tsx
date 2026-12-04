@@ -5,8 +5,15 @@ import { createContext, useContext, useEffect, useRef, useState } from "react"
 import { type User, onAuthStateChanged, signOut } from "firebase/auth"
 import { auth } from "@/lib/firebase"
 import { createCacheKey, sharedDataClient } from "@/lib/data-client"
-import { fetchWithAuth, getFirebaseIdToken } from "@/lib/fetch-with-auth"
+import { fetchWithAuth, getFirebaseIdToken, isTransientNetworkError, invalidateCachedIdToken } from "@/lib/fetch-with-auth"
 import { getDeviceId } from "@/lib/device"
+import {
+  type DemoRoleMode,
+  isDemoRoleSwitchEligible,
+  getSavedDemoRole,
+  setSavedDemoRole,
+  clearSavedDemoRole,
+} from "@/lib/demo-role-switch"
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL
 const MANUAL_AUTH_STORAGE_KEY = "lucid:manual-auth-user"
@@ -59,6 +66,9 @@ interface AuthContextType {
   employeeData: any | null
   initialTenantData?: any | null
   initialNotificationsData?: any | null
+  canSwitchDemoRole: boolean
+  demoRoleMode: DemoRoleMode
+  setDemoRoleMode: (role: DemoRoleMode) => void
   login: (userData: any) => Promise<void>
   logout: (reason?: string) => Promise<void>
   refreshProfile: () => Promise<void>
@@ -78,6 +88,9 @@ const AuthContext = createContext<AuthContextType>({
   employeeData: null,
   initialTenantData: null,
   initialNotificationsData: null,
+  canSwitchDemoRole: false,
+  demoRoleMode: "user",
+  setDemoRoleMode: () => {},
   login: async () => {},
   logout: async () => {},
   refreshProfile: async () => {},
@@ -217,7 +230,16 @@ const loadCachedFullProfile = async (
   if (!authUser?.email) return null
 
   // Check if a valid Firebase token exists before attempting to fetch
-  const token = await getFirebaseIdToken()
+  let token = ""
+  try {
+    token = await getFirebaseIdToken()
+  } catch (err: any) {
+    if (isTransientNetworkError(err)) {
+      console.warn("[auth-context] Profile fetch deferred due to network error obtaining token:", err?.message || err)
+      return undefined // Preserves existing cached profile
+    }
+    throw err
+  }
   if (!token) {
     return null
   }
@@ -345,6 +367,7 @@ const writeManualAuthUser = (user: AuthUserLike): void => {
 export const clearManualAuthUser = (): void => {
   if (typeof window === "undefined") return
   try {
+    invalidateCachedIdToken()
     window.sessionStorage.removeItem(MANUAL_AUTH_STORAGE_KEY)
     window.sessionStorage.removeItem(MANUAL_PROFILE_STORAGE_KEY)
     window.sessionStorage.removeItem(LAST_ACTIVE_STORAGE_KEY)
@@ -437,6 +460,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [employeeData, setEmployeeData] = useState<any | null>(null)
   const [initialTenantData, setInitialTenantData] = useState<any | null>(null)
   const [initialNotificationsData, setInitialNotificationsData] = useState<any | null>(null)
+  const [demoRoleMode, setDemoRoleModeState] = useState<DemoRoleMode>("user")
+
+  const demoIdentityKey = userId || employeeData?.user_id || user?.email || employeeData?.email || null
+  const canSwitchDemoRole = isDemoRoleSwitchEligible(
+    user?.email || employeeData?.email,
+    userId || employeeData?.user_id
+  )
+
+  useEffect(() => {
+    if (!canSwitchDemoRole || !demoIdentityKey) {
+      setDemoRoleModeState("user")
+      return
+    }
+    setDemoRoleModeState(getSavedDemoRole(demoIdentityKey))
+  }, [canSwitchDemoRole, demoIdentityKey])
+
+  const setDemoRoleMode = (role: DemoRoleMode) => {
+    setDemoRoleModeState(role)
+    if (demoIdentityKey) {
+      setSavedDemoRole(demoIdentityKey, role)
+    }
+  }
 
   // Hydrate cached browser session immediately after mount (before Firebase resolves)
   useEffect(() => {
@@ -661,6 +706,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               if (profile) {
                   writeCachedProfile(profile);
               }
+          } else {
+              // SWR revalidation: revalidate in background so newly created companies or role changes are reflected
+              loadCachedFullProfile(effectiveUser).then((freshProfile) => {
+                if (freshProfile) {
+                  writeCachedProfile(freshProfile);
+                  if (freshProfile.tenant) setInitialTenantData(freshProfile.tenant);
+                  if (freshProfile.notifications) setInitialNotificationsData(freshProfile.notifications);
+                }
+              }).catch(() => {});
           }
 
           if (profile !== undefined) {
@@ -942,15 +996,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    let wakeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleVisibilityChange = () => {
+      checkInactivity();
+      if (typeof document !== "undefined" && document.visibilityState === "visible" && auth?.currentUser) {
+        if (wakeDebounceTimer) clearTimeout(wakeDebounceTimer);
+        // Pre-warm/refresh token 300ms after tab wakes up so network sockets are ready
+        wakeDebounceTimer = setTimeout(() => {
+          if (document.visibilityState === "visible" && auth?.currentUser) {
+            getFirebaseIdToken().catch(() => {});
+          }
+        }, 300);
+      }
+    };
+
     const intervalId = setInterval(checkInactivity, 30_000);
     window.addEventListener("focus", checkInactivity);
-    document.addEventListener("visibilitychange", checkInactivity);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       activityEvents.forEach((evt) => window.removeEventListener(evt, recordActivity));
       clearInterval(intervalId);
+      if (wakeDebounceTimer) clearTimeout(wakeDebounceTimer);
       window.removeEventListener("focus", checkInactivity);
-      document.removeEventListener("visibilitychange", checkInactivity);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user?.uid]);
 
@@ -973,6 +1042,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasRegisteredSessionForUser = authUserObj.uid;
 
         // Invalidate stale cache for fresh login validation
+        invalidateCachedIdToken()
         sharedDataClient.invalidateByPrefix("v1|auth")
         if (typeof window !== "undefined") {
           window.sessionStorage.removeItem(MANUAL_PROFILE_STORAGE_KEY)
@@ -1067,6 +1137,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsManager(false)
     setIsManagerofUsers(false)
     setRolesLoaded(false)
+    clearSavedDemoRole(demoIdentityKey)
+    setDemoRoleModeState("user")
 
     try {
       if (typeof BroadcastChannel !== "undefined") {
@@ -1121,22 +1193,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const effectiveUserRoles = canSwitchDemoRole
+    ? (demoRoleMode === "user" ? ["user"] : (isAdmin ? userRoles : ["admin"]))
+    : userRoles
+  const effectiveIsAdmin = canSwitchDemoRole ? demoRoleMode === "admin" : isAdmin
+  const effectiveIsSuperAdmin = canSwitchDemoRole ? (demoRoleMode === "admin" ? isSuperAdmin : false) : isSuperAdmin
+  const effectiveIsDeveloper = canSwitchDemoRole ? (demoRoleMode === "admin" ? isDeveloper : false) : isDeveloper
+  const effectiveIsManager = canSwitchDemoRole ? (demoRoleMode === "admin" ? isManager : false) : isManager
+  const effectiveIsManagerofUsers = canSwitchDemoRole ? (demoRoleMode === "admin" ? isManagerofUsers : false) : isManagerofUsers
+
   return (
     <AuthContext.Provider 
       value={{ 
         user, 
         loading, 
         rolesLoaded,
-        userRoles, 
-        isAdmin, 
-        isSuperAdmin,
-        isDeveloper,
-        isManager,
-        isManagerofUsers,
+        userRoles: effectiveUserRoles, 
+        isAdmin: effectiveIsAdmin, 
+        isSuperAdmin: effectiveIsSuperAdmin,
+        isDeveloper: effectiveIsDeveloper,
+        isManager: effectiveIsManager,
+        isManagerofUsers: effectiveIsManagerofUsers,
         userId, 
         employeeData, 
         initialTenantData,
         initialNotificationsData,
+        canSwitchDemoRole,
+        demoRoleMode,
+        setDemoRoleMode,
         login, 
         logout,
         refreshProfile
