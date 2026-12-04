@@ -844,9 +844,9 @@ export default function EmployeesPage() {
           <Card>
           <Card className="bg-blue-50 border-blue-200">
             <CardContent className="py-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  <span className="text-blue-800 font-medium">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3">
+                  <span className="text-blue-800 font-medium text-sm sm:text-base">
                     {selectedUsers.length} user{selectedUsers.length !== 1 ? 's' : ''} selected
                   </span>
                   <Button
@@ -858,11 +858,11 @@ export default function EmployeesPage() {
                     Clear Selection
                   </Button>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     onClick={handleBulkAssignModules}
                     disabled={selectedUsers.length === 0}
-                    className="bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:pointer-events-none"
+                    className="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:pointer-events-none"
                   >
                     <BookOpen className="w-4 h-4 mr-2" />
                     Assign Sprints
