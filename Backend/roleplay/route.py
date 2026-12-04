@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 import httpx
@@ -138,6 +139,10 @@ class UpdateSessionRequest(BaseModel):
 class FinishSessionRequest(BaseModel):
     session_id: str
     messages: Optional[List[Dict[str, Any]]] = None
+    # Older mobile builds sent the transcript under this name; accept it so it is not dropped.
+    conversation_transcript: Optional[List[Dict[str, Any]]] = None
+    # Call length in seconds as measured by the client (what the learner saw on the timer).
+    duration_seconds: Optional[int] = None
     
 class AssessmentParameter(BaseModel):
     name: str
@@ -996,6 +1001,7 @@ async def generate_assessment(
     session_id: str,
     ctx: RoleplayContext = Depends(get_roleplay_context),
     client_messages: Optional[List[Dict[str, Any]]] = None,
+    client_duration_seconds: Optional[int] = None,
 ):
     try:
         logging.info("Assessment request for session_id=%s user_id=%s", session_id, ctx.user_id)
@@ -1050,8 +1056,10 @@ async def generate_assessment(
                         "conversation_transcript": messages,
                         "message_count": len(messages)
                     }).eq("id", session_id).execute()
-                await asyncio.to_thread(_backfill)
-                logging.info("Backfilled %d transcript messages to DB via supabase_admin", len(messages))
+                # Fire and forget: scoring does not depend on this write, so do not make the
+                # user wait a database round trip for it.
+                asyncio.create_task(asyncio.to_thread(_backfill))
+                logging.info("Backfilling %d transcript messages to DB in the background", len(messages))
             except Exception as ex:
                 logging.warning("Failed to backfill session transcript: %s", ex)
 
@@ -1103,7 +1111,9 @@ async def generate_assessment(
             user_talk_percent = 50.0
             ai_talk_percent = 50.0
 
-        duration_sec = session.get("duration_seconds")
+        # Prefer the length the client measured, then what the server recorded, then wall clock.
+        duration_sec = (client_duration_seconds if client_duration_seconds and client_duration_seconds > 0 else None) \
+            or session.get("duration_seconds")
         if not duration_sec and session.get("started_at"):
             try:
                 from datetime import timezone
@@ -1478,11 +1488,14 @@ async def finish_roleplay(
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
 
+    _t_finish = time.perf_counter()
     assessment_response = await generate_assessment(
         payload.session_id,
         ctx,
-        client_messages=payload.messages
+        client_messages=payload.messages or payload.conversation_transcript,
+        client_duration_seconds=payload.duration_seconds,
     )
+    logging.info("[Roleplay Finish] assessment generated in %.2fs", time.perf_counter() - _t_finish)
 
     if isinstance(assessment_response, JSONResponse):
         assessment_json = json.loads(
@@ -1493,32 +1506,42 @@ async def finish_roleplay(
 
     assessment = assessment_json["data"]
 
-    # Ensure assessment is saved in database if not already persisted
-    try:
-        existing = await asyncio.to_thread(roleplay_db.get_roleplay_assessment_by_session_id, payload.session_id)
-        if not existing or not existing.data:
-            finish_save_payload = {
-                "session_id": payload.session_id,
-                "employee_id": ctx.user_id,
-                "overall_score": assessment.get("overallScore", 0),
-                "summary": assessment.get("summary", ""),
-                "parameters": assessment.get("parameters", []),
-                "recommendations": assessment.get("recommendations", []),
-            }
-            if assessment.get("metrics"):
-                finish_save_payload["metrics"] = assessment["metrics"]
-            await asyncio.to_thread(roleplay_db.save_roleplay_assessment, finish_save_payload)
-            logging.info("Saved assessment in finish_roleplay for session %s", payload.session_id)
-    except Exception as save_err:
-        logging.warning("Error checking/saving assessment in finish_roleplay: %s", save_err)
+    # The assessment itself was already saved by generate_assessment. The safety-net save and
+    # the completed_at stamp are bookkeeping, so they run after the response is on its way
+    # instead of adding database round trips to the time the user waits.
+    async def _finish_bookkeeping():
+        try:
+            existing = await asyncio.to_thread(roleplay_db.get_roleplay_assessment_by_session_id, payload.session_id)
+            if not existing or not existing.data:
+                finish_save_payload = {
+                    "session_id": payload.session_id,
+                    "employee_id": ctx.user_id,
+                    "overall_score": assessment.get("overallScore", 0),
+                    "summary": assessment.get("summary", ""),
+                    "parameters": assessment.get("parameters", []),
+                    "recommendations": assessment.get("recommendations", []),
+                }
+                if assessment.get("metrics"):
+                    finish_save_payload["metrics"] = assessment["metrics"]
+                await asyncio.to_thread(roleplay_db.save_roleplay_assessment, finish_save_payload)
+                logging.info("Saved assessment in finish_roleplay for session %s", payload.session_id)
+        except Exception as save_err:
+            logging.warning("Error checking/saving assessment in finish_roleplay: %s", save_err)
+        try:
+            await asyncio.to_thread(
+                roleplay_db.update_roleplay_session,
+                payload.session_id,
+                {
+                    "completed_at": datetime.utcnow().isoformat(),
+                    **({"duration_seconds": payload.duration_seconds}
+                       if payload.duration_seconds and payload.duration_seconds > 0 else {}),
+                },
+            )
+        except Exception as upd_err:
+            logging.warning("Could not stamp completed_at for session %s: %s", payload.session_id, upd_err)
 
-    await asyncio.to_thread(
-        roleplay_db.update_roleplay_session,
-        payload.session_id,
-        {
-            "completed_at": datetime.utcnow().isoformat()
-        }
-    )
+    asyncio.create_task(_finish_bookkeeping())
+    logging.info("[Roleplay Finish] responding after %.2fs", time.perf_counter() - _t_finish)
 
     return {
         "success": True,
@@ -1576,7 +1599,11 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
         from utils.auth_bridge import get_service_supabase_client
         supabase_client = get_service_supabase_client()
-        resp = supabase_client.table('companies').select('subscription_addons').eq('company_id', auth_context.company_id).maybe_single().execute()
+        # Supabase calls are synchronous: run them in a worker thread so the event loop
+        # (other live calls, heartbeats) is not blocked while this one connects.
+        resp = await asyncio.to_thread(
+            lambda: supabase_client.table('companies').select('subscription_addons').eq('company_id', auth_context.company_id).maybe_single().execute()
+        )
         
         if not resp.data or "role_play" not in (resp.data.get('subscription_addons') or []):
             logger.warning("[Realtime Auth] ❌ Company does not have role_play addon")
@@ -1648,8 +1675,9 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
         )
         
         if scenario_context.get("session_id"):
-            session_result = roleplay_db.get_roleplay_session(
-                scenario_context["session_id"]
+            session_result = await asyncio.to_thread(
+                roleplay_db.get_roleplay_session,
+                scenario_context["session_id"],
             )
 
             if not session_result.data:
@@ -1682,7 +1710,8 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
         company_id = getattr(auth_context, "company_id", None)
         if company_id:
             try:
-                comp_resp = supabase_admin.table("companies").select("subscription_addons").eq("company_id", company_id).maybe_single().execute()
+                # Same row the auth check above already fetched: reuse it instead of a second round trip.
+                comp_resp = resp
                 if comp_resp.data and comp_resp.data.get("subscription_addons"):
                     addons = comp_resp.data.get("subscription_addons") or []
                     if "role_play_gemini" in addons:
@@ -1871,23 +1900,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                         "completed_at": datetime.utcnow().isoformat()
                                     }
 
-                                    # Calculate duration exactly like frontend did
-                                    if len(final_transcript) >= 2:
-                                        try:
-                                            start_time = datetime.fromisoformat(
-                                                final_transcript[0]["timestamp"].replace("Z", "+00:00")
-                                            )
-                                            end_time = datetime.fromisoformat(
-                                                final_transcript[-1]["timestamp"].replace("Z", "+00:00")
-                                            )
-
-                                            update_data["duration_seconds"] = int(
-                                                (end_time - start_time).total_seconds()
-                                            )
-                                        except Exception as e:
-                                            logger.warning(
-                                                f"[Realtime] Could not calculate duration: {e}"
-                                            )
+                                    # Real call length (connection start -> end), not first->last message.
+                                    update_data["duration_seconds"] = int(
+                                        asyncio.get_running_loop().time() - realtime_started_at
+                                    )
 
                                     roleplay_db.update_roleplay_session(session_id, update_data)
 
