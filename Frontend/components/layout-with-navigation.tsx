@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import EmployeeNavigation from "@/components/employee-navigation";
-import Footer from "@/components/Footer";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { NAV_PAGE_PREFIXES } from "@/components/nav/nav-config";
 import { SIDEBAR_WIDTH, SIDEBAR_WIDTH_ICON } from "@/components/nav/sidebar-width";
@@ -51,7 +50,6 @@ const LayoutWithNavigation = ({ children }: LayoutWithNavigationProps) => {
   }, [shouldShowNavigation, user, authLoading, router]);
 
   const isCoachPage = !!pathname?.startsWith('/coach');
-  const showFooter = !pathname?.startsWith('/admin/voice-agents');
 
   // --sidebar-width is read by fixed side panels and sticky bars inside the provider
   const providerStyle = {
@@ -84,7 +82,6 @@ const LayoutWithNavigation = ({ children }: LayoutWithNavigationProps) => {
         <div className="flex-1">
           {children}
         </div>
-        {showFooter && <Footer />}
       </div>
     );
   }
@@ -96,7 +93,6 @@ const LayoutWithNavigation = ({ children }: LayoutWithNavigationProps) => {
         <div className="flex-1">
           {children}
         </div>
-        {showFooter && <Footer />}
       </SidebarInset>
     </SidebarProvider>
   );

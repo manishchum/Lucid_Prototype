@@ -81,7 +81,6 @@ const EmployeeNavigation = () => {
   const displayUser = employeeData || authUser;
   const companyName: string = activeCompany?.name || displayUser?.company_name || 'Company';
   const userName: string = displayUser?.name || 'User';
-  const initials = displayUser?.name ? displayUser.name.split(' ').map((n: any) => n[0]).join('').slice(0, 2).toUpperCase() : 'U';
   const teamRaw = (employeeData as any)?.department ?? (employeeData as any)?.team_name ?? (employeeData as any)?.team;
   const teamLabel = typeof teamRaw === 'string' && teamRaw.trim() ? teamRaw.trim() : null;
 
@@ -257,7 +256,8 @@ const EmployeeNavigation = () => {
           <ProfileCard
             name={userName}
             email={displayUser?.email || ''}
-            initials={initials}
+            userId={(displayUser as any)?.user_id}
+            avatarUrl={(displayUser as any)?.avatar_url}
             roleLabel={access.roleLabel}
             company={companyName}
             team={teamLabel}
