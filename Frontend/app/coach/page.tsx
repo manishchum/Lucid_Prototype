@@ -1583,9 +1583,9 @@ export default function CoachPage() {
               </div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 pt-4 flex gap-5 overflow-hidden">
+            <div className="flex-1 min-h-0 pt-4 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden">
               {/* LEFT SUB-COLUMN: Scrollable Directory of Playbooks */}
-              <div className="w-64 sm:w-72 xl:w-80 shrink-0 h-full overflow-y-auto pr-1 space-y-2.5">
+              <div className="w-full md:w-72 xl:w-80 shrink-0 max-h-56 md:max-h-none md:h-full overflow-y-auto pr-1 space-y-2.5">
                 {filteredPlaybooks.map((pb) => {
                   const isSelected = pb.id === selectedPlaybook?.id
                   return (
