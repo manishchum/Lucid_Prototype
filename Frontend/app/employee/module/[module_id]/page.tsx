@@ -1510,6 +1510,7 @@ function ContentTransformer({
   const [selectedOption, setSelectedOption] = useState<'audio' | 'video' | 'chat' | 'flashcard' | 'flashcards' | 'mindmap' | 'roleplay' | 'infographic' | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const { employeeData } = useAuth();
   const [flashcardSections, setFlashcardSections] = useState<any[] | null>(null);
   const [flashcardLoading, setFlashcardLoading] = useState(false);
   const flashcardExportRef = useRef<(() => Promise<void>) | null>(null);
@@ -2273,6 +2274,7 @@ function ContentTransformer({
                             <FlashcardCards
                               sections={flashcardSections}
                               onExportReady={(fn) => { flashcardExportRef.current = fn; }}
+                              companyLogo={employeeData?.company_logo || employeeData?.company?.company_logo}
                             />
                           </div>
                         </div>
