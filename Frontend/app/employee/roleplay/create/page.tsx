@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card';
 import { Scenario } from '@/lib/roleplayApi';
 import { useAuth } from '@/contexts/auth-context';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
+import { useSidebarWidth } from '@/components/nav/sidebar-width';
 const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL;
 import { 
   insertCustomScenarioAPI, 
@@ -84,21 +85,9 @@ const CreateRoleplayComponent = () => {
   const [errors, setErrors] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [sidebarLeft, setSidebarLeft] = useState('280px');
+  const sidebarLeft = useSidebarWidth();
   const [userId, setUserId] = useState("");
   const [userCompanyId, setUserCompanyId] = useState("");
-
-  // Track sidebar width so the sticky bar starts after the nav
-  useEffect(() => {
-    const updateLeft = () => {
-      const width = getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim();
-      if (width) setSidebarLeft(width);
-    };
-    updateLeft();
-    const observer = new MutationObserver(updateLeft);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     if (!authLoading) {

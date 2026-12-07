@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { createCacheKey, sharedDataClient } from "@/lib/data-client";
 import { fetchWithAuth } from "@/lib/fetch-with-auth";
+import { SIDEBAR_WIDTH } from "@/components/nav/sidebar-width";
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 
@@ -130,7 +131,7 @@ export default function ModuleSideNav({ userId, currentModuleId, sprintModuleId,
       <div
         className="hidden lg:block lg:fixed lg:top-0 lg:h-screen lg:w-64 lg:bg-white lg:border-r lg:shadow-sm lg:z-20 lg:overflow-y-auto lg:transition-all lg:duration-300 lg:ease-in-out"
         style={{ 
-          left: "var(--sidebar-width, 17.5rem)",
+          left: `var(--sidebar-width, ${SIDEBAR_WIDTH})`,
           paddingTop: "4rem"
         }}
       >
@@ -150,7 +151,7 @@ export default function ModuleSideNav({ userId, currentModuleId, sprintModuleId,
       <div
         className="hidden lg:block lg:fixed lg:top-0 lg:h-screen lg:w-64 lg:bg-white lg:border-r lg:shadow-sm lg:z-20 lg:overflow-y-auto lg:transition-all lg:duration-300 lg:ease-in-out"
         style={{ 
-          left: "var(--sidebar-width, 17.5rem)",
+          left: `var(--sidebar-width, ${SIDEBAR_WIDTH})`,
           paddingTop: "4rem"
         }}
       >
@@ -166,7 +167,7 @@ export default function ModuleSideNav({ userId, currentModuleId, sprintModuleId,
     <div
       className="hidden lg:block lg:fixed lg:top-0 lg:h-screen lg:w-64 lg:bg-white lg:border-r lg:shadow-sm lg:z-20 lg:overflow-y-auto lg:transition-all lg:duration-300 lg:ease-in-out"
       style={{ 
-        left: "var(--sidebar-width, 17.5rem)",
+        left: `var(--sidebar-width, ${SIDEBAR_WIDTH})`,
         paddingTop: "4rem"
       }}
     >

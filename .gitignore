@@ -27,3 +27,5 @@ references/*
 KT_Handover/
 Tesseract-OCR/
 /Tesseract-OCR/
+
+.mcp.json
