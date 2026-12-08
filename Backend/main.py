@@ -450,6 +450,9 @@ app.include_router(connectors_router)
 app.include_router(rbac_router)
 app.include_router(audit_logs_router)
 
+from interactive_video.route import router as interactive_video_router
+app.include_router(interactive_video_router)
+
 
 if __name__ == "__main__":
     import uvicorn

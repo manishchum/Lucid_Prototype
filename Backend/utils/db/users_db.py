@@ -291,6 +291,8 @@ async def get_users_by_company(
             employment_status,
             function_id,
             sub_function_id,
+            cost_center,
+            sub_unit,
             is_active,
             created_at
             '''
