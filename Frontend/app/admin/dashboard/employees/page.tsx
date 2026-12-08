@@ -143,6 +143,8 @@ export default function EmployeesPage() {
   // Filter states
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFunction, setSelectedFunction] = useState<string>('all');
+  const [selectedCostCenter, setSelectedCostCenter] = useState<string>('all');
+  const [selectedSubUnit, setSelectedSubUnit] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedRole, setSelectedRole] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('name-asc');
@@ -187,6 +189,8 @@ export default function EmployeesPage() {
     setSelectedSubFunctions([]);
     setSelectedFunction('all');
     setSelectedRole('all');
+    setSelectedCostCenter('all');
+    setSelectedSubUnit('all');
     setSelectedStatus('all');
     setSearchTerm('');
     setCurrentPage(1);
@@ -481,6 +485,12 @@ export default function EmployeesPage() {
     if (selectedRole && selectedRole !== 'all') {
       filtered = filtered.filter(user => user.role?.name === selectedRole);
     }
+    if (selectedCostCenter && selectedCostCenter !== 'all') {
+      filtered = filtered.filter(user => (user as any).cost_center === selectedCostCenter);
+    }
+    if (selectedSubUnit && selectedSubUnit !== 'all') {
+      filtered = filtered.filter(user => (user as any).sub_unit === selectedSubUnit);
+    }
 
     let sorted = [...filtered];
     if (sortBy === 'name-asc') {
@@ -593,6 +603,8 @@ export default function EmployeesPage() {
     setSelectedFunction('all');
     setSelectedStatus('all');
     setSelectedRole('all');
+    setSelectedCostCenter('all');
+    setSelectedSubUnit('all');
     setSelectedFunctions([]);
     setSelectedSubFunctions([]);
     setSortBy('name-asc');
@@ -711,7 +723,7 @@ export default function EmployeesPage() {
     return await res.json();
   };
 
-  if (loading) {
+  if (loading || authLoading || (!admin && !error)) {
     return (
       showLoadingProgress
         ? <LoadingProgress label="Loading employees..." progress={loadingProgress} />
@@ -1063,6 +1075,42 @@ export default function EmployeesPage() {
                           {roles.map((role) => (
                             <SelectItem key={role.role_id} value={role.name}>
                               {role.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Cost Center Filter */}
+                    <div>
+                      <Label htmlFor="cost-center-filter">Cost Center</Label>
+                      <Select value={selectedCostCenter} onValueChange={setSelectedCostCenter}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="All Cost Centers" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Cost Centers</SelectItem>
+                          {Array.from(new Set(users.map((u: any) => u.cost_center).filter(Boolean))).map((cc: any) => (
+                            <SelectItem key={cc} value={cc}>
+                              {cc}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Sub Unit Filter */}
+                    <div>
+                      <Label htmlFor="sub-unit-filter">Sub Unit</Label>
+                      <Select value={selectedSubUnit} onValueChange={setSelectedSubUnit}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="All Sub Units" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Sub Units</SelectItem>
+                          {Array.from(new Set(users.map((u: any) => u.sub_unit).filter(Boolean))).map((su: any) => (
+                            <SelectItem key={su} value={su}>
+                              {su}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1769,7 +1817,7 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       // Create headers for the upload template
       const headers = [
-        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number"
+        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number", "Cost Center", "Sub Unit"
       ];
       
       // Create valid functions dictionary sheet
@@ -1916,9 +1964,9 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       for (const row of dataRows) {
         setUploadProgress(prev => ({ ...prev, current: prev.current + 1 }));
-        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number
+        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number, Cost Center, Sub Unit
         if (row.length < 2 || !row[0]) continue; // Need at least Email and Name
-        const [email, name, department, subDepartment, position, phone] = row.map(cell => cell ? String(cell).trim() : '');
+        const [email, name, department, subDepartment, position, phone, costCenter, subUnit] = row.map(cell => cell ? String(cell).trim() : '');
         
         console.log(`[Bulk Upload] Processing row for: ${email}`);
         
@@ -1970,6 +2018,8 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
                 sub_function_id: subFunctionId,
                 position: position || null,
                 phone: phone ? String(phone) : null,
+                cost_center: costCenter || null,
+                sub_unit: subUnit || null,
                 hire_date: new Date().toISOString().split('T')[0]
               })
             });
@@ -2183,6 +2233,8 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
     employment_status: 'ACTIVE',
     phone: '',
     position: '',
+    cost_center: '',
+    sub_unit: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -2653,6 +2705,8 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
           function_id: formData.function_id || null,
           sub_function_id: formData.sub_function_id || null,
           position: formData.position || null,
+          cost_center: formData.cost_center?.trim() || null,
+          sub_unit: formData.sub_unit?.trim() || null,
           phone: formData.phone || null,
           hire_date: new Date().toISOString().split('T')[0]
         })
@@ -3075,6 +3129,28 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
                   value={formData.position}
                   onChange={handleInputChange}
                   placeholder="e.g., Software Engineer, Manager"
+                />
+              </div>
+              <div>
+                <Label htmlFor="cost_center">Cost Center</Label>
+                <Input
+                  id="cost_center"
+                  name="cost_center"
+                  type="text"
+                  value={formData.cost_center || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., CCC101"
+                />
+              </div>
+              <div>
+                <Label htmlFor="sub_unit">Sub Unit</Label>
+                <Input
+                  id="sub_unit"
+                  name="sub_unit"
+                  type="text"
+                  value={formData.sub_unit || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., Unit A"
                 />
               </div>
               <div>
@@ -4176,6 +4252,8 @@ function UpdateEmployeeModal({
     employment_status: 'ACTIVE',
     phone: '',
     position: '',
+    cost_center: '',
+    sub_unit: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -4233,6 +4311,8 @@ function UpdateEmployeeModal({
         employment_status: employee.employment_status || 'ACTIVE',
         phone: employee.phone || '',
         position: employee.position || '',
+        cost_center: (employee as any).cost_center || '',
+        sub_unit: (employee as any).sub_unit || '',
         selected_roles: []
       });
     }
@@ -4402,6 +4482,8 @@ function UpdateEmployeeModal({
           function_id: formData.function_id || null,
           sub_function_id: formData.sub_function_id || null,
           position: formData.position || null,
+          cost_center: formData.cost_center?.trim() || null,
+          sub_unit: formData.sub_unit?.trim() || null,
           phone: formData.phone || null,
           employment_status: formData.employment_status || 'ACTIVE'
         })
@@ -4714,6 +4796,28 @@ function UpdateEmployeeModal({
                   value={formData.position}
                   onChange={handleInputChange}
                   placeholder="e.g., Software Engineer, Manager"
+                />
+              </div>
+              <div>
+                <Label htmlFor="cost_center">Cost Center</Label>
+                <Input
+                  id="cost_center"
+                  name="cost_center"
+                  type="text"
+                  value={formData.cost_center || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., CCC101"
+                />
+              </div>
+              <div>
+                <Label htmlFor="sub_unit">Sub Unit</Label>
+                <Input
+                  id="sub_unit"
+                  name="sub_unit"
+                  type="text"
+                  value={formData.sub_unit || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., Unit A"
                 />
               </div>
               <div>
