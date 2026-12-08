@@ -1,6 +1,7 @@
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 import bcrypt
+from utils.avatars import ensure_avatar
 from ..supabase_client import supabase
 from ..auth_bridge import get_service_supabase_client
 from .permissions import check_user_permission, check_company_access
@@ -100,7 +101,7 @@ async def get_user_by_email(requesting_user_id: Optional[str], email: str, auth_
             .select(
                 'user_id, company_id, name, email, phone, position, hire_date, '
                 'employment_status, function_id, sub_function_id, manager_id, avatar_url, '
-                'last_login, login_count, is_active, password, created_at, updated_at'
+                'last_login, login_count, is_active, created_at, updated_at'
             )
             .eq('email', email)
             .limit(1)
@@ -159,7 +160,7 @@ async def get_user_by_phone(requesting_user_id: Optional[str], phone: str, auth_
         resp = (
             query_client
             .table("users")
-            .select("user_id, email, name, company_id, manager_id, position, phone, avatar_url, employment_status, hire_date, last_login, login_count, is_active, created_at, updated_at, password, title_id, function_id, sub_function_id, ready_status, email_unsubscribed, unsubscribed_at, firebase_uid, fcm_token")
+            .select("user_id, email, name, company_id, manager_id, position, phone, avatar_url, employment_status, hire_date, last_login, login_count, is_active, created_at, updated_at, title_id, function_id, sub_function_id, ready_status, email_unsubscribed, unsubscribed_at, firebase_uid, fcm_token")
             .eq("phone", normalized_phone)
             .limit(1)
             .execute()
@@ -469,6 +470,7 @@ async def create_user(
             ).decode('utf-8')
             user_data['password'] = hashed_password
 
+        ensure_avatar(user_data)
         response = service_client.table("users").insert(user_data).execute()
 
         # ------------------------------
@@ -573,6 +575,7 @@ async def create_user_signup(
             ).decode('utf-8')
             user_data['password'] = hashed_password
 
+        ensure_avatar(user_data)
         response = supabase.table('users').insert(user_data).execute()
         return {"data": response.data, "error": None}
     except Exception as e:
@@ -592,40 +595,44 @@ async def update_user(
     try:
         db = get_service_supabase_client()
 
-        # Get target user's company without raising on 0 rows.
-        target_user = db.table('users').select('company_id').eq(
-            'user_id', target_user_id
-        ).maybe_single().execute()
-
-        if not target_user.data:
-            return {"data": None, "error": "User not found"}
-
-        target_company = target_user.data.get('company_id')
-
-        # Check if user is updating themselves
+        self_editable_fields = {'name', 'email', 'phone', 'position', 'profile_picture', 'avatar_url'}
         is_self_update = requesting_user_id == target_user_id
 
-        # Check if requesting user is an admin
-        is_admin = await check_user_permission(requesting_user_id, 'company_admin')
+        if is_self_update and set(updates.keys()).issubset(self_editable_fields):
+            # Fast path: a self-edit of ordinary fields is allowed for every role, so skip the
+            # target lookup and the admin check (2 sequential DB round trips). The company id
+            # for cache invalidation is read from the updated row below.
+            target_company = None
+        else:
+            # Get target user's company without raising on 0 rows.
+            target_user = db.table('users').select('company_id').eq(
+                'user_id', target_user_id
+            ).maybe_single().execute()
 
-        if is_self_update and not is_admin:
-            # Non-admin users can only update certain fields for themselves
-            allowed_fields = {'name', 'email', 'phone', 'position', 'profile_picture'}
-            if not set(updates.keys()).issubset(allowed_fields):
+            if not target_user.data:
+                return {"data": None, "error": "User not found"}
+
+            target_company = target_user.data.get('company_id')
+
+            # Check if requesting user is an admin
+            is_admin = await check_user_permission(requesting_user_id, 'company_admin')
+
+            if is_self_update and not is_admin:
+                # Non-admin users can only update certain fields for themselves
                 return {
                     "data": None,
-                    "error": "Can only update name, email, phone, position, profile_picture for yourself"
+                    "error": "Can only update name, email, phone, position, profile_picture, avatar_url for yourself"
                 }
-        elif not is_self_update:
-            # Updating someone else - must be company_admin in same company
-            has_access = await check_company_access(requesting_user_id, target_company)
+            elif not is_self_update:
+                # Updating someone else - must be company_admin in same company
+                has_access = await check_company_access(requesting_user_id, target_company)
 
-            if not is_admin or not has_access:
-                return {
-                    "data": None,
-                    "error": "Permission denied: Only company admins can update other users"
-                }
-        # If is_self_update and is_admin, allow all fields (no restrictions)
+                if not is_admin or not has_access:
+                    return {
+                        "data": None,
+                        "error": "Permission denied: Only company admins can update other users"
+                    }
+            # If is_self_update and is_admin, allow all fields (no restrictions)
 
         response = db.table('users').update(updates).eq(
             'user_id', target_user_id
@@ -634,6 +641,9 @@ async def update_user(
         updated = response.data[0] if isinstance(response.data, list) and response.data else response.data
         if not updated:
             return {"data": None, "error": "User not found or no changes applied"}
+
+        if target_company is None and isinstance(updated, dict):
+            target_company = updated.get('company_id')
 
         try:
             from utils.redis_client import (

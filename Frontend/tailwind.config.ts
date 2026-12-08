@@ -30,6 +30,14 @@ const config: Config = {
   				DEFAULT: 'hsl(var(--popover))',
   				foreground: 'hsl(var(--popover-foreground))'
   			},
+
+			// Lucid brand blue (navigation, avatars, selected and hover states)
+			lucid: {
+				DEFAULT: '#3B66F5',
+				soft: '#EEF3FF',
+				softer: '#E0E9FF',
+				pressed: '#E3EBFF'
+			},
 			primary: {
 				DEFAULT: 'var(--primary)',
 				foreground: 'hsl(var(--primary-foreground))'
