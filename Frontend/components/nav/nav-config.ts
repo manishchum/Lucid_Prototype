@@ -1,7 +1,6 @@
 import {
   BarChart3, Users, Upload, Building2, CheckCircle2, ListChecks, TrendingUp, Zap, UsersRound,
-  Briefcase, Award, Sparkles, Headset, Send, AudioLines, Mic, Folder, Database, BookOpen, Dumbbell,
-  Trophy, ChartNoAxesColumnIncreasing, Inbox, Hammer, Truck, Gauge, ShieldCheck, Target, Rocket,
+  Briefcase, Award, Sparkles, Headset, Send, AudioLines, Mic, Folder, Database, FileText, ShieldCheck,
   Settings as SettingsIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -9,9 +8,7 @@ import { FEATURES } from "@/contexts/tenant-context";
 import type { NavContext } from "./use-nav-access";
 
 // ---------------------------------------------------------------------
-// Navigation story: Lucid turns a company's own knowledge into rep performance.
-//   Learner loop:  Learn -> Practice -> Prove -> Grow
-//   Manage block:  Capture -> Build -> Deliver -> Measure   (managers and above)
+// Sidebar menu: plain rows for everyone, then Console and KPI groups for managers and above.
 // This file is data only. Add, rename or move a page here; the sidebar renders it.
 // A group with more than one visible page is collapsible; with exactly one it
 // flattens into a direct row (see resolveEntries).
@@ -53,111 +50,51 @@ export type NavGroup = {
 
 export const isParent = (node: NavNode): node is NavParent => 'children' in node;
 
-// ---- Learner loop -------------------------------------------------------
+// ---- Menu -----------------------------------------------------------------
+/** A single page shown as a plain top-level row (no group around it). */
+const row = (item: NavItem): NavGroup => ({ key: item.key, title: item.label, icon: item.icon, hint: '', items: [item] });
+
+/** Rows for everyone, in order. */
 export const learnerGroups: NavGroup[] = [
-  {
-    key: 'learn',
-    title: 'Learn',
-    icon: BookOpen,
-    hint: 'Build knowledge',
-    items: [
-      { key: 'library', label: 'Knowledge Library', icon: Folder, href: '/admin/content-library' },
-    ],
-  },
-  {
-    key: 'practice',
-    title: 'Practice',
-    icon: Dumbbell,
-    hint: 'Rehearse real conversations',
-    items: [
-      { key: 'roleplay', label: 'Role-Play', icon: Headset, href: '/employee/roleplay', visibleWhen: (c) => c.hasFeature(FEATURES.ROLE_PLAY) },
-      { key: 'pitch-lab', label: 'Pitch Lab', icon: Mic, href: '/employee/voice-notes' },
-      { key: 'coach', label: 'Yukti · AI Coach', icon: Sparkles, href: COACH_HREF, visibleWhen: (c) => c.hasFeature(FEATURES.AI_COACH) },
-    ],
-  },
-  {
-    key: 'prove',
-    title: 'Prove',
-    icon: Trophy,
-    hint: 'See your progress',
-    items: [
-      { key: 'progress', label: 'My Progress', icon: TrendingUp, href: '/employee/score-history', visibleWhen: (c) => c.hasFeature(FEATURES.REPORTS) },
-      { key: 'arena', label: 'Leaderboard', icon: Zap, href: '/employee/gamified-arena', visibleWhen: (c) => c.hasFeature(FEATURES.GAMIFICATION) },
-    ],
-  },
-  {
-    key: 'grow',
-    title: 'Grow',
-    icon: ChartNoAxesColumnIncreasing,
-    hint: 'Chart your career',
-    items: [
-      { key: 'career-paths', label: 'Career Paths', icon: Award, href: '/employee/skill-upgrade', visibleWhen: (c) => c.hasFeature(FEATURES.SPRINTVERSE) },
-    ],
-  },
+  row({ key: 'arena', label: 'Arena', icon: Zap, href: '/employee/gamified-arena', visibleWhen: (c) => c.hasFeature(FEATURES.GAMIFICATION) }),
+  row({ key: 'reports', label: 'Reports', icon: FileText, href: '/employee/score-history', visibleWhen: (c) => c.hasFeature(FEATURES.REPORTS) }),
+  row({ key: 'library', label: 'Content Library', icon: Folder, href: '/admin/content-library' }),
+  row({ key: 'sprint-verse', label: 'SprintVerse', icon: Award, href: '/employee/skill-upgrade', visibleWhen: (c) => c.hasFeature(FEATURES.SPRINTVERSE) }),
+  row({ key: 'roleplay', label: 'Role-Play', icon: Headset, href: '/employee/roleplay', visibleWhen: (c) => c.hasFeature(FEATURES.ROLE_PLAY) }),
+  row({ key: 'voice-notes', label: 'Voice Notes', icon: Mic, href: '/employee/voice-notes' }),
+  row({ key: 'coach', label: 'AI Coach', icon: Sparkles, href: COACH_HREF, visibleWhen: (c) => c.hasFeature(FEATURES.AI_COACH) }),
 ];
 
-// ---- Manage block (managers and above) ----------------------------------
+/** Console and KPI: collapsible groups (managers and above). */
 export const managerGroups: NavGroup[] = [
   {
-    key: 'capture',
-    title: 'Capture',
-    icon: Inbox,
-    hint: 'Bring company knowledge in',
-    items: [
-      { key: 'data-points', label: 'Data Points', icon: Database, href: '/admin/coach-uploads', visibleWhen: (c) => c.isAdminTier && c.hasFeature(FEATURES.AI_COACH) },
-    ],
-  },
-  {
-    key: 'build',
-    title: 'Build',
-    icon: Hammer,
-    hint: 'Turn knowledge into training',
-    items: [
-      { key: 'sprint-studio', label: 'Sprint Studio', icon: Upload, href: '/admin/dashboard/uploads', visibleWhen: (c) => c.isAdminTier },
-      { key: 'path-builder', label: 'Path Builder', icon: Briefcase, href: '/admin/career-journeys', visibleWhen: (c) => c.isAdminTier },
-      { key: 'voice-agents', label: 'Voice Agent Studio', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => c.isAdminTier },
-      { key: 'review-queue', label: 'Review Queue', icon: CheckCircle2, href: '/admin/dashboard/human-in-the-loop', visibleWhen: (c) => c.isAdminTier },
-    ],
-  },
-  {
-    key: 'deliver',
-    title: 'Deliver',
-    icon: Truck,
-    hint: 'Get it to the right people',
-    items: [
-      { key: 'assignments', label: 'Assign Sprints', icon: Users, href: '/admin/dashboard/employees', visibleWhen: (c) => c.isAdminTier },
-      { key: 'tasks', label: 'Tasks', icon: ListChecks, href: '/task-manager', visibleWhen: (c) => c.hasFeature(FEATURES.TASK_MANAGEMENT) },
-      { key: 'dispatch', label: 'Nudges & Delivery', icon: Send, href: '/admin/dashboard/dispatch-center', visibleWhen: (c) => c.isAdminTier },
-    ],
-  },
-  {
-    key: 'measure',
-    title: 'Measure',
-    icon: Gauge,
-    hint: 'Prove the impact',
-    items: [
-      { key: 'team-performance', label: 'Team Performance', icon: BarChart3, href: MANAGE_HOME_HREF },
-      {
-        key: 'kpi',
-        label: 'KPI',
-        icon: Target,
-        visibleWhen: (c) => c.showKpi,
-        children: [
-          { key: 'kpi-impact', label: 'KPI Impact', icon: TrendingUp, href: '/kpi/intelligence' },
-          { key: 'kpi-setup', label: 'KPI Setup', icon: SettingsIcon, href: '/kpi/configuration' },
-          { key: 'kpi-turbo', label: 'KPI TurboCharge', icon: Rocket, href: '/kpi/turbocharge' },
-          { key: 'workforce', label: 'Workforce Overview', icon: UsersRound, href: '/kpi/workforce-overview' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'admin',
-    title: 'Admin',
+    key: 'console',
+    title: 'Console',
     icon: ShieldCheck,
-    hint: 'Platform access',
+    hint: 'Manage your platform',
     items: [
+      { key: 'analytics', label: 'Analytics', icon: BarChart3, href: MANAGE_HOME_HREF },
       { key: 'company-access', label: 'Company Access', icon: Building2, href: '/admin/dashboard/company-access', visibleWhen: (c) => c.isDeveloper },
+      { key: 'tasks', label: 'Task Management', icon: ListChecks, href: '/task-manager', visibleWhen: (c) => c.hasFeature(FEATURES.TASK_MANAGEMENT) },
+      { key: 'assignments', label: 'Assign Sprints', icon: Users, href: '/admin/dashboard/employees', visibleWhen: (c) => c.isAdminTier },
+      { key: 'sprint-manager', label: 'Sprint Manager', icon: Upload, href: '/admin/dashboard/uploads', visibleWhen: (c) => c.isAdminTier },
+      { key: 'voice-agents', label: 'Voice Agents', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => c.isAdminTier },
+      { key: 'data-points', label: 'Coach Ingestion', icon: Database, href: '/admin/coach-uploads', visibleWhen: (c) => c.isAdminTier && c.hasFeature(FEATURES.AI_COACH) },
+      { key: 'review-queue', label: 'Expert in the Loop', icon: CheckCircle2, href: '/admin/dashboard/human-in-the-loop', visibleWhen: (c) => c.isAdminTier },
+      { key: 'path-builder', label: '+SprintVerse', icon: Briefcase, href: '/admin/career-journeys', visibleWhen: (c) => c.isAdminTier },
+      { key: 'dispatch', label: 'Dispatch Center', icon: Send, href: '/admin/dashboard/dispatch-center', visibleWhen: (c) => c.isAdminTier },
+    ],
+  },
+  {
+    key: 'kpi',
+    title: 'KPI',
+    icon: TrendingUp,
+    hint: 'Measure impact',
+    items: [
+      { key: 'kpi-intelligence', label: 'KPI Intelligence', icon: TrendingUp, href: '/kpi/intelligence', visibleWhen: (c) => c.showKpi },
+      { key: 'kpi-configuration', label: 'KPI Configuration', icon: SettingsIcon, href: '/kpi/configuration', visibleWhen: (c) => c.showKpi },
+      { key: 'kpi-turbo', label: 'KPI TurboCharge', icon: Zap, href: '/kpi/turbocharge', visibleWhen: (c) => c.showKpi },
+      { key: 'workforce', label: 'Workforce Overview', icon: UsersRound, href: '/kpi/workforce-overview', visibleWhen: (c) => c.showKpi },
     ],
   },
 ];
@@ -191,7 +128,7 @@ export function resolveEntries(groups: NavGroup[], ctx: NavContext): NavEntry[] 
     if (items.length === 0) continue;
     const only = items[0];
     if (items.length === 1 && !isParent(only)) {
-      entries.push({ kind: 'link', key: group.key, item: only, icon: group.icon, title: `${group.title}: ${group.hint}` });
+      entries.push({ kind: 'link', key: group.key, item: only, icon: group.icon, title: group.hint ? `${group.title}: ${group.hint}` : group.title });
     } else {
       entries.push({ kind: 'group', group: { ...group, items } });
     }
