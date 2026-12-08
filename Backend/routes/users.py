@@ -146,6 +146,8 @@ class CreateUserRequest(BaseModel):
     title_id: Optional[str] = None
     function_id: Optional[str] = None
     sub_function_id: Optional[str] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -159,7 +161,11 @@ class UpdateUserRequest(BaseModel):
     title_id: Optional[str] = None
     function_id: Optional[str] = None
     sub_function_id: Optional[str] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
     ready_status: Optional[bool] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
 
 
 class AssignRoleRequest(BaseModel):
