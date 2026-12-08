@@ -13,7 +13,10 @@ from websockets.asyncio.client import connect
 
 from config import GEMINI_API_KEY
 from utils.db import roleplay_db
-from roleplay.session_resume import clean_resume_transcript, build_resume_recap
+from roleplay.session_resume import (
+    resolve_resume_seed, build_resume_recap, TranscriptCheckpointer,
+    is_session_superseded, save_transcript_monotonic,
+)
 from utils.supabase_client import supabase_admin
 from ai.cost_calculator import CostCalculator
 from ai.types import UsageLog
@@ -127,8 +130,10 @@ async def run_gemini_live_loop(
     # Reconnect after a dropped connection: keep what was already said and tell the model to
     # continue the same conversation instead of opening it again.
     resume_mode = bool(scenario_context.get("resume"))
+    # Seed from the transcript the server checkpointed for this (already authorized) session; the
+    # client-supplied one is only a fallback when nothing is stored.
     resume_seed = (
-        clean_resume_transcript(scenario_context.get("resume_transcript"), "avatar")
+        await resolve_resume_seed(session_id, scenario_context.get("resume_transcript"), "avatar")
         if resume_mode else []
     )
     if resume_mode:
@@ -139,8 +144,21 @@ async def run_gemini_live_loop(
     log_event("🎙️", f"Starting session {session_id} | Model={model_code} | Voice={voice} | Accent=Indian English")
 
     conversation_transcript: List[Dict[str, str]] = [
-        {**m, "timestamp": datetime.utcnow().isoformat()} for m in resume_seed
+        {"timestamp": datetime.utcnow().isoformat(), **m} for m in resume_seed
     ]
+    # Persist the transcript as turns complete so a dropped call can be resumed from the server's copy.
+    async def _close_superseded():
+        try:
+            await websocket.close(code=1000)
+        except Exception:
+            pass
+
+    checkpointer = TranscriptCheckpointer(
+        session_id,
+        lambda: list(conversation_transcript),
+        is_superseded=lambda: is_session_superseded(websocket),
+        on_superseded=_close_superseded,
+    )
     current_turn_bot_text: List[str] = []
     current_turn_user_text: List[str] = []
     realtime_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
@@ -195,6 +213,7 @@ async def run_gemini_live_loop(
                 "timestamp": datetime.utcnow().isoformat()
             })
             current_turn_user_text.clear()
+        checkpointer.schedule()
 
     # Thread-safe lock for Gemini WebSocket sends
     gemini_send_lock = asyncio.Lock()
@@ -648,6 +667,7 @@ async def run_gemini_live_loop(
                                     "timestamp": datetime.utcnow().isoformat()
                                 })
                             current_turn_user_text.clear()
+                            checkpointer.schedule()
 
                             # Tell the frontend that the bot has finished speaking its response
                             await websocket.send_json({"type": "response.done"})
@@ -687,19 +707,21 @@ async def run_gemini_live_loop(
 
     finally:
         flush_pending_turns()
+        # Let in-flight checkpoints land first so none can overwrite the final save below.
+        await checkpointer.drain()
         log_event("🔌", f"Disconnected, session {session_id}. Final transcript has {len(conversation_transcript)} messages.")
 
         # Auto-save transcript to database
         if session_id and session_id != "unknown" and conversation_transcript:
             try:
                 log_event("💾", f"Auto-saving {len(conversation_transcript)} messages to DB via supabase_admin...")
-                update_data = {
-                    "conversation_transcript": conversation_transcript,
-                    "message_count": len(conversation_transcript)
-                }
-                update_data["duration_seconds"] = total_call_seconds()
-                supabase_admin.table("roleplay_sessions").update(update_data).eq("id", session_id).execute()
-                log_event("✅", "Transcript safely saved to DB.")
+                # Monotonic: never replaces a longer transcript a newer connection already saved.
+                saved = await asyncio.to_thread(
+                    save_transcript_monotonic, session_id, conversation_transcript,
+                    {"duration_seconds": total_call_seconds()},
+                )
+                log_event("✅" if saved else "⏭️", "Transcript safely saved to DB." if saved
+                          else "Skipped final save: a newer connection already holds a longer transcript.")
             except Exception as e:
                 log_event("❌", f"Failed to auto-save transcript: {e}")
 

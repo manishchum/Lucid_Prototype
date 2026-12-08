@@ -454,13 +454,28 @@ def get_roleplay_session(session_id: str):
             employee_id,
             scenario_id,
             conversation_transcript,
-            message_count
+            message_count,
+            duration_seconds,
+            started_at,
+            completed_at
         """)
         .eq("id", session_id)
         .single()
         .execute()
     )
-    
+
+
+def set_session_duration_if_missing(session_id: str, duration_seconds: int):
+    """Write a duration only when the server has not already recorded one (column is NULL)."""
+    return (
+        supabase
+        .table("roleplay_sessions")
+        .update({"duration_seconds": int(duration_seconds)})
+        .eq("id", session_id)
+        .is_("duration_seconds", "null")
+        .execute()
+    )
+
 def get_roleplay_scenario(scenario_id: str):
     return (
         supabase

@@ -127,15 +127,16 @@ async def log_audit_event(
             "error_message": str(error_message) if error_message else None,
         }
 
-        # The insert is a blocking Supabase call. Run it on a worker thread and do not wait for it,
-        # so the audit write neither stalls the event loop nor delays the API response.
+        # The insert is a blocking Supabase call. Run it on a worker thread so it does not stall the
+        # event loop, but WAIT for it: the audit trail must be durable before the audited action's
+        # API response goes out (a crash right after the response must not lose the record).
         def _insert() -> None:
             try:
                 get_service_supabase_client().table("audit_logs").insert(record).execute()
             except Exception as insert_exc:
                 logger.error(f"[AuditLog] Failed to record audit log for action={action}: {insert_exc}", exc_info=True)
 
-        asyncio.get_running_loop().run_in_executor(None, _insert)
+        await asyncio.to_thread(_insert)
 
     except Exception as exc:
         # Guarantee that audit log failures do not disrupt user operations
