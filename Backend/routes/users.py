@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from pydantic import BaseModel, EmailStr
 from typing import Optional, List
 from utils.audit_logger import log_audit_event
+from utils.avatars import is_valid_avatar_url
 from utils.logging import mask_email
 
 from utils.db.users_db import (
@@ -144,6 +145,8 @@ class CreateUserRequest(BaseModel):
     title_id: Optional[str] = None
     function_id: Optional[str] = None
     sub_function_id: Optional[str] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -157,7 +160,11 @@ class UpdateUserRequest(BaseModel):
     title_id: Optional[str] = None
     function_id: Optional[str] = None
     sub_function_id: Optional[str] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
     ready_status: Optional[bool] = None
+    cost_center: Optional[str] = None
+    sub_unit: Optional[str] = None
 
 
 class AssignRoleRequest(BaseModel):
@@ -355,6 +362,11 @@ async def update_user_endpoint(
 ):
     """Update user details."""
     updates = {k: v for k, v in request.dict().items() if v is not None}
+    if "avatar_url" in updates:
+        # Avatars are picked from the bundled preset set (Frontend/public/avatars) only, so the
+        # stored value must be one of those paths (no arbitrary URLs, and no clearing).
+        if not is_valid_avatar_url(updates["avatar_url"]):
+            raise HTTPException(status_code=422, detail="Invalid avatar selection")
     if updates.get("phone"):
         from utils.db.users_db import normalize_phone
         updates["phone"] = normalize_phone(
@@ -381,6 +393,14 @@ async def update_user_endpoint(
         auth_ctx=auth_ctx,
         changes={"updated_fields": updates},
     )
+
+    # /auth/me keeps a short in-process cache of the profile; drop it so the sidebar and
+    # profile page see the new name/avatar on the next refresh.
+    try:
+        from routes.auth import invalidate_auth_me_l1_cache
+        invalidate_auth_me_l1_cache(str(target_user_id))
+    except Exception as cache_err:
+        print(f"[update_user_endpoint] auth cache invalidation warning: {cache_err}")
 
     return {"user": result["data"], "message": "User updated successfully"}
 

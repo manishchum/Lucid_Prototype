@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { ChevronDown, MessageSquare, Mail, Calendar, Clock, Check, Send, Loader2, X, Users, AlertCircle, FileJson, Music, Upload, RefreshCw, Pencil, Eye, Bell } from 'lucide-react';
 import NotificationTemplatesManager from './NotificationTemplatesManager';
-import EmployeeNavigation from '@/components/employee-navigation';
 import { useAuth } from '@/contexts/auth-context';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@supabase/supabase-js';
@@ -988,8 +987,7 @@ function AdminDispatchCenterContent() {
         ? <LoadingProgress label="Loading dispatch center..." progress={loadingProgress} />
         : (
           <div className="flex min-h-screen bg-[#FAFBFC]">
-            <EmployeeNavigation />
-            <main className="flex-1 lg:ml-[280px] p-8 flex items-center justify-center">
+            <main className="flex-1 p-8 flex items-center justify-center">
               <div className="w-10 h-10 border-4 border-[#3B66F5]/20 border-t-[#3B66F5] rounded-full animate-spin" />
             </main>
           </div>
@@ -1001,7 +999,6 @@ function AdminDispatchCenterContent() {
 
   return (
     <div className="flex min-h-screen bg-[#FAFBFC]">
-      <EmployeeNavigation />
 
       <main className="flex-1  p-8">
         <div className="max-w-[2000px] mx-auto">

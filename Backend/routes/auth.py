@@ -630,7 +630,7 @@ async def get_current_user_profile(
         res = (
             service_client
             .table("users")
-            .select("user_id, name, email, phone, avatar_url, position, employment_status, hire_date, company_id, function_id, sub_function_id, manager_id, firebase_uid, is_active, company:companies(company_id, name, domain, company_logo, subscription_tier, subscription_addons, is_company_active, learning_style)")
+            .select("user_id, name, email, phone, avatar_url, position, employment_status, hire_date, created_at, company_id, function_id, sub_function_id, manager_id, firebase_uid, is_active, company:companies(company_id, name, domain, company_logo, subscription_tier, subscription_addons, is_company_active, learning_style)")
             .eq("user_id", user_id)
             .maybe_single()
             .execute()

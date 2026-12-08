@@ -809,7 +809,7 @@ return {
             <p className="text-slate-600">Comprehensive analysis of your scores and performance metrics</p>
           </div>
 
-          <main className="w-full px-6 lg:px-8">
+          <main className="w-full px-3 sm:px-6 lg:px-8">
             <div className="mb-8 flex gap-2">
               <button
                 onClick={() => setActiveTab("assessments")}
@@ -839,7 +839,7 @@ return {
               <div className="grid gap-8">
                 {companyUsesLearningStyle && learningStyleData ? (
                   <Card className="overflow-hidden rounded-2xl border-none bg-white shadow-sm">
-                    <CardContent className="p-8">
+                    <CardContent className="p-4 sm:p-6 md:p-8">
                       <div className="mb-6 border-b pb-6">
                         <div
                           className="flex cursor-pointer items-center justify-between"
@@ -946,7 +946,7 @@ return {
                   </Card>
                 ) : companyUsesLearningStyle ? (
                   <Card className="overflow-hidden rounded-2xl border-none bg-white shadow-sm">
-                    <CardContent className="p-8">
+                    <CardContent className="p-4 sm:p-6 md:p-8">
                       <div className="py-8 text-center">
                         <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
                           <BookOpen size={32} />
@@ -967,7 +967,7 @@ return {
                 ) : null}
 
                 <Card className="overflow-hidden rounded-2xl border-none bg-white shadow-sm">
-                  <CardContent className="p-8">
+                  <CardContent className="p-4 sm:p-6 md:p-8">
                     <div className="mb-6 border-b pb-6">
                       <h2 className="text-2xl font-bold text-slate-900">Your Growth Record</h2>
                       <p className="mt-1 text-sm text-slate-500">Review Your Scores & Track Growth</p>
@@ -1005,7 +1005,7 @@ return {
                                   return (
                                     <div
                                       key={key}
-                                      className="col-span-1 rounded-xl border border-slate-200 bg-gradient-to-br from-slate-50 to-white p-8 shadow-sm transition-all hover:shadow-md sm:col-span-2 lg:col-span-3"
+                                      className="col-span-1 rounded-xl border border-slate-200 bg-gradient-to-br from-slate-50 to-white p-4 sm:p-6 md:p-8 shadow-sm transition-all hover:shadow-md sm:col-span-2 lg:col-span-3"
                                     >
                                       <div
                                         className="mb-6 flex cursor-pointer items-center justify-between"
@@ -1013,9 +1013,9 @@ return {
                                       >
                                         <div className="flex flex-1 flex-col gap-3">
                                           <span className="text-xl font-bold text-slate-900">{title}</span>
-                                          <div className="mt-2 flex items-center gap-4">
+                                          <div className="mt-2 flex flex-wrap items-center gap-2 sm:gap-4">
                                             <span className="font-medium text-slate-500">Score:</span>
-                                            <span className="text-lg font-bold text-slate-900">
+                                            <span className="text-lg font-bold text-slate-900 whitespace-nowrap">
                                               {item.score} / {item.max_score ?? "?"}
                                             </span>
                                             <div

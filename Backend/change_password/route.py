@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 import httpx
@@ -74,31 +75,39 @@ async def POST(
                 status_code=400
             )
 
-        # Load internal user profile linkage from Supabase.
-        try:
-            db = get_service_supabase_client()
-            query = db.table("users") \
-                .select("user_id,email,firebase_uid") \
-                .eq("user_id", user_id) \
-                .maybe_single() \
-                .execute()
+        # The verified ID token already carries the email and Firebase uid, so only fall back to
+        # a Supabase lookup when either is missing (saves a DB round trip on the common path).
+        email = (auth_ctx.email or claims.get("email") or "").strip().lower() if isinstance(claims, dict) else (auth_ctx.email or "").strip().lower()
+        firebase_uid = (claims.get("uid") or claims.get("user_id") or claims.get("sub")) if (is_password_provider and isinstance(claims, dict)) else None
+        db = None
 
-            userData = query.data
+        if not email or not firebase_uid:
+            try:
+                db = get_service_supabase_client()
+                query = await asyncio.to_thread(
+                    lambda: db.table("users")
+                    .select("user_id,email,firebase_uid")
+                    .eq("user_id", user_id)
+                    .maybe_single()
+                    .execute()
+                )
+                userData = query.data
 
-            if not userData:
+                if not userData:
+                    return JSONResponse(
+                        {"error": "User not found"},
+                        status_code=404
+                    )
+            except Exception as fetch_error:
+                print(f"Error fetching user: {fetch_error}")
                 return JSONResponse(
                     {"error": "User not found"},
                     status_code=404
                 )
-        except Exception as fetch_error:
-            print(f"Error fetching user: {fetch_error}")
-            return JSONResponse(
-                {"error": "User not found"},
-                status_code=404
-            )
 
-        email = (userData.get("email") or "").strip().lower()
-        firebase_uid = userData.get("firebase_uid")
+            email = email or (userData.get("email") or "").strip().lower()
+            firebase_uid = firebase_uid or userData.get("firebase_uid")
+
         if not email:
             return JSONResponse(
                 {"error": "User email not found"},
@@ -149,18 +158,24 @@ async def POST(
 
             if not firebase_uid:
                 try:
-                    firebase_uid = firebase_auth.get_user_by_email(email).uid
+                    firebase_uid = (await asyncio.to_thread(firebase_auth.get_user_by_email, email)).uid
                     # Backfill linkage opportunistically when missing.
-                    db.table("users").update({"firebase_uid": firebase_uid}).eq("user_id", user_id).execute()
+                    backfill_db = db or get_service_supabase_client()
+                    await asyncio.to_thread(
+                        lambda: backfill_db.table("users").update({"firebase_uid": firebase_uid}).eq("user_id", user_id).execute()
+                    )
                 except firebase_auth.UserNotFoundError:
                     return JSONResponse(
                         {"error": "No Firebase account found for this user"},
                         status_code=404
                     )
 
-            firebase_auth.update_user(firebase_uid, password=new_password.strip())
-            # Revoke refresh tokens so prior sessions must refresh/re-authenticate.
-            firebase_auth.revoke_refresh_tokens(firebase_uid)
+            def _apply_password() -> None:
+                firebase_auth.update_user(firebase_uid, password=new_password.strip())
+                # Revoke refresh tokens so prior sessions must refresh/re-authenticate.
+                firebase_auth.revoke_refresh_tokens(firebase_uid)
+
+            await asyncio.to_thread(_apply_password)
         except Exception as update_error:
             print(f"Error updating Firebase password: {update_error}")
             return JSONResponse(

@@ -102,7 +102,7 @@ export default function AssessmentReportComponent({
   
   const formattedDuration = effectiveDuration > 0
     ? `${Math.floor(effectiveDuration / 60)}m ${effectiveDuration % 60}s`
-    : '1m 30s';
+    : 'N/A';
 
   const handleBack = onBackToScenarios || onStartNew;
   const handleRetake = onRetake || onStartNew;

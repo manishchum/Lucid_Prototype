@@ -3,8 +3,9 @@
 import React, { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import EmployeeNavigation from "@/components/employee-navigation";
-import Footer from "@/components/Footer";
-import { useTenant } from "@/contexts/tenant-context";
+import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
+import { NAV_PAGE_PREFIXES } from "@/components/nav/nav-config";
+import { SIDEBAR_WIDTH, SIDEBAR_WIDTH_ICON } from "@/components/nav/sidebar-width";
 import { useAuth, hasActiveSession } from "@/contexts/auth-context";
 
 interface LayoutWithNavigationProps {
@@ -15,70 +16,13 @@ const LayoutWithNavigation = ({ children }: LayoutWithNavigationProps) => {
   const pathname = usePathname();
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
-  const [sidebarWidth, setSidebarWidth] = useState('17.5rem');
-  const { activeCompany } = useTenant();
+  // The layout owns the open/closed state so it can publish the real width to descendants.
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  // Pages where we don't show the navigation
-  // Pages where navigation SHOULD be shown
-const includedPathPrefixes = [
-  "/employee/welcome",
-  "/employee/training-plan",
-  "/employee/module",
-  "/employee/quiz",
-  "/employee/score-history",
-  "/admin/content-library",
-  "/employee/skill-upgrade",
-  "/employee/roleplay",
-  "/admin/dashboard/analytics",
-  "/admin/dashboard/company-access",
-  "/task-manager",
-  "/admin/dashboard/employees",
-  "/admin/dashboard/uploads",
-  "/admin/dashboard/human-in-the-loop",
-  "/admin/career-journeys",
-  "/admin/dashboard/dispatch-center",
-  "/kpi/intelligence",
-  "/kpi/configuration",
-  "/kpi/turbocharge",
-  "/kpi/workforce-overview",
-  "/employee/account",
-  "/employee/assessment",
-  "/employee/voice-notes",
-  "/employee/gamified-arena",
-  "/admin/coach-uploads",
-  "/admin/voice-agents"
-  // "/coach"
-];
-
-// Only show navigation for these route groups
-const shouldShowNavigation =
-  !!pathname &&
-  includedPathPrefixes.some(
-    (prefix) =>
-      pathname === prefix || pathname.startsWith(`${prefix}/`)
-  );
-
-  // Update sidebar width from CSS variable
-  useEffect(() => {
-    if (!shouldShowNavigation) return;
-    
-    const updateWidth = () => {
-      const width = getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width');
-      if (width) setSidebarWidth(width.trim());
-    };
-
-    // Initial update
-    updateWidth();
-
-    // Listen for changes (in case sidebar collapses/expands)
-    const observer = new MutationObserver(updateWidth);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['style']
-    });
-
-    return () => observer.disconnect();
-  }, [shouldShowNavigation]);
+  // Pages that show the navigation (menu pages + learner detail pages). /coach has its own layout below.
+  const shouldShowNavigation =
+    !!pathname &&
+    NAV_PAGE_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
   // Fast session check on protected routes when switching tabs
   useEffect(() => {
@@ -105,16 +49,27 @@ const shouldShowNavigation =
     };
   }, [shouldShowNavigation, user, authLoading, router]);
 
-  const isCoachPage = pathname.startsWith('/coach');
+  const isCoachPage = !!pathname?.startsWith('/coach');
+
+  // --sidebar-width is read by fixed side panels and sticky bars inside the provider
+  const providerStyle = {
+    '--sidebar-width': sidebarOpen ? SIDEBAR_WIDTH : SIDEBAR_WIDTH_ICON,
+    '--sidebar-width-icon': SIDEBAR_WIDTH_ICON,
+  } as React.CSSProperties;
 
   if (isCoachPage) {
     return (
-      <div className="h-screen w-full overflow-hidden flex">
+      <SidebarProvider
+        open={sidebarOpen}
+        onOpenChange={setSidebarOpen}
+        style={providerStyle}
+        className="h-screen min-h-0 w-full overflow-hidden"
+      >
         <EmployeeNavigation />
-        <main className="flex-1 h-screen overflow-hidden md:ml-[var(--sidebar-width)] transition-all duration-300 ease-in-out">
+        <SidebarInset className="h-screen min-h-0 min-w-0 overflow-hidden bg-transparent">
           {children}
-        </main>
-      </div>
+        </SidebarInset>
+      </SidebarProvider>
     );
   }
 
@@ -127,40 +82,19 @@ const shouldShowNavigation =
         <div className="flex-1">
           {children}
         </div>
-        {pathname?.startsWith('/admin/voice-agents') ? null : <Footer />}
       </div>
     );
   }
 
-  const companyDisplayName = activeCompany?.name || 'Company';
-  const companyLogo = activeCompany?.company_logo;
-
   return (
-    <div className="flex flex-col min-h-screen">
+    <SidebarProvider open={sidebarOpen} onOpenChange={setSidebarOpen} style={providerStyle}>
       <EmployeeNavigation />
-      {/* <div className="fixed top-4 right-4 z-40 pointer-events-none">
-        <div className="bg-white/95 backdrop-blur border border-slate-200 shadow-sm rounded-xl px-3 py-2 flex items-center gap-2 max-w-[260px]">
-          {companyLogo ? (
-            <img
-              src={companyLogo}
-              alt={`${companyDisplayName} logo`}
-              className="h-8 w-8 shrink-0 object-contain rounded-md bg-white"
-            />
-          ) : (
-            <div className="h-8 w-8 shrink-0 rounded-md bg-slate-100 flex items-center justify-center text-[10px] font-bold text-slate-600">
-              {companyDisplayName.slice(0, 2).toUpperCase()}
-            </div>
-          )}
-          <span className="min-w-0 text-xs font-semibold text-slate-700 truncate">{companyDisplayName}</span>
+      <SidebarInset className="min-w-0 bg-transparent">
+        <div className="flex-1">
+          {children}
         </div>
-      </div> */}
-      <div 
-        className="flex-1 transition-all duration-300 ease-in-out md:ml-[var(--sidebar-width)]"
-      >
-        {children}
-      </div>
-      {pathname?.startsWith('/admin/voice-agents') ? null : <Footer />}
-    </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 };
 
