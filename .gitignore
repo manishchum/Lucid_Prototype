@@ -20,7 +20,8 @@ Backend/.cache/
 .DS_Store
 
 .agents/*
-
+AGENTS.md
+skills.md
 references/*
 
 # Knowledge Transfer Handover Suite (Distributed via Email & Google Drive only)
