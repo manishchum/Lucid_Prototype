@@ -85,16 +85,9 @@ def get_assigned_scenario_ids_for_user(user_id: str) -> tuple[list, dict | None]
         function_id = user_meta.get('function_id')
         sub_function_id = user_meta.get('sub_function_id')
         
-        # Check if user has admin roles
-        role_result = supabase.table("user_role_assignments").select("role_id").eq("user_id", user_id).execute()
-        
-        if role_result.data and len(role_result.data) > 1:
-            # User has multiple roles - likely admin
-            all_scenarios = supabase.table("scenarios").select("scenario_id").order('created_at', desc=True).execute()
-            scenario_ids = [s.get('scenario_id') for s in (all_scenarios.data or [])]
-            return scenario_ids, None
-        
-        # Get user's direct assignments      
+        # Admins are resolved by the caller through the permission check (see route.py) and get the
+        # company's scenarios there. This function only returns what is ASSIGNED to the user; it must
+        # never widen to "all scenarios" (the old multi-role shortcut also ignored the company).
         return get_distinct_assigned_scenario_ids_for_user(user_id, company_id, function_id, sub_function_id)
     except Exception as e:
         return [], {'code': 'DB_ERROR', 'message': str(e)}
@@ -350,21 +343,18 @@ def update_roleplay_session(
 def save_roleplay_assessment(
     insert_data: dict
 ):
-    try:
-        return (
-            supabase
-            .table("roleplay_assessments")
-            .insert(insert_data)
-            .execute()
-        )
-    except Exception:
-        admin_client = get_service_supabase_client()
-        return (
-            admin_client
-            .table("roleplay_assessments")
-            .insert(insert_data)
-            .execute()
-        )
+    """
+    Assessments are written by the backend only, never by the learner's own database identity.
+    Every caller has already verified that the session belongs to the authenticated user, so the
+    write uses the service client explicitly. (It used to try the user-scoped client first and
+    silently retry as service role on ANY error, which hid authorization failures.)
+    """
+    return (
+        get_service_supabase_client()
+        .table("roleplay_assessments")
+        .insert(insert_data)
+        .execute()
+    )
 
 
 def get_roleplay_assessment_by_session_id(session_id: str):
@@ -482,6 +472,7 @@ def get_roleplay_scenario(scenario_id: str):
         .table("scenarios")
         .select("""
             scenario_id,
+            company_id,
             title,
             role,
             tone,
@@ -538,9 +529,10 @@ def get_roleplay_scenario(scenario_id: str):
 #     )
     
 def get_scenarios_by_ids(
-    scenario_ids: list[str]
+    scenario_ids: list[str],
+    company_id: str | None = None,
 ):
-    return (
+    query = (
         supabase
         .table("scenarios")
         .select(
@@ -564,9 +556,11 @@ def get_scenarios_by_ids(
             """
         )
         .in_("scenario_id", scenario_ids)
-        .order("created_at", desc=True)
-        .execute()
     )
+    if company_id:
+        # Tenant boundary: only scenarios of the caller's company, whatever ids were passed in.
+        query = query.eq("company_id", company_id)
+    return query.order("created_at", desc=True).execute()
     
 # def verify_scenario_company(
 #     scenario_id:str,

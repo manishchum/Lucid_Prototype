@@ -334,7 +334,7 @@ async def create_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error creating scenario: {str(e)}")
+        raise _internal_error("Error creating scenario", e)
 
 
 @router.put("/scenarios/{scenario_id}")
@@ -419,7 +419,7 @@ async def update_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error updating scenario: {str(e)}")
+        raise _internal_error("Error updating scenario", e)
 
 
 @router.delete("/scenarios/{scenario_id}")
@@ -458,47 +458,48 @@ async def delete_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error deleting scenario: {str(e)}")
+        raise _internal_error("Error deleting scenario", e)
 
 
 @router.get("/user-data/{user_email}")
 async def fetch_user_data(
     user_email: str,
+    ctx: RoleplayContext = Depends(get_roleplay_context),
 ):
     """
-    Fetch user data (user_id and company_id) by email
+    Fetch user data (user_id and company_id) by email.
+    Admin only, and only for users of the caller's own company (it used to resolve any tenant's email).
     """
     try:
         if not user_email:
             raise HTTPException(status_code=400, detail="User email required")
+        await _require_roleplay_admin(ctx)
 
-        # Fetch user data from Supabase
-        result = roleplay_db.get_user_by_email(user_email)
-
-        if result.data and len(result.data) > 0:
+        result = await asyncio.to_thread(roleplay_db.get_user_by_email, user_email)
+        rows = [r for r in (result.data or []) if str(r.get("company_id")) == str(ctx.company_id)]
+        if rows:
             return {
                 "success": True,
-                "data": result.data[0],
+                "data": rows[0],
                 "message": "User data fetched successfully"
             }
-        else:
-            raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="User not found")
 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching user data: {str(e)}")
-    
-    
+        raise _internal_error("Error fetching user data", e)
+
+
 @router.get("/scenarios")
 async def fetch_scenarios_for_user(
-    is_admin: bool = Query(False),
+    is_admin: bool = Query(False, deprecated=True, description="Ignored. Admin is decided by the server."),
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     """
-    Fetch scenarios for a user (admin gets all, regular users get assigned)
-    Supports Authorization Bearer token or X-User-ID header
-    Query: is_admin (boolean)
+    Fetch scenarios for a user (admins get the company's scenarios, everyone else only what is
+    assigned to them). The ``is_admin`` query parameter is accepted for older clients but ignored:
+    whether the caller is an admin is decided from their stored roles, never from the request.
     """
     try:
         user_id = ctx.user_id
@@ -506,13 +507,21 @@ async def fetch_scenarios_for_user(
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required")
         
-        # Admin gets all scenarios
-        if is_admin:
+        is_admin_user = False
+        try:
+            await _require_roleplay_admin(ctx)
+            is_admin_user = True
+        except HTTPException:
+            is_admin_user = False
+
+        # Admin gets all of the company's scenarios
+        if is_admin_user:
             db_scenarios, error = roleplay_db.fetch_all_scenarios(ctx.company_id)
             # print("Fetched all scenarios for admin:", db_scenarios)
             
             if error:
-                raise HTTPException(status_code=500, detail=error['message'])
+                logging.error('[Roleplay] fetch scenarios failed: %s', error)
+                raise HTTPException(status_code=500, detail='Unable to fetch scenarios')
             
             normalized = [roleplay_db.normalize_scenario(s) for s in (db_scenarios or [])]
             return {
@@ -541,7 +550,7 @@ async def fetch_scenarios_for_user(
             }
         
         # Fetch assigned scenarios
-        result = roleplay_db.get_scenarios_by_ids(assigned_ids)
+        result = roleplay_db.get_scenarios_by_ids(assigned_ids, ctx.company_id)
         
 
         # print(result)
@@ -557,9 +566,7 @@ async def fetch_scenarios_for_user(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
+        raise _internal_error("Request failed", e)
 @router.post("/scenarios/{scenario_id}/assignments")
 async def assign_scenario_to_targets(
     scenario_id: str,
@@ -570,6 +577,7 @@ async def assign_scenario_to_targets(
     Assign a scenario to departments, sub-departments, or users
     """
     try:
+        await _require_roleplay_admin(ctx)
         assignment_type = request_data.assignment_type
         target_ids = request_data.target_ids
         company_id = ctx.company_id
@@ -578,6 +586,22 @@ async def assign_scenario_to_targets(
         
         if not target_ids:
             raise HTTPException(status_code=400, detail="No targets provided")
+
+        # Targets must belong to the caller's company (a foreign user/function id used to be accepted
+        # and notified, and the assignment row was written under the caller's company).
+        if assignment_type == 'user':
+            for target_user_id in target_ids:
+                meta, meta_error = roleplay_db.get_user_company_and_functions(target_user_id)
+                if meta_error or str(meta.get('company_id')) != str(company_id):
+                    raise HTTPException(status_code=400, detail="One or more selected users are not in your company")
+        else:
+            own_ids = set()
+            if assignment_type == 'function':
+                own_ids = {f.get('function_id') for f in (roleplay_db.get_functions(company_id).data or [])}
+            elif assignment_type == 'sub_function':
+                own_ids = {f.get('sub_function_id') for f in (roleplay_db.get_sub_functions(company_id).data or [])}
+            if any(t not in own_ids for t in target_ids):
+                raise HTTPException(status_code=400, detail="One or more selected targets are not in your company")
         
         effective_target_ids = target_ids.copy()
         
@@ -587,7 +611,8 @@ async def assign_scenario_to_targets(
                 # Get user's company and functions
                 user_meta, error = roleplay_db.get_user_company_and_functions(target_user_id)
                 if error:
-                    raise HTTPException(status_code=400, detail=error['message'])
+                    logging.error('[Roleplay] assignment target lookup failed: %s', error)
+                    raise HTTPException(status_code=400, detail='Unable to verify the selected user')
                 
                 target_company_id = user_meta.get('company_id')
                 target_function_id = user_meta.get('function_id')
@@ -612,7 +637,8 @@ async def assign_scenario_to_targets(
                 )
                 
                 if error:
-                    raise HTTPException(status_code=500, detail=error.get("Unable to verify existing assignments", str(error)))
+                    logging.error('[Roleplay] existing assignment lookup failed: %s', error)
+                    raise HTTPException(status_code=500, detail='Unable to verify existing assignments')
                 
                 is_already_assigned = scenario_id in assigned_ids
                 if not is_already_assigned and len(assigned_ids) >= roleplay_limit:
@@ -680,18 +706,17 @@ async def assign_scenario_to_targets(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
+        raise _internal_error("Request failed", e)
 @router.get("/scenarios/assignments/{scenario_id}")
 async def get_scenario_assignments(
     scenario_id: str,
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     """
-    Get all assignments for a scenario
+    Get all assignments for a scenario (admin only)
     """
     try:
+        await _require_roleplay_admin(ctx)
         
         # result = supabase.table("scenario_assignments").select("*").eq(
         #     "scenario_id", scenario_id
@@ -708,13 +733,13 @@ async def get_scenario_assignments(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise _internal_error("Request failed", e)
 @router.get("/assignment-targets")
 async def get_assignment_targets(
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     try:
+        await _require_roleplay_admin(ctx)
         functions = roleplay_db.get_functions(ctx.company_id)
         sub_functions = roleplay_db.get_sub_functions(ctx.company_id)
         users = roleplay_db.get_active_company_users(ctx.company_id)
@@ -729,11 +754,10 @@ async def get_assignment_targets(
             "message": "Assignment targets fetched successfully"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
 # ==================================================
 # SESSIONS
 # ==================================================
@@ -776,7 +800,7 @@ async def get_roleplay_bootstrap(
                 assigned_ids = []
 
             if assigned_ids:
-                result = await asyncio.to_thread(roleplay_db.get_scenarios_by_ids, assigned_ids)
+                result = await asyncio.to_thread(roleplay_db.get_scenarios_by_ids, assigned_ids, ctx.company_id)
                 scenarios = [
                     roleplay_db.normalize_scenario(s)
                     for s in (result.data or [])
@@ -805,10 +829,7 @@ async def get_roleplay_bootstrap(
         }
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
         
 @router.post("/sessions")
 async def create_roleplay_session(
@@ -875,10 +896,7 @@ async def create_roleplay_session(
         raise
     except Exception as e:
         logger.exception("[Roleplay Session] Failed to create session")
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
         
 @router.put("/sessions/{session_id}")
 async def update_roleplay_session(
@@ -930,8 +948,7 @@ async def update_roleplay_session(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise _internal_error("Request failed", e)
 # @router.get("/sessions/employee/{employee_id}")
 # async def get_employee_roleplay_sessions(
 #     employee_id: str,
@@ -1026,6 +1043,45 @@ async def get_employee_roleplay_reports(
 # ============================================================
 # Assessment
 # ============================================================
+
+async def _require_roleplay_admin(ctx: "RoleplayContext") -> None:
+    """Admin, super admin or developer, decided on the server from the stored role assignments."""
+    is_admin, is_super_admin, is_developer = await asyncio.gather(
+        check_user_permission(ctx.user_id, "admin"),
+        check_user_permission(ctx.user_id, "super_admin"),
+        check_user_permission(ctx.user_id, "developer"),
+    )
+    if not (is_admin or is_super_admin or is_developer):
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+
+def _internal_error(public_message: str, exc: Exception) -> HTTPException:
+    """Log the real error server-side; give the client a generic message (no DB/library internals)."""
+    logging.exception("[Roleplay] %s: %s", public_message, exc)
+    return HTTPException(status_code=500, detail=public_message)
+
+
+def server_scenario_fields(scenario_row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The scenario content a live call is allowed to use, taken from the database row of the
+    session's own scenario. The client used to supply all of this in the WebSocket init message,
+    which let a modified client turn any call into a free general-purpose assistant or pick its own
+    persona. Shapes match what clients used to send (same normalisation as the catalog endpoints).
+    ``ai_personality`` is deliberately left unset: clients never sent it for catalog scenarios, so it
+    never reached the prompt, and this keeps the prompt byte-for-byte what it was.
+    """
+    n = roleplay_db.normalize_scenario(scenario_row)
+    return {
+        "scenario_title": n.get("title"),
+        "scenario_role": n.get("role"),
+        "user_role": n.get("userRole") or "Learner",
+        "initial_prompt": n.get("initialPrompt"),
+        "ai_personality": None,
+        "ai_objectives": n.get("aiObjectives"),
+        "learner_brief": n.get("learnerBrief"),
+        "tone": n.get("tone") or "Neutral",
+    }
+
 
 # Background work that must not delay the response. asyncio keeps only a weak reference to a task,
 # so hold a strong one until it finishes, and log any failure instead of dropping it silently.
@@ -1608,6 +1664,106 @@ async def finish_roleplay(
 # Realtime
 # ============================================================
 
+async def _prepare_realtime_session(websocket: WebSocket, init_data: Dict[str, Any], auth_context: Any):
+    """
+    Validate a realtime init message and build the server-owned call context.
+    Returns ``(scenario_context, prior_duration_s)``, or ``None`` after closing the socket when the
+    request is refused (no session, unknown session, not the owner, already completed, scenario
+    missing or from another company). Nothing the client sends decides what the AI plays.
+    """
+    prior_duration_s = 0
+    if not isinstance(init_data, dict):
+        await websocket.close(code=1008)
+        return None
+    # A live call is always bound to a server-side session. Without one there is no ownership check,
+    # no retry-limit check and no scenario to load, so the call is refused.
+    session_id = init_data.get("sessionId")
+    if not session_id or not isinstance(session_id, str):
+        logger.warning("[Realtime Auth] ❌ Missing sessionId in init message")
+        try:
+            await websocket.send_json({"type": "error", "message": "A session is required to start a call."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+
+    session_result = await asyncio.to_thread(roleplay_db.get_roleplay_session, session_id)
+
+    if not session_result.data:
+        logger.warning("[Realtime Auth] ❌ Session not found: %s", session_id)
+        await websocket.close(code=1008)
+        return None
+
+    session_employee_id = session_result.data.get("employee_id")
+
+    if str(session_employee_id) != str(auth_context.user_id):
+        logger.warning(
+            "[Realtime Auth] ❌ Session ownership mismatch: "
+            "session_user=%s authenticated_user=%s",
+            session_employee_id,
+            auth_context.user_id,
+        )
+        await websocket.close(code=1008)
+        return None
+
+    # A finished session has already been scored; it cannot be reopened and extended.
+    if session_result.data.get("completed_at"):
+        logger.warning("[Realtime Auth] ❌ Session already completed: %s", session_id)
+        try:
+            await websocket.send_json({"type": "error", "message": "This session has already been completed."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+
+    # Scenario content comes from the database row of THIS session's scenario, never from the client.
+    try:
+        scenario_row = (await asyncio.to_thread(
+            roleplay_db.get_roleplay_scenario, session_result.data.get("scenario_id")
+        )).data
+    except Exception:
+        scenario_row = None
+    if not scenario_row:
+        logger.warning("[Realtime Auth] ❌ Scenario not found for session %s", session_id)
+        try:
+            await websocket.send_json({"type": "error", "message": "The scenario for this session is not available."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+    auth_company_id = getattr(auth_context, "company_id", None)
+    if auth_company_id and scenario_row.get("company_id") and str(scenario_row["company_id"]) != str(auth_company_id):
+        logger.warning("[Realtime Auth] ❌ Scenario company mismatch for session %s", session_id)
+        await websocket.close(code=1008)
+        return None
+
+    scenario_context = {
+        **server_scenario_fields(scenario_row),
+        "employee_id":    auth_context.user_id,
+        "session_id":     session_id,
+        "voice_gender":   init_data.get("voiceGender", "female"),
+        # Reconnect after a dropped connection: same session id, transcript heard so far.
+        "resume":         bool(init_data.get("resume")),
+        "resume_transcript": init_data.get("resumeTranscript"),
+    }
+
+    logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
+    logger.info(f"   Role: {scenario_context['scenario_role']}, Tone: {scenario_context['tone']}")
+    logger.warning(
+        "[Realtime] Role assignment: AI=%s | Learner=%s | Scenario=%s",
+        scenario_context["scenario_role"],
+        scenario_context["user_role"],
+        scenario_context["scenario_title"],
+    )
+
+    if scenario_context.get("resume"):
+        try:
+            prior_duration_s = int(session_result.data.get("duration_seconds") or 0)
+        except (TypeError, ValueError):
+            prior_duration_s = 0
+    return scenario_context, prior_duration_s
+
+
 @ws_router.websocket("/realtime")
 async def websocket_realtime_roleplay(websocket: WebSocket):
     token = websocket.query_params.get("token")
@@ -1703,63 +1859,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
         # 1. Receive initial session config
         init_data = json.loads(await websocket.receive_text())
 
-        scenario_context = {
-            "scenario_title": init_data.get("scenarioTitle"),
-            "scenario_role":  init_data.get("scenarioRole"),
-            "user_role":      init_data.get("userRole", "User"),
-            "initial_prompt": init_data.get("initialPrompt"),
-            "ai_personality": init_data.get("aiPersonality"),
-            "ai_objectives": init_data.get("aiObjectives"),
-            "learner_brief": init_data.get("learnerBrief"),
-            "tone":           init_data.get("tone", "Neutral"),
-            "employee_id":    auth_context.user_id,
-            "session_id":     init_data.get("sessionId"),
-            "voice_gender":   init_data.get("voiceGender", "female"),
-            # Reconnect after a dropped connection: same session id, transcript heard so far.
-            "resume":         bool(init_data.get("resume")),
-            "resume_transcript": init_data.get("resumeTranscript"),
-        }
-
-        logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
-        logger.info(f"   Role: {scenario_context['scenario_role']}, Tone: {scenario_context['tone']}")
-        logger.warning(
-            "[Realtime] Role assignment: AI=%s | Learner=%s | Scenario=%s",
-            scenario_context["scenario_role"],
-            scenario_context["user_role"],
-            scenario_context["scenario_title"],
-        )
-        
-        if scenario_context.get("session_id"):
-            session_result = await asyncio.to_thread(
-                roleplay_db.get_roleplay_session,
-                scenario_context["session_id"],
-            )
-
-            if not session_result.data:
-                logger.warning(
-                    "[Realtime Auth] ❌ Session not found: %s",
-                    scenario_context["session_id"],
-                )
-                await websocket.close(code=1008)
-                return
-
-            session_employee_id = session_result.data.get("employee_id")
-
-            if str(session_employee_id) != str(auth_context.user_id):
-                logger.warning(
-                    "[Realtime Auth] ❌ Session ownership mismatch: "
-                    "session_user=%s authenticated_user=%s",
-                    session_employee_id,
-                    auth_context.user_id,
-                )
-                await websocket.close(code=1008)
-                return
-
-            if scenario_context.get("resume"):
-                try:
-                    prior_duration_s = int(session_result.data.get("duration_seconds") or 0)
-                except (TypeError, ValueError):
-                    prior_duration_s = 0
+        prepared = await _prepare_realtime_session(websocket, init_data, auth_context)
+        if prepared is None:
+            return
+        scenario_context, prior_duration_s = prepared
 
         # One live socket per session: a reconnect replaces the stale (likely dead) connection.
         await claim_session(scenario_context.get("session_id"), websocket)
