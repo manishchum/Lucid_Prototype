@@ -1,47 +1,79 @@
-"""Preset profile avatars.
+"""User-uploaded profile photos.
 
-The avatar files live in Frontend/public/avatars as mc-<n>.svg. The list is generated into
-Backend/data/avatar_manifest.json by `npm run avatars:build` (run from Frontend/).
-users.avatar_url stores the public path, e.g. "/avatars/mc-3.svg".
+Photos live in the public Supabase Storage bucket `avatars` as <user_id>/<random>.<ext>;
+users.avatar_url stores the public URL. NULL means "no photo" (the UI shows a silhouette).
 """
-import json
-import random
-import re
-from functools import lru_cache
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+import logging
+import uuid
+from typing import Optional, Tuple
 
-MANIFEST_PATH = Path(__file__).resolve().parents[1] / "data" / "avatar_manifest.json"
-_AVATAR_RE = re.compile(r"/avatars/mc-\d{1,3}\.svg")
+from utils.supabase_client import get_supabase_admin
+
+logger = logging.getLogger(__name__)
+
+BUCKET = "avatars"
+MAX_AVATAR_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
-@lru_cache(maxsize=1)
-def available_avatar_urls() -> List[str]:
-    """Avatar paths from the manifest ([] if the manifest is missing or empty)."""
+def sniff_image_type(data: bytes) -> Optional[Tuple[str, str]]:
+    """(content_type, extension) from the file's magic bytes; None unless JPEG/PNG/WebP."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def _ensure_bucket(client) -> None:
     try:
-        data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        return [f"/avatars/{a}.svg" for a in data.get("avatars", []) if isinstance(a, str)]
+        client.storage.get_bucket(BUCKET)
     except Exception:
-        return []
+        try:
+            client.storage.create_bucket(
+                BUCKET,
+                options={
+                    "public": True,
+                    "file_size_limit": MAX_AVATAR_BYTES,
+                    "allowed_mime_types": ["image/jpeg", "image/png", "image/webp"],
+                },
+            )
+        except Exception as exc:  # another worker may have created it meanwhile
+            logger.warning("avatars bucket create: %s", exc)
 
 
-def is_valid_avatar_url(value: Any) -> bool:
-    """True only for a bundled preset: right shape, and listed in the manifest when one exists."""
-    if not isinstance(value, str) or not _AVATAR_RE.fullmatch(value):
-        return False
-    available = available_avatar_urls()
-    return not available or value in available
+def _public_url(client, path: str) -> str:
+    url = client.storage.from_(BUCKET).get_public_url(path)
+    if isinstance(url, dict):
+        url = url.get("publicURL") or url.get("publicUrl") or ""
+    return str(url).rstrip("?")
 
 
-def random_avatar_url() -> Optional[str]:
-    available = available_avatar_urls()
-    return random.choice(available) if available else None
+def _path_from_url(url: Optional[str]) -> Optional[str]:
+    marker = f"/{BUCKET}/"
+    if not url or marker not in url:
+        return None
+    return url.split(marker, 1)[1].split("?", 1)[0] or None
 
 
-def ensure_avatar(user_data: Dict[str, Any]) -> None:
-    """Give a new user a random preset avatar unless one was supplied. No-op without avatars."""
-    if user_data.get("avatar_url"):
+def upload_avatar(user_id: str, data: bytes, content_type: str, ext: str) -> str:
+    """Store the photo and return its public URL (blocking; call from a threadpool)."""
+    client = get_supabase_admin()
+    _ensure_bucket(client)
+    path = f"{user_id}/{uuid.uuid4().hex}.{ext}"
+    client.storage.from_(BUCKET).upload(
+        path=path, file=data, file_options={"content-type": content_type, "cache-control": "31536000"}
+    )
+    return _public_url(client, path)
+
+
+def delete_avatar_file(url: Optional[str]) -> None:
+    """Best-effort removal of the file behind an old avatar URL."""
+    path = _path_from_url(url)
+    if not path:
         return
-    chosen = random_avatar_url()
-    if chosen:
-        user_data["avatar_url"] = chosen
+    try:
+        get_supabase_admin().storage.from_(BUCKET).remove([path])
+    except Exception as exc:
+        logger.warning("could not delete old avatar %s: %s", path, exc)

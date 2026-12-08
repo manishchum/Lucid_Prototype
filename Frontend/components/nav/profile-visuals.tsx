@@ -1,6 +1,5 @@
 import { cn } from "@/lib/utils";
 import { User } from "lucide-react";
-import { resolveAvatar } from "@/lib/avatars";
 
 // Fine film grain for the profile cover
 const GRAIN_SVG =
@@ -8,7 +7,7 @@ const GRAIN_SVG =
   "<feColorMatrix values='0 0 0 0 .3  0 0 0 0 .3  0 0 0 0 .34  0 0 0 .6 0'/></filter><rect width='100%' height='100%' filter='url(#n)'/></svg>";
 const GRAIN = `url("data:image/svg+xml,${encodeURIComponent(GRAIN_SVG)}")`;
 
-const DEFAULT_COVER = "#DBE5FF"; // Lucid blue, used when there is no avatar colour
+const DEFAULT_COVER = "#DBE5FF"; // Lucid blue
 
 function hexToHsl(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -20,19 +19,19 @@ function hexToHsl(hex: string): [number, number, number] {
   return [(h * 60 + 360) % 360, s, l];
 }
 
-/** Same hue as the avatar background, deeper and more saturated so the pastel reads as a cover. */
-function coverGradient(color?: string | null): string {
-  const [h, s] = hexToHsl(/^#[0-9a-fA-F]{6}$/.test(color ?? "") ? (color as string) : DEFAULT_COVER);
+/** Lucid-blue gradient, deeper and more saturated so the pastel reads as a cover. */
+function coverGradient(): string {
+  const [h, s] = hexToHsl(DEFAULT_COVER);
   const sat = Math.round(Math.min(0.75, Math.max(0.45, s * 0.9)) * 100);
   return `linear-gradient(140deg, hsl(${Math.round(h)} ${sat}% 88%) 0%, hsl(${Math.round(h)} ${sat}% 78%) 52%, hsl(${Math.round(h)} ${sat}% 68%) 100%)`;
 }
 
-/** Soft sky with cloud shapes and grain, tinted with the avatar's background colour. Size it via className. */
-export function ProfileCover({ className, color }: { className?: string; color?: string | null }) {
+/** Soft sky with cloud shapes and grain, using the Lucid blue. Size it via className. */
+export function ProfileCover({ className }: { className?: string }) {
   return (
     <div
       className={cn("relative overflow-hidden", className)}
-      style={{ background: coverGradient(color) }}
+      style={{ background: coverGradient() }}
     >
       <span className="absolute -left-6 top-3 h-14 w-32 rounded-full bg-white/55 blur-xl" />
       <span className="absolute left-16 top-9 h-12 w-36 rounded-full bg-white/45 blur-xl" />
@@ -43,16 +42,13 @@ export function ProfileCover({ className, color }: { className?: string; color?:
   );
 }
 
-/** Round avatar: the saved preset, else a stable default for the user. Never initials. */
-export const ProfileAvatar = ({ src, userId, className }: { src?: string | null; userId?: string | null; className?: string }) => {
-  const resolved = resolveAvatar(src, userId);
-  return resolved ? (
+/** Round profile photo; no photo (null) shows a generic person silhouette. */
+export const ProfileAvatar = ({ src, className }: { src?: string | null; userId?: string | null; className?: string }) =>
+  src ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={resolved} alt="" className={cn("shrink-0 rounded-full bg-lucid-softer object-cover", className)} />
+    <img src={src} alt="" className={cn("shrink-0 rounded-full bg-lucid-softer object-cover", className)} />
   ) : (
-    // No avatar files added yet: neutral placeholder
     <span className={cn("grid shrink-0 place-items-center rounded-full bg-lucid-softer text-lucid", className)} aria-hidden>
       <User className="size-1/2" />
     </span>
   );
-};

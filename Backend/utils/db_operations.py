@@ -1,5 +1,4 @@
 from typing import Dict, Any, List, Optional
-from utils.avatars import ensure_avatar
 from .supabase_client import supabase
 from fastapi import HTTPException
 import uuid as _uuid
@@ -166,7 +165,6 @@ async def create_user(
         }
     
     try:
-        ensure_avatar(user_data)
         response = supabase.table('users').insert(user_data).execute()
         return {"data": response.data, "error": None}
     except Exception as e:

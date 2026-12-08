@@ -5,7 +5,6 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { cn } from "@/lib/utils";
 import { FOCUS_RING, RAIL_HIDDEN } from "./nav-styles";
 import { ProfileAvatar as Avatar, ProfileCover } from "./profile-visuals";
-import { resolveAvatarColor } from "@/lib/avatars";
 
 type ProfileCardProps = {
   name: string;
@@ -45,7 +44,7 @@ export function ProfileCard({ name, email, userId, avatarUrl, roleLabel, company
             <span className="block truncate text-[14px] font-semibold leading-tight text-slate-900">{name}</span>
             <span className="mt-0.5 block truncate text-[12.5px] text-slate-500">{roleLabel}</span>
           </span>
-          <ChevronsUpDown className={cn("size-4 shrink-0 text-slate-400", RAIL_HIDDEN)} />
+          {/* <ChevronsUpDown className={cn("size-4 shrink-0 text-slate-400", RAIL_HIDDEN)} /> */}
         </button>
       </HoverCardTrigger>
 
@@ -55,7 +54,7 @@ export function ProfileCard({ name, email, userId, avatarUrl, roleLabel, company
         sideOffset={16}
         className="z-[70] w-[300px] rounded-[26px] border-0 bg-white p-1.5 shadow-[0_28px_64px_-16px_rgba(30,41,59,0.32),0_4px_16px_rgba(30,41,59,0.08)] ring-1 ring-slate-900/5"
       >
-        <ProfileCover className="h-[96px] rounded-[20px]" color={resolveAvatarColor(avatarUrl, userId)} />
+        <ProfileCover className="h-[96px] rounded-[20px]" />
 
         <div className="relative px-4 pb-4">
           <span className="relative -mt-8 block w-fit rounded-full bg-white p-1">

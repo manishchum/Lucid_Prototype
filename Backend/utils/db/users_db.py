@@ -1,7 +1,6 @@
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 import bcrypt
-from utils.avatars import ensure_avatar
 from ..supabase_client import supabase
 from ..auth_bridge import get_service_supabase_client
 from .permissions import check_user_permission, check_company_access
@@ -468,7 +467,6 @@ async def create_user(
             ).decode('utf-8')
             user_data['password'] = hashed_password
 
-        ensure_avatar(user_data)
         response = service_client.table("users").insert(user_data).execute()
 
         # ------------------------------
@@ -573,7 +571,6 @@ async def create_user_signup(
             ).decode('utf-8')
             user_data['password'] = hashed_password
 
-        ensure_avatar(user_data)
         response = supabase.table('users').insert(user_data).execute()
         return {"data": response.data, "error": None}
     except Exception as e:
