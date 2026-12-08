@@ -1,6 +1,7 @@
 import os
 import sys
 import threading
+import time
 import traceback
 from contextvars import ContextVar, Token
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from typing import Optional, Dict, Tuple, Any
 from dotenv import load_dotenv
 from supabase import create_client, Client
 from supabase.lib.client_options import SyncClientOptions
+from utils.identity_claims import build_claims_header, CLAIMS_HEADER, CLAIMS_REFRESH_MARGIN_SECONDS
 
 # Load environment variables
 load_dotenv()
@@ -31,8 +33,9 @@ _current_request_info: ContextVar[Optional[Dict[str, str]]] = ContextVar(
     "current_request_info", default=None
 )
 
-# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id)
-_user_client_cache: Dict[Tuple[str, Optional[str]], Client] = {}
+# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id).
+# Each entry also remembers when its signed identity claim expires so it is rebuilt before that.
+_user_client_cache: Dict[Tuple[str, Optional[str]], Tuple[Client, Optional[float]]] = {}
 _MAX_CACHED_CLIENTS = 512
 
 
@@ -131,8 +134,12 @@ def get_user_supabase_client(user_id: Optional[str] = None, company_id: Optional
     Reuses cached clients to prevent continuous connection pool recreation.
     """
     cache_key = (str(user_id or ""), str(company_id or "") if company_id else None)
-    if cache_key in _user_client_cache:
-        return _user_client_cache[cache_key]
+    cached = _user_client_cache.get(cache_key)
+    if cached is not None:
+        cached_client, claim_expires_at = cached
+        # No signed claim (not configured) -> never expires; otherwise rebuild shortly before it expires.
+        if claim_expires_at is None or claim_expires_at - time.time() > CLAIMS_REFRESH_MARGIN_SECONDS:
+            return cached_client
 
     supabase_url = os.getenv("NEXT_PUBLIC_SUPABASE_URL")
     supabase_key = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
@@ -144,16 +151,24 @@ def get_user_supabase_client(user_id: Optional[str] = None, company_id: Optional
 
     headers = {}
     if user_id:
+        # Legacy raw headers: still sent so a not-yet-upgraded database keeps working. They stop being
+        # trusted by the database once the cutover migration (20261209_03) is applied.
         headers["x-user-id"] = str(user_id)
     if company_id:
         headers["x-company-id"] = str(company_id)
+
+    # Signed identity: the part the database actually trusts after the cutover.
+    claim_expires_at: Optional[float] = None
+    signed = build_claims_header(user_id, company_id)
+    if signed is not None:
+        headers[CLAIMS_HEADER], claim_expires_at = signed[0], float(signed[1])
 
     options = SyncClientOptions(headers=headers) if headers else None
     client = create_client(supabase_url.rstrip("/") + "/", supabase_key, options=options)
 
     if len(_user_client_cache) >= _MAX_CACHED_CLIENTS:
         _user_client_cache.clear()
-    _user_client_cache[cache_key] = client
+    _user_client_cache[cache_key] = (client, claim_expires_at)
     return client
 
 _admin_client: Optional[Client] = None
