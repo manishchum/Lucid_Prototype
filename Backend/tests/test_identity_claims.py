@@ -139,18 +139,18 @@ def client_env(monkeypatch):
 
 
 def test_client_sends_signed_claim_and_legacy_headers(client_env):
-    sc.get_user_supabase_client(U, C)
+    sc.get_user_supabase_client(U, C, verified=True)
     h = client_env[0]
     assert h["x-user-id"] == U and h["x-company-id"] == C            # legacy, kept for the transition
     assert verify(h["x-lucid-claims"]) == (U, C)
 
 
 def test_client_is_cached_then_rebuilt_before_claim_expires(client_env, monkeypatch):
-    a = sc.get_user_supabase_client(U, C)
-    assert sc.get_user_supabase_client(U, C) is a and len(client_env) == 1       # cached
+    a = sc.get_user_supabase_client(U, C, verified=True)
+    assert sc.get_user_supabase_client(U, C, verified=True) is a and len(client_env) == 1       # cached
     real = time.time()
     monkeypatch.setattr(sc.time, "time", lambda: real + ic.CLAIMS_TTL_SECONDS - 60)   # inside refresh margin
-    b = sc.get_user_supabase_client(U, C)
+    b = sc.get_user_supabase_client(U, C, verified=True)
     assert b is not a and len(client_env) == 2
     assert verify(client_env[1]["x-lucid-claims"], now=real + ic.CLAIMS_TTL_SECONDS - 60) == (U, C)
 
@@ -172,3 +172,99 @@ def test_migration_uses_the_same_message_format_and_encoding():
     assert "x-lucid-claims" in sql and "lucid_claims_" in sql
     assert re.search(r"v_exp > v_now \+ 86400", sql)
     assert "create_secret(" not in re.sub(r"(?m)^--.*$", "", sql)   # no secret is created or embedded by the migration itself
+
+
+# ---------- only VERIFIED identities are ever signed (review finding: signing oracle) ----------
+def test_unverified_identity_is_never_signed(client_env):
+    sc.get_user_supabase_client(U, C)                       # default verified=False
+    h = client_env[0]
+    assert "x-lucid-claims" not in h
+    assert h["x-user-id"] == U                              # legacy header only, until the cutover
+
+
+def test_verified_and_unverified_clients_are_never_shared(client_env):
+    unverified = sc.get_user_supabase_client(U, C, verified=False)
+    verified = sc.get_user_supabase_client(U, C, verified=True)
+    assert unverified is not verified
+    assert "x-lucid-claims" not in client_env[0] and "x-lucid-claims" in client_env[1]
+    # an unverified caller asking again must not get the signed client
+    assert sc.get_user_supabase_client(U, C, verified=False) is unverified
+
+
+def test_proxy_passes_context_trust_level_to_the_client(client_env):
+    tok = sc.set_current_user_context(U, C, verified=False)
+    try:
+        sc.supabase._resolve_client("table:x")
+    finally:
+        sc.reset_current_user_context(tok)
+    assert "x-lucid-claims" not in client_env[-1]
+    tok = sc.set_current_user_context(U, C, verified=True)
+    try:
+        sc.supabase._resolve_client("table:x")
+    finally:
+        sc.reset_current_user_context(tok)
+    assert verify(client_env[-1]["x-lucid-claims"]) == (U, C)
+
+
+def test_user_context_defaults_to_unverified():
+    tok = sc.set_current_user_context(U, C)
+    try:
+        assert sc.get_current_user_context().verified is False
+    finally:
+        sc.reset_current_user_context(tok)
+
+
+# ---------- the real middleware: attack and normal request ----------
+_SEEN = {}
+
+
+@pytest.fixture
+def probe_client():
+    from fastapi.testclient import TestClient
+    import main
+
+    async def probe():
+        c = sc.get_current_user_context()
+        _SEEN["ctx"] = (c.user_id, c.company_id, c.verified) if c else None
+        return {"ok": True}
+
+    if not any(getattr(r, "path", "") == "/_ctx_probe" for r in main.app.routes):
+        main.app.add_api_route("/_ctx_probe", probe, methods=["GET"])
+    _SEEN.clear()
+    _SEEN["ctx"] = "handler-not-reached"
+    return TestClient(main.app), _SEEN
+
+
+def test_middleware_bare_x_user_id_header_is_not_verified(probe_client):
+    client, seen = probe_client
+    client.get("/_ctx_probe", headers={"X-User-ID": U, "X-Company-ID": C})   # the spoofing attempt
+    assert seen["ctx"] == (U, C, False)                                      # carried, but never verified/signed
+
+
+def test_middleware_verified_token_sets_verified_and_ignores_company_header(probe_client, monkeypatch):
+    import utils.auth as auth
+    monkeypatch.setattr(auth, "_verify_token", lambda t: {"uid": "fb", "email": "a@b.c"})
+    monkeypatch.setattr(auth, "_resolve_internal_user_context", lambda email, uid, claims=None: (U, None))
+    client, seen = probe_client
+    client.get("/_ctx_probe", headers={"Authorization": "Bearer good", "X-Company-ID": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"})
+    assert seen["ctx"] == (U, None, True)       # verified, and the caller-chosen company was NOT adopted
+
+
+def test_middleware_token_with_home_company_uses_the_users_own_company(probe_client, monkeypatch):
+    import utils.auth as auth
+    monkeypatch.setattr(auth, "_verify_token", lambda t: {"uid": "fb", "email": "a@b.c"})
+    monkeypatch.setattr(auth, "_resolve_internal_user_context", lambda email, uid, claims=None: (U, C))
+    client, seen = probe_client
+    client.get("/_ctx_probe", headers={"Authorization": "Bearer good", "X-Company-ID": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"})
+    assert seen["ctx"] == (U, C, True)
+
+
+def test_middleware_failed_token_never_degrades_to_the_header(probe_client, monkeypatch):
+    import utils.auth as auth
+
+    def boom(t):
+        raise ValueError("bad token")
+    monkeypatch.setattr(auth, "_verify_token", boom)
+    client, seen = probe_client
+    client.get("/_ctx_probe", headers={"Authorization": "Bearer bad", "X-User-ID": U})
+    assert seen["ctx"] is None

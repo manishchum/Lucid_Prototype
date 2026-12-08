@@ -60,6 +60,10 @@ def sign_identity_claim(
 
 def build_claims_header(user_id: Optional[str], company_id: Optional[str]) -> Optional[tuple]:
     """
+    SECURITY: only call this for an identity the backend VERIFIED itself (valid Firebase token or the
+    internal worker token). Never for a user id or company id taken from a request header. The caller
+    (``get_user_supabase_client``) enforces this with the context's ``verified`` flag.
+
     Signed header for this identity using the configured secret, as ``(value, expires_at)``; ``None``
     when no user or no secret is configured (the caller then falls back to the legacy headers, which the
     database still accepts until the cutover migration is applied).

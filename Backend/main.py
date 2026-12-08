@@ -204,13 +204,17 @@ async def supabase_auth_context_middleware(request: Request, call_next):
                 email = claims.get("email")
                 uid, cid = _resolve_internal_user_context(email, token_user_id, claims)
                 if uid:
-                    resolved_company = cid or x_company_id
+                    # Company comes from the verified user's own record only. It used to fall back to the
+                    # caller-supplied X-Company-ID header, which let a caller name a company that was then
+                    # trusted for tenant filtering and for the database identity.
+                    resolved_company = cid
                     set_current_user_context(
                         user_id=uid,
                         company_id=resolved_company,
                         email=email,
                         endpoint=str(request.url.path),
                         method=request.method,
+                        verified=True,
                     )
                     request.state.auth_ctx = RequestAuth(
                         user_id=str(uid),
