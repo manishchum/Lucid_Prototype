@@ -231,7 +231,9 @@ def clean_resume_transcript(raw: Any, ai_role: str, source: str = "client") -> L
         }
         if trusted and item.get("timestamp"):
             entry["timestamp"] = item["timestamp"]
-        if not trusted:
+        # Provenance is sticky: an entry that originated from the client stays tagged, including when it
+        # is read back from storage on a later resume, so it can never be laundered into "server" data.
+        if not trusted or item.get("source") == "client":
             entry["source"] = "client"
         cleaned.append(entry)
     return cleaned

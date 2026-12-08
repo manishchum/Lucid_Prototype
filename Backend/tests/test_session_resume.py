@@ -222,3 +222,17 @@ def test_duration_without_server_or_start_uses_client_then_default():
     assert _resolve_duration_seconds({}, 90) == 90
     assert _resolve_duration_seconds({}, None) == 60
     assert _resolve_duration_seconds({"duration_seconds": 0}, 0) == 60
+
+
+def test_client_provenance_survives_a_second_resume(monkeypatch):
+    # 1st resume: nothing stored -> client fallback, tagged. That seed is then saved to the DB.
+    monkeypatch.setattr(sr, "supabase_admin", FakeAdmin(None))
+    first = run(sr.resolve_resume_seed("sid", [{"role": "assistant", "text": "forged avatar line"}], "avatar"))
+    assert first[0]["source"] == "client"
+    # 2nd resume reads that stored transcript back as the server copy: the tag must still be there.
+    monkeypatch.setattr(sr, "supabase_admin", FakeAdmin(list(first)))
+    second = run(sr.resolve_resume_seed("sid", [], "avatar"))
+    assert second[0]["text"] == "forged avatar line" and second[0]["source"] == "client"
+    # and the merge rules still treat it as client-owned (not server-recorded)
+    from roleplay.transcript_merge import has_server_recorded_turns
+    assert has_server_recorded_turns(second) is False
