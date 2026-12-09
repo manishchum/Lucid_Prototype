@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,9 +8,9 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/auth-context";
 import { useTenant } from "@/contexts/tenant-context";
 import { fetchWithAuth } from "@/lib/fetch-with-auth";
-import { Mail, Calendar, Building, Save, Edit3, Lock, LogOut, Briefcase, Phone, Users, Camera, Check } from "lucide-react";
+import { Mail, Calendar, Building, Save, Edit3, Lock, LogOut, Briefcase, Phone, Users, Camera, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { PRESET_AVATARS, resolveAvatar, resolveAvatarColor } from "@/lib/avatars";
+import { AvatarEditorDialog } from "@/components/profile/avatar-editor-dialog";
 import { ChangePasswordDialog } from "@/components/profile/change-password-dialog";
 import { ProfileAvatar, ProfileCover } from "@/components/nav/profile-visuals";
 import { useNavAccess } from "@/components/nav/use-nav-access";
@@ -28,6 +28,9 @@ interface Employee {
 }
 
 const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL;
+
+const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
 /** Placeholder with the same grid as the page, shown until the profile is ready. */
 function ProfileSkeleton() {
@@ -91,9 +94,11 @@ export default function AccountPage() {
     ? { ...(employeeData as Employee), name: nameOverride ?? (employeeData as Employee).name }
     : null;
 
-  // Avatar shown right now (undefined = whatever the profile says); picked in edit mode, saved with the name
+  // Photo shown right now (undefined = whatever the profile says). Uploads/removals save immediately.
   const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
-  const [avatarDraft, setAvatarDraft] = useState<string | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null); // chosen image, open in the editor
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -105,20 +110,68 @@ export default function AccountPage() {
     if (!authLoading && !user) router.push("/login");
   }, [user, authLoading, router]);
 
-  const currentAvatar: string | null = resolveAvatar(
-    avatarOverride !== undefined ? avatarOverride : (employeeData as any)?.avatar_url,
-    (employeeData as any)?.user_id,
-  );
+  const currentAvatar: string | null =
+    (avatarOverride !== undefined ? avatarOverride : (employeeData as any)?.avatar_url) || null;
 
   const startEditing = () => {
     setNameDraft(employee?.name || "");
-    setAvatarDraft(currentAvatar);
     setEditing(true);
   };
 
   const handleCancel = () => setEditing(false);
 
-  // Name and avatar are edited together and sent in one request (only what changed).
+  const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      toast({ variant: "destructive", duration: 3000, title: "Unsupported image", description: "Please choose a JPG, PNG or WebP image." });
+      return;
+    }
+    setPendingFile(file);
+  };
+
+  // Called by the editor with the cropped/rotated/flipped square image.
+  const uploadEditedAvatar = async (blob: Blob) => {
+    if (!employee) return;
+    setAvatarBusy(true);
+    try {
+      if (blob.size > MAX_UPLOAD_BYTES) throw new Error("too large");
+      const form = new FormData();
+      form.append("file", blob, "avatar.jpg");
+      const res = await fetchWithAuth(`${API_URL}/api/users/${encodeURIComponent(employee.user_id)}/avatar`, { method: "POST", body: form });
+      if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+      const { avatar_url } = await res.json();
+      setAvatarOverride(avatar_url);
+      setPendingFile(null);
+      toast({ duration: 3000, title: "Photo updated", description: "Your profile photo has been saved." });
+      void refreshProfile().catch(() => {});
+    } catch (error) {
+      console.error("Avatar upload error:", error);
+      toast({ variant: "destructive", duration: 3000, title: "Couldn’t upload photo", description: "Please try again." });
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleAvatarRemove = async () => {
+    if (!employee) return;
+    setAvatarBusy(true);
+    try {
+      const res = await fetchWithAuth(`${API_URL}/api/users/${encodeURIComponent(employee.user_id)}/avatar`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`Remove failed: ${res.status}`);
+      setAvatarOverride(null);
+      toast({ duration: 3000, title: "Photo removed", description: "Your profile photo has been removed." });
+      void refreshProfile().catch(() => {});
+    } catch (error) {
+      console.error("Avatar remove error:", error);
+      toast({ variant: "destructive", duration: 3000, title: "Couldn’t remove photo", description: "Something went wrong. Please try again." });
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  // Only the name is edited here; the photo saves on its own.
   const handleSave = async () => {
     if (!employee) return;
     const name = nameDraft.trim();
@@ -126,11 +179,7 @@ export default function AccountPage() {
       toast({ variant: "destructive", duration: 3000, title: "Name can’t be empty", description: "Please enter your full name." });
       return;
     }
-
-    const changes: { name?: string; avatar_url?: string } = {};
-    if (name !== (employee.name || "")) changes.name = name;
-    if (avatarDraft && avatarDraft !== currentAvatar) changes.avatar_url = avatarDraft;
-    if (!Object.keys(changes).length) {
+    if (name === (employee.name || "")) {
       setEditing(false);
       return;
     }
@@ -140,16 +189,13 @@ export default function AccountPage() {
       const res = await fetchWithAuth(`${API_URL}/api/users/${encodeURIComponent(employee.user_id)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(changes),
+        body: JSON.stringify({ name }),
       });
       if (!res.ok) throw new Error(`Update failed: ${res.status}`);
 
-      // Show the changes right away; sync the shared profile (sidebar etc.) in the background.
-      if (changes.name) setNameOverride(changes.name);
-      if (changes.avatar_url) setAvatarOverride(changes.avatar_url);
+      setNameOverride(name);
       setEditing(false);
-      const what = changes.name && changes.avatar_url ? "Your name and avatar have been saved." : changes.name ? "Your name has been saved." : "Your avatar has been saved.";
-      toast({ duration: 3000, title: "Profile updated", description: what });
+      toast({ duration: 3000, title: "Profile updated", description: "Your name has been saved." });
       void refreshProfile().catch(() => {});
     } catch (error) {
       console.error("Update error:", error);
@@ -193,17 +239,23 @@ export default function AccountPage() {
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
         {/* Profile card: the mini profile card at page scale, holding all personal info */}
         <section className="overflow-hidden rounded-[32px] border border-slate-200 bg-white p-2">
-          <ProfileCover className="h-[168px] rounded-[26px] sm:h-[200px]" color={resolveAvatarColor(editing ? avatarDraft : currentAvatar, employee.user_id)} />
+          <ProfileCover className="h-[168px] rounded-[26px] sm:h-[200px]" />
 
           <div className="relative px-5 pb-7 sm:px-8">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="min-w-0 flex-1">
                 <span className="relative -mt-14 block w-fit rounded-full bg-white p-1.5 sm:-mt-16">
-                  <ProfileAvatar src={editing ? avatarDraft : currentAvatar} userId={employee.user_id} className="size-24 sm:size-28" />
+                  <ProfileAvatar src={currentAvatar} className="size-24 sm:size-28" />
                   {editing && (
-                    <span className="absolute bottom-2 right-2 grid size-8 place-items-center rounded-full border-2 border-white bg-lucid text-white" aria-hidden>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={avatarBusy}
+                      aria-label="Upload profile photo"
+                      className="absolute bottom-2 right-2 grid size-8 place-items-center rounded-full border-2 border-white bg-lucid text-white outline-none transition hover:bg-lucid/90 focus-visible:ring-2 focus-visible:ring-lucid disabled:opacity-60"
+                    >
                       <Camera className="size-4" />
-                    </span>
+                    </button>
                   )}
                 </span>
 
@@ -252,35 +304,23 @@ export default function AccountPage() {
               </div>
             </div>
 
+            <AvatarEditorDialog file={pendingFile} busy={avatarBusy} onCancel={() => setPendingFile(null)} onSave={uploadEditedAvatar} />
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarFile} />
             {editing && (
-              <div className="mt-6 rounded-2xl bg-slate-50 p-4">
-                <p className="text-[13px] font-medium text-slate-700">Choose your avatar</p>
-                {PRESET_AVATARS.length ? (
-                  <div className="mt-3 grid max-h-52 grid-cols-5 gap-2.5 overflow-y-auto p-1 sm:grid-cols-8" role="radiogroup" aria-label="Avatars">
-                    {PRESET_AVATARS.map((a) => {
-                      const selected = avatarDraft === a.src;
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          aria-label={a.label}
-                          onClick={() => setAvatarDraft(a.src)}
-                          className={`relative aspect-square rounded-full p-0.5 outline-none transition ${selected ? "ring-2 ring-lucid" : "ring-1 ring-transparent hover:ring-slate-300"} focus-visible:ring-2 focus-visible:ring-lucid`}
-                        >
-                          <ProfileAvatar src={a.src} className="size-full" />
-                          {selected && (
-                            <span className="absolute -right-0.5 -top-0.5 grid size-5 place-items-center rounded-full bg-lucid text-white">
-                              <Check className="size-3" />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="mt-2 text-[13px] text-slate-500">No avatars are available yet.</p>
+              <div className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-4">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-medium text-slate-700">Profile photo</p>
+                  <p className="text-[12.5px] text-slate-500">JPG, PNG or WebP, up to 2 MB. You can crop, rotate and flip it before saving.</p>
+                </div>
+                <Button type="button" variant="outline" disabled={avatarBusy} onClick={() => fileInputRef.current?.click()} className="rounded-full">
+                  <Camera className="mr-2 size-4" />
+                  {avatarBusy ? "Working..." : currentAvatar ? "Change photo" : "Upload photo"}
+                </Button>
+                {currentAvatar && (
+                  <Button type="button" variant="outline" disabled={avatarBusy} onClick={handleAvatarRemove} className="rounded-full text-red-600 hover:bg-red-50 hover:text-red-600">
+                    <Trash2 className="mr-2 size-4" />
+                    Remove
+                  </Button>
                 )}
               </div>
             )}

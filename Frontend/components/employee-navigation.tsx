@@ -220,21 +220,11 @@ const EmployeeNavigation = () => {
 
         <SidebarContent className="custom-scrollbar gap-0 px-3 pt-1 group-data-[collapsible=icon]:px-[17.5px]">
           <SidebarMenu className="gap-0.5">
-            <NavRow label="Dashboard" icon={LayoutGrid} active={pathname === HOME_HREF} onSelect={() => handleNavigate(HOME_HREF)} />
+            <NavRow label="Home" icon={LayoutGrid} active={pathname === HOME_HREF} onSelect={() => handleNavigate(HOME_HREF)} />
             {learnerEntries.map(renderEntry)}
+            {managerEntries.map(renderEntry)}
           </SidebarMenu>
 
-          {/* Manage block (managers and above) */}
-          {managerEntries.length > 0 && (
-            <>
-              {isIconMode ? (
-                <div className="mx-3 my-3 border-t border-slate-200" />
-              ) : (
-                <p className="px-3 pb-1 pt-5 text-[12px] font-medium text-slate-400 select-none">Manage</p>
-              )}
-              <SidebarMenu className="gap-0.5">{managerEntries.map(renderEntry)}</SidebarMenu>
-            </>
-          )}
         </SidebarContent>
 
         {/* Account: notifications, then the profile card. Logout lives in the card's hover. */}

@@ -6,7 +6,6 @@
     "build": "next build",
     "dev": "next dev",
     "lint": "next lint",
-    "avatars:build": "node scripts/build-avatar-manifest.mjs",
     "start": "next start -p $PORT",
     "worker:content": "node worker/contentJobWorker.js",
     "worker:video": "node worker/videoJobWorker.js",

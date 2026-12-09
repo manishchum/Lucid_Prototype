@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Header, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr
 from typing import Optional, List
 from utils.audit_logger import log_audit_event
-from utils.avatars import is_valid_avatar_url
+from utils.avatars import MAX_AVATAR_BYTES, delete_avatar_file, sniff_image_type, upload_avatar
 from utils.logging import mask_email
 
 from utils.db.users_db import (
@@ -363,10 +364,8 @@ async def update_user_endpoint(
     """Update user details."""
     updates = {k: v for k, v in request.dict().items() if v is not None}
     if "avatar_url" in updates:
-        # Avatars are picked from the bundled preset set (Frontend/public/avatars) only, so the
-        # stored value must be one of those paths (no arbitrary URLs, and no clearing).
-        if not is_valid_avatar_url(updates["avatar_url"]):
-            raise HTTPException(status_code=422, detail="Invalid avatar selection")
+        # Photos are uploaded through POST /{user_id}/avatar; arbitrary URLs are never stored.
+        raise HTTPException(status_code=422, detail="Use the avatar upload endpoint to change your photo")
     if updates.get("phone"):
         from utils.db.users_db import normalize_phone
         updates["phone"] = normalize_phone(
@@ -403,6 +402,61 @@ async def update_user_endpoint(
         print(f"[update_user_endpoint] auth cache invalidation warning: {cache_err}")
 
     return {"user": result["data"], "message": "User updated successfully"}
+
+
+def _own_profile_or_403(target_user_id: str, auth_ctx: RequestAuth) -> None:
+    if str(auth_ctx.user_id) != str(target_user_id):
+        raise HTTPException(status_code=403, detail="You can only change your own profile photo")
+
+
+def _drop_auth_me_cache(user_id: str) -> None:
+    try:
+        from routes.auth import invalidate_auth_me_l1_cache
+        invalidate_auth_me_l1_cache(str(user_id))
+    except Exception as cache_err:
+        print(f"[avatar] auth cache invalidation warning: {cache_err}")
+
+
+@router.post("/{target_user_id}/avatar")
+async def upload_user_avatar(
+    target_user_id: str,
+    file: UploadFile = File(...),
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+):
+    """Upload (or replace) your own profile photo. JPEG/PNG/WebP, max 2 MB."""
+    _own_profile_or_403(target_user_id, auth_ctx)
+    data = await file.read(MAX_AVATAR_BYTES + 1)
+    if len(data) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be 2 MB or smaller")
+    kind = sniff_image_type(data)
+    if not kind:
+        raise HTTPException(status_code=415, detail="Only JPG, PNG or WebP images are allowed")
+
+    admin = get_service_supabase_client()
+    row = admin.table("users").select("avatar_url").eq("user_id", target_user_id).limit(1).execute()
+    old_url = (row.data or [{}])[0].get("avatar_url")
+
+    url = await run_in_threadpool(upload_avatar, target_user_id, data, kind[0], kind[1])
+    admin.table("users").update({"avatar_url": url}).eq("user_id", target_user_id).execute()
+    await run_in_threadpool(delete_avatar_file, old_url)
+    _drop_auth_me_cache(target_user_id)
+    return {"avatar_url": url}
+
+
+@router.delete("/{target_user_id}/avatar")
+async def remove_user_avatar(
+    target_user_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+):
+    """Remove your profile photo (the UI falls back to the default silhouette)."""
+    _own_profile_or_403(target_user_id, auth_ctx)
+    admin = get_service_supabase_client()
+    row = admin.table("users").select("avatar_url").eq("user_id", target_user_id).limit(1).execute()
+    old_url = (row.data or [{}])[0].get("avatar_url")
+    admin.table("users").update({"avatar_url": None}).eq("user_id", target_user_id).execute()
+    await run_in_threadpool(delete_avatar_file, old_url)
+    _drop_auth_me_cache(target_user_id)
+    return {"avatar_url": None}
 
 
 @router.delete("/{target_user_id}")
