@@ -66,3 +66,9 @@ DOVESOFT_WHATSAPP_VIDEO_TEMPLATE = os.getenv("DOVESOFT_WHATSAPP_VIDEO_TEMPLATE",
 EMBEDDING_MODEL_NAME = "BAAI/bge-large-en-v1.5"
 DEVICE = "cuda" if os.getenv("USE_CUDA", "false").lower() == "true" else "cpu"
 TOP_K = 5
+
+# Sarvam Voice Agents configuration (backend-only)
+SARVAM_API_KEY = clean_env_value("SARVAM_API_KEY")
+SARVAM_ORG_ID = clean_env_value("SARVAM_ORG_ID")
+SARVAM_WORKSPACE_ID = clean_env_value("SARVAM_WORKSPACE_ID")
+SARVAM_APPS_BASE_URL = clean_env_value("SARVAM_APPS_BASE_URL", "https://apps.sarvam.ai/api")

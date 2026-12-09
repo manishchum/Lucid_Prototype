@@ -64,6 +64,9 @@ from routes.google_drive import router as google_drive_router
 from routes.connectors import router as connectors_router
 from routes.rbac import router as rbac_router
 from routes.audit_logs import router as audit_logs_router
+from routes.voice_agents import router as voice_agents_router
+from routes.voice_campaigns import router as voice_campaigns_router, sync_router as voice_sync_router
+from routes.voice_operations import router as voice_operations_router
 from roleplay.route import router as roleplay_router, ws_router as roleplay_ws_router
 
 # Import user routes
@@ -449,6 +452,10 @@ app.include_router(google_drive_router)
 app.include_router(connectors_router)
 app.include_router(rbac_router)
 app.include_router(audit_logs_router)
+app.include_router(voice_agents_router)
+app.include_router(voice_campaigns_router)
+app.include_router(voice_sync_router)
+app.include_router(voice_operations_router)
 
 from interactive_video.route import router as interactive_video_router
 app.include_router(interactive_video_router)

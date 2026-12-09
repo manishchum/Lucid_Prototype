@@ -648,6 +648,41 @@ async def get_effective_company_id(
 
 	raise HTTPException(status_code=403, detail="Not authorized to query this company")
 
+
+async def require_company_admin(
+	request: Request,
+	x_company_id: Optional[str] = Header(None, alias="X-Company-ID"),
+	auth_ctx: RequestAuth = Depends(get_request_auth_required),
+	company_id: str = Depends(get_effective_company_id),
+) -> str:
+	"""Enforce that the authenticated user is a company admin or super admin for the target company.
+
+	Rejects cross-company overrides unless the caller has developer/super-admin privileges.
+	"""
+	if not auth_ctx.user_id:
+		raise HTTPException(status_code=401, detail="Unauthorized")
+
+	from utils.db.permissions import check_user_permission
+
+	requested_company_id = request.path_params.get("company_id") or x_company_id
+	home_company_id = auth_ctx.company_id
+	if requested_company_id and home_company_id and str(requested_company_id) != str(home_company_id):
+		is_dev = await check_user_permission(auth_ctx.user_id, "developer")
+		if not is_dev:
+			raise HTTPException(
+				status_code=403,
+				detail="Forbidden: cross-company operation requires super-admin/developer privileges.",
+			)
+
+	is_admin = await check_user_permission(auth_ctx.user_id, "admin")
+	if not is_admin:
+		raise HTTPException(
+			status_code=403,
+			detail="Forbidden: company administrator or super administrator role is required.",
+		)
+
+	return company_id
+
 def require_addon(addon_name):
 	async def _verify_addon(company_id: str = Depends(get_effective_company_id)):
 		from utils.redis_client import get_cache, set_cache

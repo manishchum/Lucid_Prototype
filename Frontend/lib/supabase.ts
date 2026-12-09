@@ -114,8 +114,8 @@ const realSupabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
     storageKey: 'sb-admin-auth-session-internal',
     storage: {
       getItem: () => null,
-      setItem: () => {},
-      removeItem: () => {},
+      setItem: () => { },
+      removeItem: () => { },
     },
   },
 });
