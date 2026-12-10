@@ -36,6 +36,16 @@ revoke all on function public.get_notification_recipient_context_rpc(uuid, uuid)
 revoke all on function public.schedule_notification_job_rpc(uuid, character varying, jsonb, uuid, timestamp with time zone) from public, anon, authenticated;
 revoke all on function public.schedule_bulk_notification_jobs_rpc(uuid[], character varying, jsonb, uuid, timestamp with time zone) from public, anon, authenticated;
 
+-- OAuth token vault helpers (found exposed on lucid-dev). get_integration_tokens returns DECRYPTED provider
+-- tokens: anyone holding the anon key could read a company's Google/other tokens. Every caller in the
+-- backend uses supabase_admin (service role); the web and mobile apps never call them.
+revoke all on function public.get_integration_tokens(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.store_integration_tokens(uuid, text, text, text, timestamp with time zone, uuid) from public, anon, authenticated;
+revoke all on function public.delete_integration_tokens(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.get_google_drive_tokens(uuid) from public, anon, authenticated;
+revoke all on function public.store_google_drive_tokens(uuid, text, text, timestamp with time zone) from public, anon, authenticated;
+revoke all on function public.delete_google_drive_vault_tokens(uuid) from public, anon, authenticated;
+
 -- trigger / maintenance functions (EXECUTE is not checked when a trigger fires, only when it is created)
 revoke all on function public.cleanup_integration_vault_secrets() from public, anon, authenticated;
 revoke all on function public.create_default_notification_preferences() from public, anon, authenticated;
