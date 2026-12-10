@@ -261,6 +261,8 @@ def test_trust_lookup_failure_never_mints(monkeypatch):
     assert _trust(monkeypatch, _Client(boom=True), True) is False
 
 
-def test_like_wildcards_in_emails_are_escaped():
-    assert ab._escape_like("a_b%c@x.com") == "a\\_b\\%c@x.com"
-    assert ab._escape_like("plain@x.com") == "plain@x.com"
+def test_email_identity_lookup_is_an_exact_match_not_a_pattern():
+    import inspect
+    src = inspect.getsource(ab._resolve_user_context_by_identity)
+    assert 'ilike("email"' not in src and ".ilike(" not in src.split("else:")[-1]
+    assert '.eq("email", value)' in src
