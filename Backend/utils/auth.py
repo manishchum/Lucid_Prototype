@@ -225,7 +225,6 @@ def _build_request_auth_from_verified_claims(claims: Dict[str, Any], device_id: 
 		user_id=auth_result.user_id,
 		company_id=auth_result.company_id,
 		email=auth_result.email,
-		verified=True,
 	)
 
 	return auth_result
@@ -473,7 +472,6 @@ def get_request_auth_required(
 			set_current_user_context(
 				user_id=auth_result.user_id,
 				company_id=auth_result.company_id,
-				verified=True,  # the internal worker token above was verified
 			)
 			return auth_result
 
@@ -555,7 +553,6 @@ def get_request_auth_jwt_required(
 		user_id=auth_result.user_id,
 		company_id=auth_result.company_id,
 		email=auth_result.email,
-		verified=True,
 	)
 
 	return auth_result
@@ -621,7 +618,6 @@ async def get_effective_company_id(
 			user_id=auth_ctx.user_id,
 			company_id=home_company_id,
 			email=auth_ctx.email,
-			verified=True,
 		)
 
 	if not requested_company_id:
@@ -643,7 +639,6 @@ async def get_effective_company_id(
 			user_id=auth_ctx.user_id,
 			company_id=str(requested_company_id),
 			email=auth_ctx.email,
-			verified=True,  # developer role checked above
 		)
 		return str(requested_company_id)
 
@@ -715,7 +710,6 @@ async def get_roleplay_context(
 		user_id=auth_ctx.user_id,
 		company_id=company_id,
 		email=auth_ctx.email,
-		verified=True,
 	)
 	return RoleplayContext(
 		user_id=auth_ctx.user_id,

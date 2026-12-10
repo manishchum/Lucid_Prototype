@@ -1,7 +1,6 @@
 import os
 import sys
 import threading
-import time
 import traceback
 from contextvars import ContextVar, Token
 from contextlib import contextmanager
@@ -11,7 +10,6 @@ from typing import Optional, Dict, Tuple, Any
 from dotenv import load_dotenv
 from supabase import create_client, Client
 from supabase.lib.client_options import SyncClientOptions
-from utils.identity_claims import build_claims_header, CLAIMS_HEADER, CLAIMS_REFRESH_MARGIN_SECONDS
 
 # Load environment variables
 load_dotenv()
@@ -24,10 +22,6 @@ class UserContext:
     email: Optional[str] = None
     endpoint: Optional[str] = None
     method: Optional[str] = None
-    # True only when the identity came from a credential the backend itself verified (a valid Firebase
-    # token or the internal worker token). A bare X-User-ID header is NOT verified. Only verified
-    # identities are ever signed for the database (see identity_claims.py).
-    verified: bool = False
 
 
 _current_user_context: ContextVar[Optional[UserContext]] = ContextVar(
@@ -37,25 +31,8 @@ _current_request_info: ContextVar[Optional[Dict[str, str]]] = ContextVar(
     "current_request_info", default=None
 )
 
-# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id).
-# Each entry also remembers when its signed identity claim expires so it is rebuilt before that.
-_user_client_cache: Dict[Tuple[str, Optional[str], bool], Tuple[Client, Optional[float]]] = {}
-_unverified_warned_at: Dict[str, float] = {}
-
-
-def _warn_unverified_identity(user_id: str) -> None:
-    """Visibility for the cutover: which DB access still rides on an identity nobody verified."""
-    now = time.time()
-    if now - _unverified_warned_at.get(user_id, 0) < 300:
-        return
-    if len(_unverified_warned_at) > 2048:
-        _unverified_warned_at.clear()
-    _unverified_warned_at[user_id] = now
-    print(
-        f"[supabase_client] WARNING: database access with an UNVERIFIED identity (user {user_id[:8]}...). "
-        "It is not signed and will be rejected once signed claims are enforced.",
-        file=sys.stderr,
-    )
+# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id)
+_user_client_cache: Dict[Tuple[str, Optional[str]], Client] = {}
 _MAX_CACHED_CLIENTS = 512
 
 
@@ -79,20 +56,14 @@ def set_current_user_context(
     email: Optional[str] = None,
     endpoint: Optional[str] = None,
     method: Optional[str] = None,
-    verified: bool = False,
 ) -> Token:
-    """Set the active user context for the current async task or thread.
-
-    ``verified`` must be True only when ``user_id`` was derived from a verified credential, never from a
-    request header the caller could have chosen.
-    """
+    """Set the active user context for the current async task or thread."""
     ctx = UserContext(
         user_id=str(user_id) if user_id else "",
         company_id=str(company_id) if company_id else None,
         email=str(email) if email else None,
         endpoint=str(endpoint) if endpoint else None,
         method=str(method) if method else None,
-        verified=bool(verified),
     )
     return _current_user_context.set(ctx)
 
@@ -128,11 +99,9 @@ def user_supabase_context(
     email: Optional[str] = None,
     endpoint: Optional[str] = None,
     method: Optional[str] = None,
-    verified: bool = False,
 ):
-    """Context manager for scoping database operations to a specific user/company.
-    Pass ``verified=True`` only when the identity came from a credential the backend verified."""
-    token = set_current_user_context(user_id, company_id, email, endpoint, method, verified)
+    """Context manager for scoping database operations to a specific user/company."""
+    token = set_current_user_context(user_id, company_id, email, endpoint, method)
     try:
         yield
     finally:
@@ -154,26 +123,16 @@ def get_supabase_client() -> Client:
 
     return create_client(supabase_url.rstrip("/") + "/", supabase_key)
 
-def get_user_supabase_client(
-    user_id: Optional[str] = None,
-    company_id: Optional[str] = None,
-    verified: bool = False,
-) -> Client:
+def get_user_supabase_client(user_id: Optional[str] = None, company_id: Optional[str] = None) -> Client:
     """
     Get Supabase client instance scoped to a user and company using the ANON key.
     Passes x-user-id and x-company-id headers so PostgREST RLS functions (current_app_user_id,
     current_app_company_id, can_access_company, can_access_user) work under RLS enforcement.
     Reuses cached clients to prevent continuous connection pool recreation.
     """
-    # `verified` is part of the key: a client built for an unverified identity must never be reused for
-    # a verified one (or the reverse), because only the verified one carries a signed claim.
-    cache_key = (str(user_id or ""), str(company_id or "") if company_id else None, bool(verified))
-    cached = _user_client_cache.get(cache_key)
-    if cached is not None:
-        cached_client, claim_expires_at = cached
-        # No signed claim (not configured) -> never expires; otherwise rebuild shortly before it expires.
-        if claim_expires_at is None or claim_expires_at - time.time() > CLAIMS_REFRESH_MARGIN_SECONDS:
-            return cached_client
+    cache_key = (str(user_id or ""), str(company_id or "") if company_id else None)
+    if cache_key in _user_client_cache:
+        return _user_client_cache[cache_key]
 
     supabase_url = os.getenv("NEXT_PUBLIC_SUPABASE_URL")
     supabase_key = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
@@ -185,26 +144,16 @@ def get_user_supabase_client(
 
     headers = {}
     if user_id:
-        # Legacy raw headers: still sent so a not-yet-upgraded database keeps working. They stop being
-        # trusted by the database once the cutover migration (20261209_03) is applied.
         headers["x-user-id"] = str(user_id)
     if company_id:
         headers["x-company-id"] = str(company_id)
-
-    # Signed identity: the part the database actually trusts after the cutover.
-    claim_expires_at: Optional[float] = None
-    signed = build_claims_header(user_id, company_id) if verified else None
-    if user_id and not verified:
-        _warn_unverified_identity(str(user_id))
-    if signed is not None:
-        headers[CLAIMS_HEADER], claim_expires_at = signed[0], float(signed[1])
 
     options = SyncClientOptions(headers=headers) if headers else None
     client = create_client(supabase_url.rstrip("/") + "/", supabase_key, options=options)
 
     if len(_user_client_cache) >= _MAX_CACHED_CLIENTS:
         _user_client_cache.clear()
-    _user_client_cache[cache_key] = (client, claim_expires_at)
+    _user_client_cache[cache_key] = client
     return client
 
 _admin_client: Optional[Client] = None
@@ -309,7 +258,7 @@ class ContextAwareSupabaseProxy:
                 caller_info=caller,
             )
 
-        return get_user_supabase_client(user_id=ctx.user_id, company_id=ctx.company_id, verified=ctx.verified)
+        return get_user_supabase_client(user_id=ctx.user_id, company_id=ctx.company_id)
 
     def table(self, table_name: str):
         return self._resolve_client(f"table:{table_name}").table(table_name)
