@@ -2862,7 +2862,8 @@ function styleHTMLContent(content: string): string {
 
     // Style images with alt text as diagrams
     container.querySelectorAll('img').forEach((img) => {
-      img.className = 'max-w-full h-auto rounded-lg border border-gray-300 my-4 shadow-sm';
+      img.className = 'mx-auto block max-w-full h-auto rounded-lg border border-gray-300 my-6 shadow-sm';
+      (img as HTMLElement).style.cssText = 'width: 250px; max-width: 100%; height: auto; display: block; margin-left: auto; margin-right: auto;';
       if (!img.alt) {
         img.alt = 'Content diagram';
       }
