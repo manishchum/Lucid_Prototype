@@ -148,7 +148,44 @@ def test_module_of_another_company_is_forbidden(monkeypatch):
 def test_module_of_own_company_and_unknown_module_pass(monkeypatch):
     _module_access(monkeypatch, _Client(tm=[{"company_id": "c1"}]), _a())
     _module_access(monkeypatch, _Client(tm=[]), _a())          # unknown id: the route's own 404 answers
-    _module_access(monkeypatch, _Client(boom=True), _a())      # lookup failure never becomes a different error
+
+
+def test_lookup_failure_for_an_identified_caller_denies_instead_of_passing(monkeypatch):
+    with pytest.raises(HTTPException) as e:
+        _module_access(monkeypatch, _Client(boom=True), _a())
+    assert e.value.status_code == 503
+
+
+def test_pairing_own_module_id_with_a_foreign_processed_module_id_is_forbidden(monkeypatch):
+    import utils.auth_bridge as AB
+    import utils.db.permissions as P
+
+    class Two(_Client):
+        def __init__(self):
+            super().__init__(pm=[{"original_module_id": "foreign-sprint"}])
+            self.mod = None
+        def eq(self, col, val):
+            if col == "module_id":
+                self.mod = val
+            return self
+        def execute(self):
+            class R: pass
+            r = R()
+            if self.t == "processed_modules":
+                r.data = self.pm
+            else:
+                r.data = [{"company_id": "c1" if self.mod == "my-sprint" else "c2"}]
+            return r
+
+    monkeypatch.setattr(AB, "get_service_supabase_client", lambda: Two())
+
+    async def fake(user_id, company_id):
+        return company_id == "c1"
+
+    monkeypatch.setattr(P, "check_company_access", fake)
+    with pytest.raises(HTTPException) as e:
+        run(A.assert_module_access_if_known(_a(), module_id="my-sprint", processed_module_id="victim-pm"))
+    assert e.value.status_code == 403
 
 
 def test_processed_module_resolves_through_its_sprint(monkeypatch):

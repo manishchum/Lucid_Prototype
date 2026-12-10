@@ -592,24 +592,31 @@ async def assert_module_access_if_known(
 	module_id: Optional[str] = None,
 	processed_module_id: Optional[str] = None,
 ) -> None:
-	"""The module (sprint) or processed module must belong to the caller's company (developers excepted).
-	Unknown ids pass through: the route's own not-found handling answers them, and this check must never turn
-	a missing row into a different error. Anonymous callers pass (only possible while strict mode is off)."""
+	"""EVERY supplied id must belong to the caller's company (developers excepted); each is checked on its own, so
+	pairing the caller's own module_id with someone else's processed_module_id cannot pass. An id that matches no
+	row passes (the route's own not-found handling answers it). If the lookup itself fails for an identified
+	caller the answer is 503, never a silent pass. Anonymous callers pass (only possible while strict mode is off)."""
 	if not auth_ctx or not auth_ctx.user_id:
 		return
 	from utils.auth_bridge import get_service_supabase_client
 	client = get_service_supabase_client()
-	company_id = None
+	companies = []
 	try:
-		if processed_module_id and not module_id:
-			rows = client.table("processed_modules").select("original_module_id").eq("processed_module_id", processed_module_id).limit(1).execute().data or []
-			module_id = rows[0].get("original_module_id") if rows else None
 		if module_id:
 			rows = client.table("training_modules").select("company_id").eq("module_id", module_id).limit(1).execute().data or []
-			company_id = rows[0].get("company_id") if rows else None
+			if rows:
+				companies.append(rows[0].get("company_id"))
+		if processed_module_id:
+			pm = client.table("processed_modules").select("original_module_id").eq("processed_module_id", processed_module_id).limit(1).execute().data or []
+			original = pm[0].get("original_module_id") if pm else None
+			if original:
+				rows = client.table("training_modules").select("company_id").eq("module_id", original).limit(1).execute().data or []
+				if rows:
+					companies.append(rows[0].get("company_id"))
 	except Exception:
-		return
-	await assert_company_access_if_known(auth_ctx, company_id)
+		raise HTTPException(status_code=503, detail="Could not verify access to this module")
+	for company_id in companies:
+		await assert_company_access_if_known(auth_ctx, company_id)
 
 
 def get_request_auth_jwt_required(
