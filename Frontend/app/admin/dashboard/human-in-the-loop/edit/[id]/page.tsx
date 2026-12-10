@@ -63,7 +63,7 @@ type SupportedLanguage = typeof SUPPORTED_LANGUAGES[number]['code'];
 const MAX_VIDEO_UPLOAD_MB = Number(process.env.NEXT_PUBLIC_MODULE_MEDIA_MAX_UPLOAD_MB || DEFAULT_MAX_VIDEO_UPLOAD_MB);
 const TRAINING_MODULE_REVIEW_COLUMNS = 'module_id, title, description, review_stage, created_at, reviewer_id, uploaded_by';
 const PROCESSED_MODULE_REVIEW_COLUMNS = 'processed_module_id, original_module_id, title, content, section_type, order_index, created_at';
-const DEFAULT_MAX_IMAGE_UPLOAD_MB = 20;
+const DEFAULT_MAX_IMAGE_UPLOAD_MB = 5;
 const DEFAULT_MAX_AUDIO_UPLOAD_MB = 25;
 const MAX_IMAGE_UPLOAD_MB = Number(process.env.NEXT_PUBLIC_MODULE_MEDIA_MAX_IMAGE_UPLOAD_MB || DEFAULT_MAX_IMAGE_UPLOAD_MB);
 const MAX_AUDIO_UPLOAD_MB = Number(process.env.NEXT_PUBLIC_MODULE_MEDIA_MAX_AUDIO_UPLOAD_MB || DEFAULT_MAX_AUDIO_UPLOAD_MB);
@@ -118,6 +118,14 @@ export default function EditModulePage() {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [activeMediaMenu, setActiveMediaMenu] = useState<ModuleMediaType | null>(null);
   const [isMediaPanelCollapsed, setIsMediaPanelCollapsed] = useState(true);
+  const [showFindReplace, setShowFindReplace] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findReplaceBusy, setFindReplaceBusy] = useState(false);
+  const [findReplaceStatus, setFindReplaceStatus] = useState<string | null>(null);
+  const [selectedMediaElement, setSelectedMediaElement] = useState<HTMLElement | null>(null);
+  const [selectedMediaPos, setSelectedMediaPos] = useState<{ top: number; left: number } | null>(null);
 
   // Translation UI state
   const [language, setLanguage] = useState<SupportedLanguage>('en');
@@ -721,8 +729,71 @@ export default function EditModulePage() {
     syncEditorDomToState();
   };
 
+  const compressImageFile = async (sourceFile: File): Promise<File> => {
+    if (
+      typeof window === 'undefined' ||
+      sourceFile.type === 'image/gif' ||
+      sourceFile.type === 'image/svg+xml'
+    ) {
+      return sourceFile;
+    }
+
+    return new Promise((resolve) => {
+      const objectUrl = URL.createObjectURL(sourceFile);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1200;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(objectUrl);
+            resolve(sourceFile);
+            return;
+          }
+
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(objectUrl);
+              if (blob && blob.size < sourceFile.size) {
+                const compressedName = sourceFile.name.replace(/\.[^.]+$/, '') + '.webp';
+                resolve(new File([blob], compressedName, { type: 'image/webp' }));
+              } else {
+                resolve(sourceFile);
+              }
+            },
+            'image/webp',
+            0.82
+          );
+        } catch {
+          URL.revokeObjectURL(objectUrl);
+          resolve(sourceFile);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(sourceFile);
+      };
+      img.src = objectUrl;
+    });
+  };
+
   const handleMediaUpload = async (mediaType: ModuleMediaType, event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const rawFile = event.target.files?.[0];
     event.target.value = '';
     const mediaLabel = getMediaTypeLabel(mediaType);
 
@@ -744,19 +815,26 @@ export default function EditModulePage() {
       audio: MAX_AUDIO_UPLOAD_MB,
     };
 
-    if (!file) {
+    if (!rawFile) {
       clearUploadInsertMarker();
       return;
     }
 
-    if (!file.type.startsWith(mimePrefix[mediaType]) && !extensionMatchers[mediaType].test(file.name)) {
+    if (!rawFile.type.startsWith(mimePrefix[mediaType]) && !extensionMatchers[mediaType].test(rawFile.name)) {
       clearUploadInsertMarker();
       alert(`Please choose a valid ${mediaLabel} file.`);
       return;
     }
 
+    let file = rawFile;
+    if (mediaType === 'image') {
+      setMediaUploadingState('image', true);
+      file = await compressImageFile(rawFile);
+    }
+
     const maxUploadMb = maxUploadMbByType[mediaType];
     if (Number.isFinite(maxUploadMb) && file.size > maxUploadMb * 1024 * 1024) {
+      if (mediaType === 'image') setMediaUploadingState('image', false);
       clearUploadInsertMarker();
       alert(
         `Selected file is ${formatFileSize(file.size)}. Max allowed upload size is ${maxUploadMb} MB.`
@@ -844,6 +922,246 @@ export default function EditModulePage() {
       alert(error instanceof Error ? error.message : `Failed to upload ${mediaLabel}`);
     } finally {
       setMediaUploadingState(mediaType, false);
+    }
+  };
+
+  const replaceInHtmlTextNodes = (
+    html: string,
+    search: string,
+    replacement: string,
+    isCaseSensitive: boolean
+  ): { html: string; count: number } => {
+    if (!search || typeof window === 'undefined') return { html, count: 0 };
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, isCaseSensitive ? 'g' : 'gi');
+    const container = document.createElement('div');
+    container.innerHTML = html;
+
+    let count = 0;
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let currentNode = walker.nextNode();
+    while (currentNode) {
+      textNodes.push(currentNode as Text);
+      currentNode = walker.nextNode();
+    }
+
+    for (const node of textNodes) {
+      const text = node.nodeValue || '';
+      const matches = text.match(regex);
+      if (matches && matches.length > 0) {
+        count += matches.length;
+        node.nodeValue = text.replace(regex, replacement);
+      }
+    }
+
+    return { html: container.innerHTML, count };
+  };
+
+  const replaceInPlainText = (
+    text: string,
+    search: string,
+    replacement: string,
+    isCaseSensitive: boolean
+  ): { text: string; count: number } => {
+    if (!search || !text) return { text, count: 0 };
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, isCaseSensitive ? 'g' : 'gi');
+    const matches = text.match(regex);
+    if (!matches || matches.length === 0) return { text, count: 0 };
+    return { text: text.replace(regex, replacement), count: matches.length };
+  };
+
+  const handleReplaceInCurrent = async () => {
+    if (!findText || !selectedSubModule) return;
+    if (language !== 'en') {
+      setFindReplaceStatus('Switch to English (original) to edit content.');
+      return;
+    }
+    const currentHtml = contentEditableRef.current?.innerHTML ?? editedContent;
+    const { html: updatedHtml, count: contentCount } = replaceInHtmlTextNodes(
+      currentHtml,
+      findText,
+      replaceText,
+      findCaseSensitive
+    );
+    const currentTitle = selectedSubModule.title || '';
+    const { text: updatedTitle, count: titleCount } = replaceInPlainText(
+      currentTitle,
+      findText,
+      replaceText,
+      findCaseSensitive
+    );
+    const totalCount = contentCount + titleCount;
+    if (totalCount === 0) {
+      setFindReplaceStatus(`No matches found for "${findText}" in this module.`);
+      return;
+    }
+
+    setFindReplaceBusy(true);
+    try {
+      const payload: Record<string, string> = {};
+      if (contentCount > 0) payload.content = updatedHtml;
+      if (titleCount > 0) payload.title = updatedTitle;
+
+      const res = await fetchWithAuth(`${API_BASE}/api/processed-modules/${selectedSubModule.processed_module_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Failed to save module');
+      }
+
+      const nextSub: ProcessedModule = {
+        ...selectedSubModule,
+        ...(contentCount > 0 ? { content: updatedHtml } : {}),
+        ...(titleCount > 0 ? { title: updatedTitle } : {}),
+      };
+      if (contentCount > 0) {
+        if (contentEditableRef.current) {
+          contentEditableRef.current.innerHTML = updatedHtml;
+        }
+        setEditedContent(updatedHtml);
+        setHasUnsavedChanges(false);
+      }
+      setSelectedSubModule(nextSub);
+      setSubModules((prev) =>
+        prev.map((m) => (m.processed_module_id === selectedSubModule.processed_module_id ? nextSub : m))
+      );
+      setFindReplaceStatus(
+        `Replaced & saved ${totalCount} occurrence${totalCount === 1 ? '' : 's'} in current module.`
+      );
+    } catch (err: any) {
+      setFindReplaceStatus(err?.message || 'Failed to save changes.');
+    } finally {
+      setFindReplaceBusy(false);
+    }
+  };
+
+  const handleReplaceInAllSubModules = async () => {
+    if (!findText || subModules.length === 0) return;
+    setFindReplaceBusy(true);
+    setFindReplaceStatus(null);
+    try {
+      let totalMatches = 0;
+      let updatedModulesCount = 0;
+      const updatedList: ProcessedModule[] = [];
+
+      for (const sub of subModules) {
+        const sourceHtml =
+          selectedSubModule?.processed_module_id === sub.processed_module_id && contentEditableRef.current
+            ? contentEditableRef.current.innerHTML
+            : sub.content || '';
+        const { html: updatedHtml, count: contentCount } = replaceInHtmlTextNodes(
+          sourceHtml,
+          findText,
+          replaceText,
+          findCaseSensitive
+        );
+        const { text: updatedTitle, count: titleCount } = replaceInPlainText(
+          sub.title || '',
+          findText,
+          replaceText,
+          findCaseSensitive
+        );
+        const subCount = contentCount + titleCount;
+        if (subCount > 0) {
+          const payload: Record<string, string> = {};
+          if (contentCount > 0) payload.content = updatedHtml;
+          if (titleCount > 0) payload.title = updatedTitle;
+          const res = await fetchWithAuth(`${API_BASE}/api/processed-modules/${sub.processed_module_id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.detail || `Failed to update ${sub.title}`);
+          }
+          totalMatches += subCount;
+          updatedModulesCount += 1;
+          const nextSub = {
+            ...sub,
+            ...(contentCount > 0 ? { content: updatedHtml } : {}),
+            ...(titleCount > 0 ? { title: updatedTitle } : {}),
+          };
+          updatedList.push(nextSub);
+
+          if (selectedSubModule?.processed_module_id === sub.processed_module_id) {
+            if (contentCount > 0) {
+              if (contentEditableRef.current) {
+                contentEditableRef.current.innerHTML = updatedHtml;
+              }
+              setEditedContent(updatedHtml);
+              setHasUnsavedChanges(false);
+            }
+            setSelectedSubModule(nextSub);
+          }
+        } else {
+          updatedList.push(sub);
+        }
+      }
+
+      setSubModules(updatedList);
+      setFindReplaceStatus(
+        totalMatches > 0
+          ? `Replaced ${totalMatches} occurrence${totalMatches === 1 ? '' : 's'} across ${updatedModulesCount} module${updatedModulesCount === 1 ? '' : 's'} (content & titles) and saved.`
+          : `No matches found for "${findText}" in any module.`
+      );
+    } catch (err: any) {
+      setFindReplaceStatus(err?.message || 'Failed to replace across modules.');
+    } finally {
+      setFindReplaceBusy(false);
+    }
+  };
+
+  const clearSelectedMediaOutline = (el: HTMLElement | null) => {
+    if (el) {
+      el.style.outline = '';
+      el.style.outlineOffset = '';
+    }
+  };
+
+  const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (language !== 'en') return;
+    const target = e.target as HTMLElement | null;
+    const mediaNode = target?.closest('figure.module-media-embed, figure, img') as HTMLElement | null;
+
+    if (selectedMediaElement && selectedMediaElement !== mediaNode) {
+      clearSelectedMediaOutline(selectedMediaElement);
+    }
+
+    if (mediaNode && contentEditableRef.current?.contains(mediaNode)) {
+      mediaNode.style.outline = '2px solid #2563eb';
+      mediaNode.style.outlineOffset = '4px';
+      const editorRect = contentEditableRef.current.getBoundingClientRect();
+      const mediaRect = mediaNode.getBoundingClientRect();
+      setSelectedMediaElement(mediaNode);
+      setSelectedMediaPos({
+        top: Math.max(8, mediaRect.top - editorRect.top + 8),
+        left: Math.max(80, mediaRect.right - editorRect.left - 8),
+      });
+    } else {
+      setSelectedMediaElement(null);
+      setSelectedMediaPos(null);
+    }
+  };
+
+  const handleDeleteSelectedMedia = () => {
+    if (!selectedMediaElement || language !== 'en') return;
+    clearSelectedMediaOutline(selectedMediaElement);
+    selectedMediaElement.remove();
+    setSelectedMediaElement(null);
+    setSelectedMediaPos(null);
+    syncEditorDomToState();
+  };
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (selectedMediaElement && (e.key === 'Backspace' || e.key === 'Delete') && language === 'en') {
+      e.preventDefault();
+      handleDeleteSelectedMedia();
     }
   };
 
@@ -1886,6 +2204,18 @@ export default function EditModulePage() {
                           </div>
 
                           <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setShowFindReplace((prev) => !prev);
+                                setFindReplaceStatus(null);
+                              }}
+                              className="border-slate-300 text-slate-700"
+                            >
+                              Find &amp; Replace
+                            </Button>
                             {hasUnsavedChanges && (
                               <span className="text-xs text-orange-600 font-medium">● Unsaved changes</span>
                             )}
@@ -1904,7 +2234,74 @@ export default function EditModulePage() {
                           </div>
                         </div>
                       </div>
+                      {showFindReplace && (
+                        <div className="mb-3 p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={findText}
+                            onChange={(e) => setFindText(e.target.value)}
+                            placeholder="Find text..."
+                            className="h-8 px-2.5 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-blue-500 min-w-[160px]"
+                          />
+                          <input
+                            type="text"
+                            value={replaceText}
+                            onChange={(e) => setReplaceText(e.target.value)}
+                            placeholder="Replace with..."
+                            className="h-8 px-2.5 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-blue-500 min-w-[160px]"
+                          />
+                          <label className="flex items-center gap-1.5 text-xs text-slate-600 select-none cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={findCaseSensitive}
+                              onChange={(e) => setFindCaseSensitive(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            Case sensitive
+                          </label>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={handleReplaceInCurrent}
+                            disabled={!findText || findReplaceBusy}
+                            className="h-8 text-xs"
+                          >
+                            Replace &amp; Save Current
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={handleReplaceInAllSubModules}
+                            disabled={!findText || findReplaceBusy}
+                            className="h-8 text-xs bg-blue-600 hover:bg-blue-700 text-white"
+                          >
+                            {findReplaceBusy ? 'Saving...' : 'Replace & Save All Modules'}
+                          </Button>
+                          {findReplaceStatus && (
+                            <span className="text-xs text-slate-600 ml-1">{findReplaceStatus}</span>
+                          )}
+                        </div>
+                      )}
                       <div className="relative">
+                        {selectedMediaElement && selectedMediaPos && language === 'en' && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleDeleteSelectedMedia();
+                            }}
+                            style={{
+                              top: `${selectedMediaPos.top}px`,
+                              left: `${selectedMediaPos.left}px`,
+                              transform: 'translateX(-100%)',
+                            }}
+                            className="absolute z-20 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-medium shadow-md transition-colors"
+                          >
+                            Delete Media
+                          </button>
+                        )}
                         {translating && (
                           <div className="absolute inset-0 bg-white/70 backdrop-blur-[1px] flex flex-col items-center justify-center gap-3 z-10 rounded-lg border-2 border-blue-200 animate-fade-in">
                             <svg className="animate-spin h-8 w-8 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -1917,6 +2314,8 @@ export default function EditModulePage() {
                         <div
                           ref={contentEditableRef}
                           contentEditable={language === 'en'}
+                          onClick={handleEditorClick}
+                          onKeyDown={handleEditorKeyDown}
                           onMouseUp={saveCurrentSelection}
                           onKeyUp={saveCurrentSelection}
                           onInput={handleContentEditableChange}
