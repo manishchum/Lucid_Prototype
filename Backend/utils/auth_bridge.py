@@ -160,6 +160,11 @@ class BridgeUserContext:
     ver: Optional[int] = None  # claims version this context was built from (see utils/claims_version.py)
 
 
+def _escape_like(value: str) -> str:
+    """ilike treats % and _ as wildcards: an address like a_b@x.com must not match axb@x.com."""
+    return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _normalize_email(email: Optional[str]) -> str:
     return (email or "").strip().lower()
 
@@ -316,7 +321,7 @@ def _resolve_user_context_by_identity(
 
                 response = (
                     _build_user_lookup_query(client)
-                    .ilike("email", value)
+                    .ilike("email", _escape_like(value))
                     .eq("is_active", True)
                     .limit(1)
                     .execute()

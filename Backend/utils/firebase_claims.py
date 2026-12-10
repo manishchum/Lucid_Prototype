@@ -112,6 +112,36 @@ def claims_refresh_needed(token_claims: Dict[str, Any], user_id: str, company_id
         return False
 
 
+def _identity_is_trusted(firebase_uid: str, user_id: str, email_verified: bool) -> bool:
+    """May this Firebase account be handed a signed claim naming `user_id`?
+
+    A signed claim is trusted by the database directly, so it must not be minted from a weak match. Yes when
+    the Firebase uid is explicitly linked to that user (user_firebase_uids / users.firebase_uid), which is how
+    OTP and password logins are bound. Otherwise (the backend resolved the user only by email) only when the
+    provider has VERIFIED that email; an unverified email proves nothing about who owns it.
+    """
+    try:
+        from utils.auth_bridge import get_service_supabase_client
+
+        client = get_service_supabase_client()
+        rows = (
+            client.table("user_firebase_uids").select("user_id").eq("firebase_uid", firebase_uid).limit(1).execute().data
+            or []
+        )
+        if rows:
+            return str(rows[0].get("user_id")) == str(user_id)  # linked to someone else => never
+        legacy = (
+            client.table("users").select("user_id").eq("firebase_uid", firebase_uid).eq("user_id", user_id).limit(1).execute().data
+            or []
+        )
+        if legacy:
+            return True
+    except Exception as exc:
+        logger.warning("firebase_claims: trust lookup failed for %s: %s", firebase_uid, exc)
+        return False  # cannot prove the link: do not mint
+    return bool(email_verified)
+
+
 def sync_user_claims(firebase_uid: str, user_id: str, company_id: Optional[str], cv: Optional[int]) -> bool:
     """Write the managed claims for one Firebase user. Returns True when a write happened. Never raises."""
     try:
@@ -120,6 +150,9 @@ def sync_user_claims(firebase_uid: str, user_id: str, company_id: Optional[str],
 
         _ensure_firebase_admin_initialized()
         record = firebase_auth.get_user(firebase_uid)
+        if not _identity_is_trusted(firebase_uid, user_id, bool(record.email_verified)):
+            logger.warning("firebase_claims: refusing to mint claims for %s (identity not linked/verified)", firebase_uid)
+            return False
         merged = merge_claims(record.custom_claims, desired_claims(user_id, company_id, cv))
         if merged == (record.custom_claims or {}):
             return False

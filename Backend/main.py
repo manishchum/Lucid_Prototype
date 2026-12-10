@@ -222,7 +222,9 @@ async def supabase_auth_context_middleware(request: Request, call_next):
                     request.state.claims = claims
                     try:
                         from utils.firebase_claims import claims_refresh_needed
-                        request.state.claims_stale = claims_refresh_needed(claims, str(uid), resolved_company)
+                        # Only the company read from the database (`cid`) may ever reach a signed claim, never a
+                        # caller-supplied header value.
+                        request.state.claims_stale = claims_refresh_needed(claims, str(uid), cid)
                     except Exception:
                         request.state.claims_stale = False
             except Exception as exc:

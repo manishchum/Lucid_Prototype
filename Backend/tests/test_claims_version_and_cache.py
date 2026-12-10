@@ -212,3 +212,55 @@ def test_refresh_not_needed_when_disabled_or_not_firebase(monkeypatch, redis):
     assert fc.claims_refresh_needed({"firebase": {}, "uid": "fb1"}, "u1", "c1") is False
     monkeypatch.setenv("AUTH_CLAIMS_SYNC_ENABLED", "true")
     assert fc.claims_refresh_needed({"uid": "fb1"}, "u1", "c1") is False  # Supabase-minted token: no 'firebase' key
+
+
+# ---------- claims are only minted for linked or verified identities (security review fixes) ----------
+
+class _Q:
+    def __init__(self, data): self._d = data
+    def select(self, *a): return self
+    def eq(self, *a): return self
+    def limit(self, *a): return self
+    def execute(self):
+        class R: pass
+        r = R(); r.data = self._d; return r
+
+
+class _Client:
+    def __init__(self, mapped=None, legacy=None, boom=False):
+        self.mapped, self.legacy, self.boom = mapped, legacy, boom
+    def table(self, name):
+        if self.boom:
+            raise RuntimeError("db down")
+        return _Q(self.mapped if name == "user_firebase_uids" else self.legacy)
+
+
+def _trust(monkeypatch, client, verified):
+    monkeypatch.setattr(ab, "get_service_supabase_client", lambda: client)
+    return fc._identity_is_trusted("fb1", "u1", verified)
+
+
+def test_linked_to_the_same_user_is_trusted_even_if_email_unverified(monkeypatch):
+    assert _trust(monkeypatch, _Client(mapped=[{"user_id": "u1"}]), False) is True
+
+
+def test_linked_to_a_different_user_is_never_trusted(monkeypatch):
+    assert _trust(monkeypatch, _Client(mapped=[{"user_id": "someone-else"}]), True) is False
+
+
+def test_legacy_users_firebase_uid_link_is_trusted(monkeypatch):
+    assert _trust(monkeypatch, _Client(mapped=[], legacy=[{"user_id": "u1"}]), False) is True
+
+
+def test_unlinked_identity_needs_a_verified_email(monkeypatch):
+    assert _trust(monkeypatch, _Client(mapped=[], legacy=[]), False) is False  # unverified email match: no claim
+    assert _trust(monkeypatch, _Client(mapped=[], legacy=[]), True) is True
+
+
+def test_trust_lookup_failure_never_mints(monkeypatch):
+    assert _trust(monkeypatch, _Client(boom=True), True) is False
+
+
+def test_like_wildcards_in_emails_are_escaped():
+    assert ab._escape_like("a_b%c@x.com") == "a\\_b\\%c@x.com"
+    assert ab._escape_like("plain@x.com") == "plain@x.com"
