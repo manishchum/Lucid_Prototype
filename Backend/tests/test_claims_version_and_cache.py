@@ -203,7 +203,12 @@ async def _debounce_case(monkeypatch, redis):
     tok = {"firebase": {"x": 1}, "uid": "fb1", "sub": "fb1"}  # a Firebase token with no app claims yet
     assert fc.claims_refresh_needed(tok, "u1", "c1") is True
     assert fc.claims_refresh_needed(tok, "u1", "c1") is True  # still stale for this token...
-    import asyncio; await asyncio.sleep(0.05)
+    import asyncio
+    for _ in range(200):  # wait (up to 2s) for the background thread instead of a fixed short sleep
+        if synced:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)  # leave room for a (wrong) second sync to show up
     assert len(synced) == 1  # ...but only one sync was started (debounce)
 
 
