@@ -13,6 +13,10 @@ from websockets.asyncio.client import connect
 
 from config import GEMINI_API_KEY
 from utils.db import roleplay_db
+from roleplay.session_resume import (
+    resolve_resume_seed, build_resume_recap, TranscriptCheckpointer,
+    is_session_superseded, save_transcript_monotonic,
+)
 from utils.supabase_client import supabase_admin
 from ai.cost_calculator import CostCalculator
 from ai.types import UsageLog
@@ -65,6 +69,7 @@ VAD_RMS_THRESHOLD = 500        # Sensitive enough for normal speech (>500), but 
 VAD_SILENCE_DURATION = 0.75    # Seconds of silence after speech before concluding turn
 MIN_SPEECH_DURATION = 0.25     # Minimum speech duration (seconds) required to treat as genuine speech
 ECHO_COOLDOWN_DURATION = 0.40  # Seconds to ignore mic input after bot finishes speaking
+GEMINI_RESPONSE_GRACE = 1.8     # Seconds to wait for Gemini to start answering before forcing the turn
 BUFFER_FLUSH_SIZE = 3200       # Aggregate native 16kHz packets into 100ms chunks (1600 samples * 2 bytes)
 
 
@@ -121,15 +126,60 @@ async def run_gemini_live_loop(
 
     # Build prompt and sandwich with Indian accent instructions so context attenuation over long calls does not drift accent
     base_prompt = build_system_prompt_fn(scenario_context)
+
+    # Reconnect after a dropped connection: keep what was already said and tell the model to
+    # continue the same conversation instead of opening it again.
+    resume_mode = bool(scenario_context.get("resume"))
+    # Seed only from the transcript the server checkpointed for this (already authorized) session;
+    # client-supplied resume data is ignored.
+    resume_seed = (
+        await resolve_resume_seed(session_id, "avatar")
+        if resume_mode else []
+    )
+    if resume_mode:
+        base_prompt = base_prompt + build_resume_recap(resume_seed, "avatar")
+        log_event("[resume]", f"RESUMING session {session_id} with {len(resume_seed)} prior messages")
     full_system_prompt = f"{INDIAN_ACCENT_INSTRUCTION}\n\n{base_prompt}\n\n{INDIAN_ACCENT_INSTRUCTION}"
 
     log_event("🎙️", f"Starting session {session_id} | Model={model_code} | Voice={voice} | Accent=Indian English")
 
-    conversation_transcript: List[Dict[str, str]] = []
+    conversation_transcript: List[Dict[str, str]] = [
+        {"timestamp": datetime.utcnow().isoformat(), **m} for m in resume_seed
+    ]
+    # Persist the transcript as turns complete so a dropped call can be resumed from the server's copy.
+    async def _close_superseded():
+        try:
+            await websocket.close(code=1000)
+        except Exception:
+            pass
+
+    checkpointer = TranscriptCheckpointer(
+        session_id,
+        lambda: list(conversation_transcript),
+        is_superseded=lambda: is_session_superseded(websocket),
+        on_superseded=_close_superseded,
+    )
     current_turn_bot_text: List[str] = []
     current_turn_user_text: List[str] = []
     realtime_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     realtime_started_at = asyncio.get_running_loop().time()
+
+    # Real length of the call. It used to be (last message time - first message time), which drops
+    # the first turn, the silence at the end, and is 0 for very short calls. Count from when this
+    # connection started; a resumed call adds what was already recorded before the drop.
+    prior_duration_s = 0
+    if resume_mode and session_id and session_id != "unknown":
+        try:
+            _prev = await asyncio.to_thread(
+                lambda: supabase_admin.table("roleplay_sessions")
+                .select("duration_seconds").eq("id", session_id).maybe_single().execute()
+            )
+            prior_duration_s = int(((_prev.data if _prev else None) or {}).get("duration_seconds") or 0)
+        except Exception:
+            prior_duration_s = 0
+
+    def total_call_seconds() -> int:
+        return int(prior_duration_s + (asyncio.get_running_loop().time() - realtime_started_at))
 
     # VAD & Stream State tracking
     user_is_speaking = False
@@ -163,6 +213,7 @@ async def run_gemini_live_loop(
                 "timestamp": datetime.utcnow().isoformat()
             })
             current_turn_user_text.clear()
+        checkpointer.schedule()
 
     # Thread-safe lock for Gemini WebSocket sends
     gemini_send_lock = asyncio.Lock()
@@ -209,20 +260,14 @@ async def run_gemini_live_loop(
 
             # 2. Trigger Opening Line if present
             initial_prompt_val = scenario_context.get("initial_prompt")
-            if initial_prompt_val and str(initial_prompt_val).strip():
+            if initial_prompt_val and str(initial_prompt_val).strip() and not resume_mode:
                 bot_is_speaking = True
                 ai_is_generating = True
                 opening_line = str(initial_prompt_val).strip()
-                current_turn_bot_text.append(opening_line)
+                # The caption and transcript for the opening come from Gemini's own output
+                # transcription as the line is spoken. Pre-sending the line here made it appear
+                # twice (once from us, once from Gemini).
                 log_event("🗣️", f"AI TRIGGERED OPENING GREETING: \"{opening_line}\"")
-                try:
-                    await websocket.send_json({
-                        "type": "transcript_chunk",
-                        "text": opening_line,
-                        "role": "bot"
-                    })
-                except Exception:
-                    pass
 
                 opening_turn = {
                     "clientContent": {
@@ -249,15 +294,32 @@ async def run_gemini_live_loop(
             # 3. VAD Silence Monitor: Detects genuine end of user speech and triggers Gemini turnComplete
                       # 3. VAD Silence Monitor & Watchdog
             turn_requested_at = 0.0
+            # When our own VAD decides the user finished but Gemini has not answered yet.
+            pending_end_at = 0.0
 
             async def vad_silence_monitor():
                 nonlocal user_is_speaking, last_speech_time, speech_start_time
                 nonlocal consecutive_speech_chunks, accumulated_speech_chunks, ai_is_generating
-                nonlocal outgoing_audio_buffer, turn_requested_at, bot_is_speaking
+                nonlocal outgoing_audio_buffer, turn_requested_at, bot_is_speaking, pending_end_at
                 try:
                     while True:
                         await asyncio.sleep(0.05)
                         now = asyncio.get_running_loop().time()
+
+                        # Gemini's own VAD sometimes ignores a short utterance ("yes", "okay") and
+                        # never answers, so the AI seems to drop out mid-conversation. If we decided
+                        # the user finished and Gemini shows no sign of responding, flush the audio
+                        # with audioStreamEnd so it processes the turn. The stream reopens as soon
+                        # as the next audio packet is sent.
+                        if pending_end_at > 0:
+                            if user_is_speaking or ai_is_generating or bot_is_speaking:
+                                pending_end_at = 0.0  # Gemini (or the user) moved on by itself
+                            elif now - pending_end_at > GEMINI_RESPONSE_GRACE:
+                                pending_end_at = 0.0
+                                ai_is_generating = True
+                                turn_requested_at = now
+                                log_event("🛟", "Gemini did not respond after user turn; sending audioStreamEnd to flush it")
+                                await safe_send_gemini({"realtimeInput": {"audioStreamEnd": True}})
 
                         # Watchdog: if Gemini takes >12s to respond, unlock UI and resume listening
                         if ai_is_generating and turn_requested_at > 0 and (now - turn_requested_at > 12.0) and not bot_is_speaking:
@@ -297,6 +359,7 @@ async def run_gemini_live_loop(
                                         await safe_send_gemini(gemini_audio_msg)
                                     else:
                                         outgoing_audio_buffer.clear()
+                                    pending_end_at = now
                                 else:
                                     log_event(
                                         "⚠️",
@@ -396,6 +459,10 @@ async def run_gemini_live_loop(
                             else:
                                 consecutive_speech_chunks = 0
 
+                        elif msg_type == "ping":
+                            # Client heartbeat: lets a silent/dead network be detected quickly.
+                            await websocket.send_json({"type": "pong"})
+
                         elif msg_type == "end_session":
                             flush_pending_turns()
                             log_event("📞", f"Session end requested - transcript has {len(conversation_transcript)} messages")
@@ -407,19 +474,7 @@ async def run_gemini_live_loop(
                                         "message_count": len(conversation_transcript),
                                         "completed_at": datetime.utcnow().isoformat()
                                     }
-                                    if len(conversation_transcript) >= 2:
-                                        try:
-                                            start_time = datetime.fromisoformat(
-                                                conversation_transcript[0]["timestamp"].replace("Z", "+00:00")
-                                            )
-                                            end_time = datetime.fromisoformat(
-                                                conversation_transcript[-1]["timestamp"].replace("Z", "+00:00")
-                                            )
-                                            update_data["duration_seconds"] = int(
-                                                (end_time - start_time).total_seconds()
-                                            )
-                                        except Exception:
-                                            pass
+                                    update_data["duration_seconds"] = total_call_seconds()
 
                                     supabase_admin.table("roleplay_sessions").update(update_data).eq("id", session_id).execute()
                                     log_event("💾", f"Session transcript updated in DB on end_session ({len(conversation_transcript)} messages)")
@@ -612,6 +667,7 @@ async def run_gemini_live_loop(
                                     "timestamp": datetime.utcnow().isoformat()
                                 })
                             current_turn_user_text.clear()
+                            checkpointer.schedule()
 
                             # Tell the frontend that the bot has finished speaking its response
                             await websocket.send_json({"type": "response.done"})
@@ -651,31 +707,21 @@ async def run_gemini_live_loop(
 
     finally:
         flush_pending_turns()
+        # Let in-flight checkpoints land first so none can overwrite the final save below.
+        await checkpointer.drain()
         log_event("🔌", f"Disconnected, session {session_id}. Final transcript has {len(conversation_transcript)} messages.")
 
         # Auto-save transcript to database
         if session_id and session_id != "unknown" and conversation_transcript:
             try:
                 log_event("💾", f"Auto-saving {len(conversation_transcript)} messages to DB via supabase_admin...")
-                update_data = {
-                    "conversation_transcript": conversation_transcript,
-                    "message_count": len(conversation_transcript)
-                }
-                if len(conversation_transcript) >= 2:
-                    try:
-                        start_time = datetime.fromisoformat(
-                            conversation_transcript[0]["timestamp"].replace("Z", "+00:00")
-                        )
-                        end_time = datetime.fromisoformat(
-                            conversation_transcript[-1]["timestamp"].replace("Z", "+00:00")
-                        )
-                        update_data["duration_seconds"] = int(
-                            (end_time - start_time).total_seconds()
-                        )
-                    except Exception:
-                        pass
-                supabase_admin.table("roleplay_sessions").update(update_data).eq("id", session_id).execute()
-                log_event("✅", "Transcript safely saved to DB.")
+                # Monotonic: never replaces a longer transcript a newer connection already saved.
+                saved = await asyncio.to_thread(
+                    save_transcript_monotonic, session_id, conversation_transcript,
+                    {"duration_seconds": total_call_seconds()},
+                )
+                log_event("✅" if saved else "⏭️", "Transcript safely saved to DB." if saved
+                          else "Skipped final save: a newer connection already holds a longer transcript.")
             except Exception as e:
                 log_event("❌", f"Failed to auto-save transcript: {e}")
 

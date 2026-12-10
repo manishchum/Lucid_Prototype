@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 import httpx
@@ -27,6 +28,19 @@ from utils.auth import (
 )
 
 from utils.db import roleplay_db
+from roleplay.session_resume import (
+    claim_session,
+    release_session,
+    resolve_resume_seed,
+    mark_connection_finished,
+    is_session_superseded,
+    save_transcript_monotonic,
+    TranscriptCheckpointer,
+    build_resume_recap,
+    build_resume_notice,
+    build_resume_history_items,
+)
+from roleplay.transcript_merge import merge_client_messages
 from utils.db.permissions import check_user_permission
 from utils.supabase_client import supabase_admin
 from ai.model_manager import ModelManager
@@ -132,6 +146,10 @@ class UpdateSessionRequest(BaseModel):
 class FinishSessionRequest(BaseModel):
     session_id: str
     messages: Optional[List[Dict[str, Any]]] = None
+    # Older mobile builds sent the transcript under this name; accept it so it is not dropped.
+    conversation_transcript: Optional[List[Dict[str, Any]]] = None
+    # Call length in seconds as measured by the client (what the learner saw on the timer).
+    duration_seconds: Optional[int] = None
     
 class AssessmentParameter(BaseModel):
     name: str
@@ -318,7 +336,7 @@ async def create_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error creating scenario: {str(e)}")
+        raise _internal_error("Error creating scenario", e)
 
 
 @router.put("/scenarios/{scenario_id}")
@@ -403,7 +421,7 @@ async def update_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error updating scenario: {str(e)}")
+        raise _internal_error("Error updating scenario", e)
 
 
 @router.delete("/scenarios/{scenario_id}")
@@ -442,47 +460,48 @@ async def delete_scenario(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error deleting scenario: {str(e)}")
+        raise _internal_error("Error deleting scenario", e)
 
 
 @router.get("/user-data/{user_email}")
 async def fetch_user_data(
     user_email: str,
+    ctx: RoleplayContext = Depends(get_roleplay_context),
 ):
     """
-    Fetch user data (user_id and company_id) by email
+    Fetch user data (user_id and company_id) by email.
+    Admin only, and only for users of the caller's own company (it used to resolve any tenant's email).
     """
     try:
         if not user_email:
             raise HTTPException(status_code=400, detail="User email required")
+        await _require_roleplay_admin(ctx)
 
-        # Fetch user data from Supabase
-        result = roleplay_db.get_user_by_email(user_email)
-
-        if result.data and len(result.data) > 0:
+        result = await asyncio.to_thread(roleplay_db.get_user_by_email, user_email)
+        rows = [r for r in (result.data or []) if str(r.get("company_id")) == str(ctx.company_id)]
+        if rows:
             return {
                 "success": True,
-                "data": result.data[0],
+                "data": rows[0],
                 "message": "User data fetched successfully"
             }
-        else:
-            raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="User not found")
 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching user data: {str(e)}")
-    
-    
+        raise _internal_error("Error fetching user data", e)
+
+
 @router.get("/scenarios")
 async def fetch_scenarios_for_user(
-    is_admin: bool = Query(False),
+    is_admin: bool = Query(False, deprecated=True, description="Ignored. Admin is decided by the server."),
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     """
-    Fetch scenarios for a user (admin gets all, regular users get assigned)
-    Supports Authorization Bearer token or X-User-ID header
-    Query: is_admin (boolean)
+    Fetch scenarios for a user (admins get the company's scenarios, everyone else only what is
+    assigned to them). The ``is_admin`` query parameter is accepted for older clients but ignored:
+    whether the caller is an admin is decided from their stored roles, never from the request.
     """
     try:
         user_id = ctx.user_id
@@ -490,13 +509,21 @@ async def fetch_scenarios_for_user(
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required")
         
-        # Admin gets all scenarios
-        if is_admin:
+        is_admin_user = False
+        try:
+            await _require_roleplay_admin(ctx)
+            is_admin_user = True
+        except HTTPException:
+            is_admin_user = False
+
+        # Admin gets all of the company's scenarios
+        if is_admin_user:
             db_scenarios, error = roleplay_db.fetch_all_scenarios(ctx.company_id)
             # print("Fetched all scenarios for admin:", db_scenarios)
             
             if error:
-                raise HTTPException(status_code=500, detail=error['message'])
+                logging.error('[Roleplay] fetch scenarios failed: %s', error)
+                raise HTTPException(status_code=500, detail='Unable to fetch scenarios')
             
             normalized = [roleplay_db.normalize_scenario(s) for s in (db_scenarios or [])]
             return {
@@ -525,7 +552,7 @@ async def fetch_scenarios_for_user(
             }
         
         # Fetch assigned scenarios
-        result = roleplay_db.get_scenarios_by_ids(assigned_ids)
+        result = roleplay_db.get_scenarios_by_ids(assigned_ids, ctx.company_id)
         
 
         # print(result)
@@ -541,9 +568,7 @@ async def fetch_scenarios_for_user(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
+        raise _internal_error("Request failed", e)
 @router.post("/scenarios/{scenario_id}/assignments")
 async def assign_scenario_to_targets(
     scenario_id: str,
@@ -554,6 +579,7 @@ async def assign_scenario_to_targets(
     Assign a scenario to departments, sub-departments, or users
     """
     try:
+        await _require_roleplay_admin(ctx)
         assignment_type = request_data.assignment_type
         target_ids = request_data.target_ids
         company_id = ctx.company_id
@@ -562,6 +588,22 @@ async def assign_scenario_to_targets(
         
         if not target_ids:
             raise HTTPException(status_code=400, detail="No targets provided")
+
+        # Targets must belong to the caller's company (a foreign user/function id used to be accepted
+        # and notified, and the assignment row was written under the caller's company).
+        if assignment_type == 'user':
+            for target_user_id in target_ids:
+                meta, meta_error = roleplay_db.get_user_company_and_functions(target_user_id)
+                if meta_error or str(meta.get('company_id')) != str(company_id):
+                    raise HTTPException(status_code=400, detail="One or more selected users are not in your company")
+        else:
+            own_ids = set()
+            if assignment_type == 'function':
+                own_ids = {f.get('function_id') for f in (roleplay_db.get_functions(company_id).data or [])}
+            elif assignment_type == 'sub_function':
+                own_ids = {f.get('sub_function_id') for f in (roleplay_db.get_sub_functions(company_id).data or [])}
+            if any(t not in own_ids for t in target_ids):
+                raise HTTPException(status_code=400, detail="One or more selected targets are not in your company")
         
         effective_target_ids = target_ids.copy()
         
@@ -571,7 +613,8 @@ async def assign_scenario_to_targets(
                 # Get user's company and functions
                 user_meta, error = roleplay_db.get_user_company_and_functions(target_user_id)
                 if error:
-                    raise HTTPException(status_code=400, detail=error['message'])
+                    logging.error('[Roleplay] assignment target lookup failed: %s', error)
+                    raise HTTPException(status_code=400, detail='Unable to verify the selected user')
                 
                 target_company_id = user_meta.get('company_id')
                 target_function_id = user_meta.get('function_id')
@@ -596,7 +639,8 @@ async def assign_scenario_to_targets(
                 )
                 
                 if error:
-                    raise HTTPException(status_code=500, detail=error.get("Unable to verify existing assignments", str(error)))
+                    logging.error('[Roleplay] existing assignment lookup failed: %s', error)
+                    raise HTTPException(status_code=500, detail='Unable to verify existing assignments')
                 
                 is_already_assigned = scenario_id in assigned_ids
                 if not is_already_assigned and len(assigned_ids) >= roleplay_limit:
@@ -664,18 +708,17 @@ async def assign_scenario_to_targets(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
+        raise _internal_error("Request failed", e)
 @router.get("/scenarios/assignments/{scenario_id}")
 async def get_scenario_assignments(
     scenario_id: str,
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     """
-    Get all assignments for a scenario
+    Get all assignments for a scenario (admin only)
     """
     try:
+        await _require_roleplay_admin(ctx)
         
         # result = supabase.table("scenario_assignments").select("*").eq(
         #     "scenario_id", scenario_id
@@ -692,13 +735,13 @@ async def get_scenario_assignments(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise _internal_error("Request failed", e)
 @router.get("/assignment-targets")
 async def get_assignment_targets(
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     try:
+        await _require_roleplay_admin(ctx)
         functions = roleplay_db.get_functions(ctx.company_id)
         sub_functions = roleplay_db.get_sub_functions(ctx.company_id)
         users = roleplay_db.get_active_company_users(ctx.company_id)
@@ -713,11 +756,10 @@ async def get_assignment_targets(
             "message": "Assignment targets fetched successfully"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
 # ==================================================
 # SESSIONS
 # ==================================================
@@ -760,7 +802,7 @@ async def get_roleplay_bootstrap(
                 assigned_ids = []
 
             if assigned_ids:
-                result = await asyncio.to_thread(roleplay_db.get_scenarios_by_ids, assigned_ids)
+                result = await asyncio.to_thread(roleplay_db.get_scenarios_by_ids, assigned_ids, ctx.company_id)
                 scenarios = [
                     roleplay_db.normalize_scenario(s)
                     for s in (result.data or [])
@@ -789,10 +831,7 @@ async def get_roleplay_bootstrap(
         }
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
         
 @router.post("/sessions")
 async def create_roleplay_session(
@@ -836,6 +875,9 @@ async def create_roleplay_session(
             "conversation_transcript": [],
             "message_count": 0,
             "started_at": datetime.utcnow().isoformat(),
+            # Explicit NULL: some databases carry a legacy DEFAULT now() on this column, which would
+            # create every session already "completed" and make the realtime call refuse to start.
+            "completed_at": None,
         }
 
         if payload.module_id:
@@ -859,10 +901,7 @@ async def create_roleplay_session(
         raise
     except Exception as e:
         logger.exception("[Roleplay Session] Failed to create session")
-        raise HTTPException(
-            status_code=500,
-            detail=str(e)
-        )
+        raise _internal_error("Request failed", e)
         
 @router.put("/sessions/{session_id}")
 async def update_roleplay_session(
@@ -871,25 +910,50 @@ async def update_roleplay_session(
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
     try:
-        update_data = {
-            "conversation_transcript": payload.messages,
-            "message_count": len(payload.messages)
-        }
-        if payload.is_completed:
-            update_data["completed_at"] = datetime.utcnow().isoformat()
+        try:
+            session_result = await asyncio.to_thread(roleplay_db.get_roleplay_session, session_id)
+        except Exception:
+            session_result = None
+        session = session_result.data if session_result is not None else None
+        if not session:
+            raise HTTPException(status_code=404, detail="Roleplay session not found")
+        if str(session.get("employee_id")) != str(ctx.user_id):
+            logging.warning("[Roleplay Session PUT] rejected: user %s is not the owner of session %s", ctx.user_id, session_id)
+            raise HTTPException(status_code=403, detail="Not authorized to access this roleplay session")
 
-        res = roleplay_db.update_roleplay_session(session_id, update_data)
-        if not res.data:
-            raise HTTPException(status_code=500, detail="Failed to update session in database")
-            
+        # A completed session has been scored on its stored transcript; changing it afterwards would
+        # make the record disagree with the score. Report that instead of silently rewriting history.
+        if session.get("completed_at"):
+            logging.info("[Roleplay Session PUT] ignored: session %s is already completed (legacy client?)", session_id)
+            return {
+                "success": True,
+                "data": session,
+                "message": "Session already completed; transcript unchanged",
+                "transcript_locked": True,
+            }
+
+        # Stored (server-recorded) turns are authoritative; client messages are sanitized, tagged
+        # and may only extend the transcript, never rewrite it.
+        messages = merge_client_messages(session.get("conversation_transcript"), payload.messages)
+        extra = {"completed_at": datetime.utcnow().isoformat()} if payload.is_completed else None
+        row = await asyncio.to_thread(save_transcript_monotonic, session_id, messages, extra)
+        if not row:
+            # Not shorter-than-stored guard tripped (a newer write landed first): return what is stored.
+            return {
+                "success": True,
+                "data": session,
+                "message": "Session already has a newer transcript; unchanged",
+            }
+
         return {
             "success": True,
-            "data": res.data[0],
+            "data": row,
             "message": "Session updated successfully"
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise _internal_error("Request failed", e)
 # @router.get("/sessions/employee/{employee_id}")
 # async def get_employee_roleplay_sessions(
 #     employee_id: str,
@@ -985,11 +1049,78 @@ async def get_employee_roleplay_reports(
 # Assessment
 # ============================================================
 
+async def _require_roleplay_admin(ctx: "RoleplayContext") -> None:
+    """Admin, super admin or developer, decided on the server from the stored role assignments."""
+    is_admin, is_super_admin, is_developer = await asyncio.gather(
+        check_user_permission(ctx.user_id, "admin"),
+        check_user_permission(ctx.user_id, "super_admin"),
+        check_user_permission(ctx.user_id, "developer"),
+    )
+    if not (is_admin or is_super_admin or is_developer):
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+
+def _internal_error(public_message: str, exc: Exception) -> HTTPException:
+    """Log the real error server-side; give the client a generic message (no DB/library internals)."""
+    logging.exception("[Roleplay] %s: %s", public_message, exc)
+    return HTTPException(status_code=500, detail=public_message)
+
+
+def server_scenario_fields(scenario_row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The scenario content a live call is allowed to use, taken from the database row of the
+    session's own scenario. The client used to supply all of this in the WebSocket init message,
+    which let a modified client turn any call into a free general-purpose assistant or pick its own
+    persona. Shapes match what clients used to send (same normalisation as the catalog endpoints).
+    ``ai_personality`` is deliberately left unset: clients never sent it for catalog scenarios, so it
+    never reached the prompt, and this keeps the prompt byte-for-byte what it was.
+    """
+    n = roleplay_db.normalize_scenario(scenario_row)
+    return {
+        "scenario_title": n.get("title"),
+        "scenario_role": n.get("role"),
+        "user_role": n.get("userRole") or "Learner",
+        "initial_prompt": n.get("initialPrompt"),
+        "ai_personality": None,
+        "ai_objectives": n.get("aiObjectives"),
+        "learner_brief": n.get("learnerBrief"),
+        "tone": n.get("tone") or "Neutral",
+    }
+
+def _resolve_duration_seconds(session: Dict[str, Any], client_duration_seconds: Optional[int]) -> int:
+    """
+    Call length used for metrics. Prefer what the server measured (written when the realtime call
+    ends). Only if the server has none (e.g. the socket died before end_session) fall back to the
+    client's timer, capped at the wall clock since the session started so it cannot be inflated;
+    then the wall clock itself; then 60s.
+    """
+    elapsed_since_start = None
+    if session.get("started_at"):
+        try:
+            from datetime import timezone
+            started = datetime.fromisoformat(str(session["started_at"]).replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            elapsed_since_start = max(1, int((datetime.now(timezone.utc) - started).total_seconds()))
+        except Exception:
+            elapsed_since_start = None
+
+    server_duration = session.get("duration_seconds")
+    duration_sec = server_duration if server_duration and server_duration > 0 else None
+    if not duration_sec and client_duration_seconds and client_duration_seconds > 0:
+        duration_sec = (
+            min(client_duration_seconds, elapsed_since_start)
+            if elapsed_since_start else client_duration_seconds
+        )
+    return duration_sec or elapsed_since_start or 60
+
+
 @router.post("/sessions/{session_id}/assessment")
 async def generate_assessment(
     session_id: str,
     ctx: RoleplayContext = Depends(get_roleplay_context),
     client_messages: Optional[List[Dict[str, Any]]] = None,
+    client_duration_seconds: Optional[int] = None,
 ):
     try:
         logging.info("Assessment request for session_id=%s user_id=%s", session_id, ctx.user_id)
@@ -1022,32 +1153,17 @@ async def generate_assessment(
         if not isinstance(db_messages, list):
             db_messages = []
 
-        raw_client = client_messages or []
-        if not isinstance(raw_client, list):
-            raw_client = []
-
-        # Start with db_messages, then merge any client_messages not already present
-        merged_messages = list(db_messages)
-        existing_texts = {str(m.get("text") or "").strip().lower() for m in merged_messages if isinstance(m, dict)}
-        for cm in raw_client:
-            if isinstance(cm, dict):
-                ctext = str(cm.get("text") or "").strip().lower()
-                if ctext and ctext not in existing_texts:
-                    merged_messages.append(cm)
-                    existing_texts.add(ctext)
-
-        messages = merged_messages if merged_messages else raw_client
+        # Merge the server-recorded transcript with what the client sent: the stored turns stay
+        # authoritative, and client additions are sanitized, tagged and limited (see transcript_merge).
+        messages = merge_client_messages(db_messages, client_messages)
         if len(messages) > len(db_messages):
+            # Awaited (off the event loop): the transcript must be durable before the assessment
+            # reports success. A write failure is logged and does not block scoring.
             try:
-                def _backfill():
-                    supabase_admin.table("roleplay_sessions").update({
-                        "conversation_transcript": messages,
-                        "message_count": len(messages)
-                    }).eq("id", session_id).execute()
-                await asyncio.to_thread(_backfill)
-                logging.info("Backfilled %d transcript messages to DB via supabase_admin", len(messages))
+                await asyncio.to_thread(save_transcript_monotonic, session_id, messages)
             except Exception as ex:
-                logging.warning("Failed to backfill session transcript: %s", ex)
+                logging.warning("Failed to backfill session transcript for %s: %s", session_id, ex)
+            logging.info("Backfilled %d transcript messages to DB", len(messages))
 
         scenario_title = scenario["title"]
         scenario_role = scenario["role"]
@@ -1097,16 +1213,7 @@ async def generate_assessment(
             user_talk_percent = 50.0
             ai_talk_percent = 50.0
 
-        duration_sec = session.get("duration_seconds")
-        if not duration_sec and session.get("started_at"):
-            try:
-                from datetime import timezone
-                started = datetime.fromisoformat(session["started_at"].replace("Z", "+00:00"))
-                duration_sec = max(1, int((datetime.now(timezone.utc) - started).total_seconds()))
-            except Exception:
-                duration_sec = 60
-        elif not duration_sec:
-            duration_sec = 60
+        duration_sec = _resolve_duration_seconds(session, client_duration_seconds)
 
         duration_min = max(0.2, duration_sec / 60.0)
         wpm = int(round(user_words / duration_min))
@@ -1472,11 +1579,14 @@ async def finish_roleplay(
     ctx: RoleplayContext = Depends(get_roleplay_context)
 ):
 
+    _t_finish = time.perf_counter()
     assessment_response = await generate_assessment(
         payload.session_id,
         ctx,
-        client_messages=payload.messages
+        client_messages=payload.messages or payload.conversation_transcript,
+        client_duration_seconds=payload.duration_seconds,
     )
+    logging.info("[Roleplay Finish] assessment generated in %.2fs", time.perf_counter() - _t_finish)
 
     if isinstance(assessment_response, JSONResponse):
         assessment_json = json.loads(
@@ -1487,8 +1597,10 @@ async def finish_roleplay(
 
     assessment = assessment_json["data"]
 
-    # Ensure assessment is saved in database if not already persisted
-    try:
+    # The assessment itself was already saved by generate_assessment. Both the safety-net save and the
+    # completed_at stamp are awaited, so a success response means the session is really finished and
+    # a worker shutdown cannot drop them.
+    async def _save_assessment_fallback():
         existing = await asyncio.to_thread(roleplay_db.get_roleplay_assessment_by_session_id, payload.session_id)
         if not existing or not existing.data:
             finish_save_payload = {
@@ -1503,16 +1615,27 @@ async def finish_roleplay(
                 finish_save_payload["metrics"] = assessment["metrics"]
             await asyncio.to_thread(roleplay_db.save_roleplay_assessment, finish_save_payload)
             logging.info("Saved assessment in finish_roleplay for session %s", payload.session_id)
-    except Exception as save_err:
-        logging.warning("Error checking/saving assessment in finish_roleplay: %s", save_err)
 
-    await asyncio.to_thread(
-        roleplay_db.update_roleplay_session,
-        payload.session_id,
-        {
-            "completed_at": datetime.utcnow().isoformat()
-        }
-    )
+    try:
+        await _save_assessment_fallback()
+    except Exception as fb_err:
+        logging.warning("Fallback assessment save failed for session %s: %s", payload.session_id, fb_err)
+
+    try:
+        await asyncio.to_thread(
+            roleplay_db.update_roleplay_session,
+            payload.session_id,
+            {"completed_at": datetime.utcnow().isoformat()},
+        )
+        # The server measures the call length itself. Use the client's timer (already capped by
+        # generate_assessment) only when the server recorded none, e.g. the socket died early.
+        client_cap = (assessment.get("metrics") or {}).get("duration_seconds")
+        if payload.duration_seconds and payload.duration_seconds > 0 and client_cap:
+            await asyncio.to_thread(roleplay_db.set_session_duration_if_missing, payload.session_id, client_cap)
+    except Exception as upd_err:
+        logging.warning("Could not stamp completed_at for session %s: %s", payload.session_id, upd_err)
+
+    logging.info("[Roleplay Finish] responding after %.2fs", time.perf_counter() - _t_finish)
 
     return {
         "success": True,
@@ -1526,6 +1649,105 @@ async def finish_roleplay(
 # ============================================================
 # Realtime
 # ============================================================
+
+async def _prepare_realtime_session(websocket: WebSocket, init_data: Dict[str, Any], auth_context: Any):
+    """
+    Validate a realtime init message and build the server-owned call context.
+    Returns ``(scenario_context, prior_duration_s)``, or ``None`` after closing the socket when the
+    request is refused (no session, unknown session, not the owner, already completed, scenario
+    missing or from another company). Nothing the client sends decides what the AI plays.
+    """
+    prior_duration_s = 0
+    if not isinstance(init_data, dict):
+        await websocket.close(code=1008)
+        return None
+    # A live call is always bound to a server-side session. Without one there is no ownership check,
+    # no retry-limit check and no scenario to load, so the call is refused.
+    session_id = init_data.get("sessionId")
+    if not session_id or not isinstance(session_id, str):
+        logger.warning("[Realtime Auth] ❌ Missing sessionId in init message")
+        try:
+            await websocket.send_json({"type": "error", "message": "A session is required to start a call."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+
+    session_result = await asyncio.to_thread(roleplay_db.get_roleplay_session, session_id)
+
+    if not session_result.data:
+        logger.warning("[Realtime Auth] ❌ Session not found: %s", session_id)
+        await websocket.close(code=1008)
+        return None
+
+    session_employee_id = session_result.data.get("employee_id")
+
+    if str(session_employee_id) != str(auth_context.user_id):
+        logger.warning(
+            "[Realtime Auth] ❌ Session ownership mismatch: "
+            "session_user=%s authenticated_user=%s",
+            session_employee_id,
+            auth_context.user_id,
+        )
+        await websocket.close(code=1008)
+        return None
+
+    # A finished session has already been scored; it cannot be reopened and extended.
+    if session_result.data.get("completed_at"):
+        logger.warning("[Realtime Auth] ❌ Session already completed: %s", session_id)
+        try:
+            await websocket.send_json({"type": "error", "message": "This session has already been completed."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+
+    # Scenario content comes from the database row of THIS session's scenario, never from the client.
+    try:
+        scenario_row = (await asyncio.to_thread(
+            roleplay_db.get_roleplay_scenario, session_result.data.get("scenario_id")
+        )).data
+    except Exception:
+        scenario_row = None
+    if not scenario_row:
+        logger.warning("[Realtime Auth] ❌ Scenario not found for session %s", session_id)
+        try:
+            await websocket.send_json({"type": "error", "message": "The scenario for this session is not available."})
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return None
+    auth_company_id = getattr(auth_context, "company_id", None)
+    if auth_company_id and scenario_row.get("company_id") and str(scenario_row["company_id"]) != str(auth_company_id):
+        logger.warning("[Realtime Auth] ❌ Scenario company mismatch for session %s", session_id)
+        await websocket.close(code=1008)
+        return None
+
+    scenario_context = {
+        **server_scenario_fields(scenario_row),
+        "employee_id":    auth_context.user_id,
+        "session_id":     session_id,
+        "voice_gender":   init_data.get("voiceGender", "female"),
+        # Reconnect after a dropped connection: same session id, transcript heard so far.
+        "resume":         bool(init_data.get("resume")),
+    }
+
+    logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
+    logger.info(f"   Role: {scenario_context['scenario_role']}, Tone: {scenario_context['tone']}")
+    logger.warning(
+        "[Realtime] Role assignment: AI=%s | Learner=%s | Scenario=%s",
+        scenario_context["scenario_role"],
+        scenario_context["user_role"],
+        scenario_context["scenario_title"],
+    )
+
+    if scenario_context.get("resume"):
+        try:
+            prior_duration_s = int(session_result.data.get("duration_seconds") or 0)
+        except (TypeError, ValueError):
+            prior_duration_s = 0
+    return scenario_context, prior_duration_s
+
 
 @ws_router.websocket("/realtime")
 async def websocket_realtime_roleplay(websocket: WebSocket):
@@ -1570,7 +1792,11 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
         from utils.auth_bridge import get_service_supabase_client
         supabase_client = get_service_supabase_client()
-        resp = supabase_client.table('companies').select('subscription_addons').eq('company_id', auth_context.company_id).maybe_single().execute()
+        # Supabase calls are synchronous: run them in a worker thread so the event loop
+        # (other live calls, heartbeats) is not blocked while this one connects.
+        resp = await asyncio.to_thread(
+            lambda: supabase_client.table('companies').select('subscription_addons').eq('company_id', auth_context.company_id).maybe_single().execute()
+        )
         
         if not resp.data or "role_play" not in (resp.data.get('subscription_addons') or []):
             logger.warning("[Realtime Auth] ❌ Company does not have role_play addon")
@@ -1610,65 +1836,31 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
     realtime_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     realtime_started_at = asyncio.get_running_loop().time()
     realtime_model_config = None
+    # Call length recorded before a reconnect, so a resumed call reports the total of all connections.
+    prior_duration_s = 0
+    checkpointer = None  # created once the OpenAI path is chosen
 
     try:
         # 1. Receive initial session config
         init_data = json.loads(await websocket.receive_text())
 
-        scenario_context = {
-            "scenario_title": init_data.get("scenarioTitle"),
-            "scenario_role":  init_data.get("scenarioRole"),
-            "user_role":      init_data.get("userRole", "User"),
-            "initial_prompt": init_data.get("initialPrompt"),
-            "ai_personality": init_data.get("aiPersonality"),
-            "ai_objectives": init_data.get("aiObjectives"),
-            "learner_brief": init_data.get("learnerBrief"),
-            "tone":           init_data.get("tone", "Neutral"),
-            "employee_id":    auth_context.user_id,
-            "session_id":     init_data.get("sessionId"),
-            "voice_gender":   init_data.get("voiceGender", "female"),
-        }
+        prepared = await _prepare_realtime_session(websocket, init_data, auth_context)
+        if prepared is None:
+            return
+        scenario_context, prior_duration_s = prepared
 
-        logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
-        logger.info(f"   Role: {scenario_context['scenario_role']}, Tone: {scenario_context['tone']}")
-        logger.warning(
-            "[Realtime] Role assignment: AI=%s | Learner=%s | Scenario=%s",
-            scenario_context["scenario_role"],
-            scenario_context["user_role"],
-            scenario_context["scenario_title"],
-        )
-        
-        if scenario_context.get("session_id"):
-            session_result = roleplay_db.get_roleplay_session(
-                scenario_context["session_id"]
-            )
+        # One live socket per session: a reconnect replaces the stale (likely dead) connection.
+        await claim_session(scenario_context.get("session_id"), websocket)
+        if scenario_context.get("resume"):
+            logger.info("[Realtime Resume] Resuming session %s", scenario_context.get("session_id"))
 
-            if not session_result.data:
-                logger.warning(
-                    "[Realtime Auth] ❌ Session not found: %s",
-                    scenario_context["session_id"],
-                )
-                await websocket.close(code=1008)
-                return
-
-            session_employee_id = session_result.data.get("employee_id")
-
-            if str(session_employee_id) != str(auth_context.user_id):
-                logger.warning(
-                    "[Realtime Auth] ❌ Session ownership mismatch: "
-                    "session_user=%s authenticated_user=%s",
-                    session_employee_id,
-                    auth_context.user_id,
-                )
-                await websocket.close(code=1008)
-                return
-            
         # Determine feature key based on company subscription addons
         feature_key = "roleplay_realtime"
         company_id = getattr(auth_context, "company_id", None)
         if company_id:
             try:
-                comp_resp = supabase_admin.table("companies").select("subscription_addons").eq("company_id", company_id).maybe_single().execute()
+                # Same row the auth check above already fetched: reuse it instead of a second round trip.
+                comp_resp = resp
                 if comp_resp.data and comp_resp.data.get("subscription_addons"):
                     addons = comp_resp.data.get("subscription_addons") or []
                     if "role_play_gemini" in addons:
@@ -1721,6 +1913,46 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
         # ✅ FIX: Use additional_headers parameter with websockets library
 
+        # Reconnect: transcript from before the drop, and a recap so the model continues seamlessly.
+        resume_mode = bool(scenario_context.get("resume"))
+        # Seed only from the transcript the server checkpointed for this (already authorized) session;
+        # client-supplied resume data is ignored.
+        resume_seed = (
+            await resolve_resume_seed(scenario_context.get("session_id"), "bot")
+            if resume_mode else []
+        )
+        # System prompt gets only a trusted notice; prior turns go in as real history items below.
+        resume_recap = build_resume_notice() if resume_seed else ""
+        scenario_context["_resume_seed"] = resume_seed
+
+        def _openai_transcript_snapshot():
+            # Same assembly as the end-of-call transcript: seed (before a reconnect) + this connection's items.
+            snap = []
+            for _iid in item_ids_order:
+                if _iid in items_dict:
+                    _t = items_dict[_iid]["text"].strip()
+                    if _t:
+                        snap.append({"role": items_dict[_iid]["role"], "text": _t})
+            if not snap and conversation_transcript:
+                snap = list(conversation_transcript)
+            if resume_seed and not (snap and snap[: len(resume_seed)] == resume_seed):
+                snap = resume_seed + snap
+            return snap
+
+        # Persist the transcript as turns complete so a dropped call can be resumed from the server's copy.
+        async def _close_superseded():
+            try:
+                await websocket.close(code=1000)
+            except Exception:
+                pass
+
+        checkpointer = TranscriptCheckpointer(
+            scenario_context.get("session_id"),
+            _openai_transcript_snapshot,
+            is_superseded=lambda: is_session_superseded(websocket),
+            on_superseded=_close_superseded,
+        )
+
         async with connect(realtime_url, additional_headers=headers) as openai_ws:
             logger.info("[Realtime] ✅ Connected to OpenAI Realtime API")
 
@@ -1740,7 +1972,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                 "type": "session.update",
                 "session": {
                     "type": "realtime",
-                    "instructions": build_system_prompt(scenario_context),
+                    "instructions": build_system_prompt(scenario_context) + resume_recap,
                     "audio": {
                         "output": {
                             "voice": voice
@@ -1761,9 +1993,14 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
             }))
             logger.info(f"[Realtime] ✅ Session configured — voice: {voice}")
 
+            # Restore prior turns as conversation history with server-assigned roles (not as prompt text).
+            if resume_mode:
+                for _hist_item in build_resume_history_items(resume_seed, "bot"):
+                    await openai_ws.send(json.dumps({"type": "conversation.item.create", "item": _hist_item}))
+
             # Trigger the opening greeting without overriding the session system prompt
             initial_prompt_val = scenario_context.get("initial_prompt")
-            if initial_prompt_val and str(initial_prompt_val).strip():
+            if initial_prompt_val and str(initial_prompt_val).strip() and not resume_mode:
                 # 1. Add a system message telling it to start WITH THE FULL PROMPT and speak the exact initial line
                 full_prompt = build_system_prompt(scenario_context)
                 opening_line = str(initial_prompt_val).strip()
@@ -1808,6 +2045,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                 "audio": msg.get("audio")
                             }))
 
+                        elif msg_type == "ping":
+                            # Client heartbeat: lets a silent/dead network be detected quickly.
+                            await websocket.send_json({"type": "pong"})
+
                         elif msg_type == "end_session":
                             final_transcript = []
                             for iid in item_ids_order:
@@ -1820,6 +2061,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                         })
                             if not final_transcript and conversation_transcript:
                                final_transcript = conversation_transcript
+                            final_transcript = resume_seed + final_transcript
                             conversation_transcript = final_transcript
 
                             logger.info(
@@ -1843,23 +2085,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                         "completed_at": datetime.utcnow().isoformat()
                                     }
 
-                                    # Calculate duration exactly like frontend did
-                                    if len(final_transcript) >= 2:
-                                        try:
-                                            start_time = datetime.fromisoformat(
-                                                final_transcript[0]["timestamp"].replace("Z", "+00:00")
-                                            )
-                                            end_time = datetime.fromisoformat(
-                                                final_transcript[-1]["timestamp"].replace("Z", "+00:00")
-                                            )
-
-                                            update_data["duration_seconds"] = int(
-                                                (end_time - start_time).total_seconds()
-                                            )
-                                        except Exception as e:
-                                            logger.warning(
-                                                f"[Realtime] Could not calculate duration: {e}"
-                                            )
+                                    # Real call length (connection start -> end), not first->last message.
+                                    update_data["duration_seconds"] = int(
+                                        prior_duration_s + (asyncio.get_running_loop().time() - realtime_started_at)
+                                    )
 
                                     roleplay_db.update_roleplay_session(session_id, update_data)
 
@@ -1915,6 +2144,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                items_dict[item_id]["text"] = text
                            elif text:
                                conversation_transcript.append({"role": "bot", "text": text})
+                           checkpointer.schedule()
                            logger.info(f"[Realtime] 💬 Bot: {text[:60]}...")
                            await websocket.send_json({
                                "type": "bot_transcription",
@@ -1928,6 +2158,7 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                                items_dict[item_id]["text"] = text
                            elif text:
                                conversation_transcript.append({"role": "user", "text": text})
+                           checkpointer.schedule()
                            logger.info(f"[Realtime] 👤 User: {text[:60]}...")
                            await websocket.send_json({
                                "type": "user_transcription",
@@ -2001,6 +2232,10 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
     finally:
         sid = scenario_context.get("session_id") if scenario_context else "unknown"
+        await release_session(sid, websocket)
+        # Let in-flight checkpoints land first so none can overwrite the final save below.
+        if checkpointer is not None:
+            await checkpointer.drain()
 
         if realtime_model_config and (
             realtime_usage["total_tokens"] or sid != "unknown"
@@ -2058,17 +2293,28 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                     })
         if not final_transcript and conversation_transcript:
             final_transcript = conversation_transcript
-            
+        # Keep what was said before a reconnect (not re-sent by the provider).
+        _seed = scenario_context.get("_resume_seed") if scenario_context else None
+        if _seed and not (final_transcript and final_transcript[: len(_seed)] == _seed):
+            final_transcript = _seed + final_transcript
+
         logger.info(f"[Realtime] 🔌 Disconnected, session {sid}. Final backend transcript has {len(final_transcript)} messages.")
         if len(final_transcript) > 0:
             logger.info(f"[Realtime] Last message: {final_transcript[-1]['text'][:100]}")
                     # --- START PHASE 2 ENTERPRISE STATE MANAGEMENT ---
-        if sid != "unknown":
+        # Never replace a stored transcript with an empty one. The Gemini route returns through this
+        # block too, with nothing in this function's own transcript state; overwriting would wipe the
+        # transcript the Gemini pipeline already saved (and the checkpoints used for resume).
+        if sid != "unknown" and final_transcript:
                 try:
                     logger.info(f"[Realtime] 💾 Auto-saving {len(final_transcript)} messages to DB for session {sid}...")
-                    roleplay_db.update_roleplay_session(sid, {"conversation_transcript": final_transcript, "message_count": len(final_transcript)})
+                    # Monotonic: never replaces a longer transcript a newer connection already saved.
+                    await asyncio.to_thread(save_transcript_monotonic, sid, final_transcript)
                     logger.info("[Realtime] ✅ Transcript safely stored on disconnect.")
                 except Exception as e:
                     logger.error(f"[Realtime] ❌ Failed to auto-save transcript: {str(e)}")
             # --- END PHASE 2 ENTERPRISE STATE MANAGEMENT ---
+
+        # Everything this connection had to write is done: let a waiting reconnect proceed.
+        await mark_connection_finished(websocket)
 
