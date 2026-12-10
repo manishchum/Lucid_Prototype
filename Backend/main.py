@@ -237,6 +237,11 @@ async def supabase_auth_context_middleware(request: Request, call_next):
             )
 
         response = await call_next(request)
+        try:
+            from utils.auth_telemetry import record_legacy_header_use
+            record_legacy_header_use(request)  # observe only: counts X-User-ID / X-Company-ID use
+        except Exception:
+            pass
         return response
     finally:
         clear_current_user_context()
