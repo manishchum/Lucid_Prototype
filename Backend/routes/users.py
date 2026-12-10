@@ -164,8 +164,6 @@ class UpdateUserRequest(BaseModel):
     cost_center: Optional[str] = None
     sub_unit: Optional[str] = None
     ready_status: Optional[bool] = None
-    cost_center: Optional[str] = None
-    sub_unit: Optional[str] = None
 
 
 class AssignRoleRequest(BaseModel):

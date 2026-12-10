@@ -17,7 +17,7 @@ redis_client = redis.Redis(
     password=os.getenv("REDIS_PASSWORD"),
     decode_responses=True,
     ssl=redis_ssl,
-    max_connections=int(os.getenv("REDIS_MAX_CONNECTIONS", "50")),
+    max_connections=int(os.getenv("REDIS_MAX_CONNECTIONS", "20")),
     socket_timeout=5.0,
     socket_connect_timeout=3.0,
     socket_keepalive=True,
@@ -39,8 +39,13 @@ def close_redis_client() -> None:
 atexit.register(close_redis_client)
 
 try:
-    print("Testing Redis connection...")
+    print(f"Testing Redis connection ({os.getenv('REDIS_HOST', '127.0.0.1')}:{os.getenv('REDIS_PORT') or 6379})...")
     print(redis_client.ping())
+    mem_info = redis_client.info("memory")
+    print(
+        f"[Redis] Memory: {mem_info.get('used_memory_human')} / {mem_info.get('maxmemory_human')} "
+        f"(policy: {mem_info.get('maxmemory_policy')})"
+    )
 except Exception as e:
     print(f"Redis connection failed: {e}")
 
@@ -63,9 +68,17 @@ def get_cache(key: str):
     return None
 
 
+MAX_CACHE_VALUE_BYTES = 512 * 1024  # 512 KB cap to prevent oversized payloads from exhausting Redis
+
+
 def set_cache(key: str, value, ttl: int = 300) -> None:
     try:
-        redis_client.setex(key, ttl, json.dumps(value, default=str))
+        payload = json.dumps(value, default=str)
+        payload_bytes = len(payload.encode("utf-8"))
+        if payload_bytes > MAX_CACHE_VALUE_BYTES:
+            print(f"[Redis] Skipping cache for {key}: payload {payload_bytes} bytes exceeds {MAX_CACHE_VALUE_BYTES} bytes")
+            return None
+        redis_client.setex(key, ttl, payload)
         print(f"[Redis] Successfully set cache for {key} (TTL: {ttl})")
     except Exception as e:
         print(f"[Redis] set_cache error for {key}: {e}")
