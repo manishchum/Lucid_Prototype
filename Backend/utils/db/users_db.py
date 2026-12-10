@@ -7,7 +7,10 @@ from .permissions import check_user_permission, check_company_access
 import os
 
 # Default password for new users (from environment with fallback)
-DEFAULT_PASSWORD = os.getenv("DEFAULT_PASSWORD") 
+DEFAULT_PASSWORD = os.getenv("DEFAULT_PASSWORD")
+
+# user columns whose change must invalidate cached identities immediately (see utils/claims_version.py)
+_SECURITY_USER_FIELDS = {"is_active", "company_id", "email", "employment_status", "firebase_uid", "phone"}
 
 # ==================== USER/EMPLOYEE OPERATIONS ====================
 
@@ -446,6 +449,9 @@ async def create_user(
                     'user_id', existing_data['user_id']
                 ).execute()
 
+                from utils.claims_version import bump_user
+                bump_user(existing_data['user_id'])
+
                 try:
                     from utils.redis_client import (
                         invalidate_employees_bootstrap_cache,
@@ -642,6 +648,12 @@ async def update_user(
         if target_company is None and isinstance(updated, dict):
             target_company = updated.get('company_id')
 
+        # Security-relevant change (status, tenant, identity fields): make every worker re-read this user
+        # on their next request instead of serving a cached identity. Issued after the write committed.
+        if _SECURITY_USER_FIELDS.intersection(updates.keys()):
+            from utils.claims_version import bump_user
+            bump_user(target_user_id)
+
         try:
             from utils.redis_client import (
                 invalidate_employees_bootstrap_cache,
@@ -700,6 +712,10 @@ async def delete_user(
             'is_active': False,
             'employment_status': 'INACTIVE'
         }).eq('user_id', target_user_id).execute()
+
+        # Deactivation must take effect on the very next request, on every worker.
+        from utils.claims_version import bump_user
+        bump_user(target_user_id)
 
         # Invalidate employee bootstrap, user, and company caches immediately
         try:

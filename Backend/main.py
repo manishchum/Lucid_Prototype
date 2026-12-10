@@ -220,6 +220,11 @@ async def supabase_auth_context_middleware(request: Request, call_next):
                         company_id=str(resolved_company) if resolved_company else None,
                     )
                     request.state.claims = claims
+                    try:
+                        from utils.firebase_claims import claims_refresh_needed
+                        request.state.claims_stale = claims_refresh_needed(claims, str(uid), resolved_company)
+                    except Exception:
+                        request.state.claims_stale = False
             except Exception as exc:
                 token_verification_failed = True
                 logger.warning(
@@ -237,6 +242,9 @@ async def supabase_auth_context_middleware(request: Request, call_next):
             )
 
         response = await call_next(request)
+        if getattr(request.state, "claims_stale", False):
+            # Hint for clients: re-fetch the ID token (getIdToken(true)) to pick up the current claims.
+            response.headers["X-Auth-Refresh"] = "claims"
         try:
             from utils.auth_telemetry import record_legacy_header_use
             record_legacy_header_use(request)  # observe only: counts X-User-ID / X-Company-ID use

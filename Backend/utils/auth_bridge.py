@@ -157,6 +157,7 @@ class BridgeUserContext:
     company_id: Optional[str] = None
     firebase_uid: Optional[str] = None
     claims: Optional[Dict[str, Any]] = None
+    ver: Optional[int] = None  # claims version this context was built from (see utils/claims_version.py)
 
 
 def _normalize_email(email: Optional[str]) -> str:
@@ -409,21 +410,36 @@ def resolve_user_context_from_claims(
     email, firebase_uid, phone_number, token_exp = _extract_firebase_identity(claims)
     cache_key = f"auth:{firebase_uid}"
 
-    # Fast Tier-0: Memory L1 Cache (< 0.001ms)
+    # Fast Tier-0: Memory L1 Cache (< 0.001ms). An entry is only served while the user's/company's claims
+    # version is unchanged: a deactivation, role change, company move or add-on change bumps the counter, so the
+    # NEXT request re-reads the database (immediate effect, across all workers). Redis down => unknown => keep
+    # serving the entry (bounded by its TTL) rather than lock everyone out.
     import time
+    from utils.claims_version import current_cv
+
+    def _fresh(entry_user_id, entry_company_id, entry_ver) -> bool:
+        live = current_cv(entry_user_id, entry_company_id)
+        if live is None:
+            return True  # unknown: fail open
+        return entry_ver is not None and entry_ver == live
+
     now_ts = time.time()
     l1_entry = _USER_CONTEXT_L1_CACHE.get(cache_key)
     if l1_entry and (now_ts - l1_entry[0] < 60.0):
-        return l1_entry[1]
+        l1_ctx = l1_entry[1]
+        if _fresh(l1_ctx.user_id, l1_ctx.company_id, l1_ctx.ver):
+            return l1_ctx
+        _USER_CONTEXT_L1_CACHE.pop(cache_key, None)
 
     cached = get_cache(cache_key)
-    if cached:
+    if cached and _fresh(cached.get("user_id"), cached.get("company_id"), cached.get("ver")):
         resolved_ctx = BridgeUserContext(
             user_id = cached["user_id"],
             email = cached.get("email") or "",
             company_id = cached.get("company_id"),
             firebase_uid = cached.get("firebase_uid"),
             claims = claims,
+            ver = cached.get("ver"),
         )
         _USER_CONTEXT_L1_CACHE[cache_key] = (now_ts, resolved_ctx)
         return resolved_ctx
@@ -446,16 +462,32 @@ def resolve_user_context_from_claims(
         return None
 
     client = get_service_supabase_client()
-    context = _resolve_user_context_by_identity(
-        client,
-        email=email,
-        firebase_uid=firebase_uid,
-        phone_number=phone_number,
-        claims=claims,
-        token_exp=token_exp,
-    )
+
+    def _resolve():
+        return _resolve_user_context_by_identity(
+            client,
+            email=email,
+            firebase_uid=firebase_uid,
+            phone_number=phone_number,
+            claims=claims,
+            token_exp=token_exp,
+        )
+
+    context = _resolve()
 
     if context:
+        from dataclasses import replace as _replace
+        # Bumps are issued AFTER the database change commits. Reading the version and THEN re-reading the
+        # database guarantees the cached data is at least as new as the version stored next to it. (Reading
+        # the version after a single lookup could stamp older data with a newer version and keep it stale.)
+        ver = current_cv(context.user_id, context.company_id)
+        if ver is not None:
+            again = _resolve()
+            if again and again.user_id == context.user_id and again.company_id == context.company_id:
+                context = again
+            else:
+                ver = None  # changed under us (or lookup failed): do not trust a version, rebuild next request
+        context = _replace(context, ver=ver)
         _USER_CONTEXT_L1_CACHE[cache_key] = (now_ts, context)
         set_cache(
             cache_key,{
@@ -463,6 +495,7 @@ def resolve_user_context_from_claims(
                 "email": context.email,
                 "company_id": context.company_id,
                 "firebase_uid": context.firebase_uid,
+                "ver": context.ver,
             },
             ttl=3600
         )

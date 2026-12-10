@@ -151,6 +151,8 @@ async def create_role_assignment(
     # Immediately invalidate user's cached permission level across instances
     try:
         redis_client.delete(f"user_max_role_level:{request.user_id}")
+        from utils.claims_version import bump_user
+        bump_user(request.user_id)
     except Exception as e:
         print(f"[create_role_assignment] Redis invalidation warning: {e}")
 
@@ -205,6 +207,8 @@ async def update_assignment(
             target_uid = resp_data.get("user_id")
         if target_uid:
             redis_client.delete(f"user_max_role_level:{target_uid}")
+            from utils.claims_version import bump_user
+            bump_user(target_uid)
     except Exception as e:
         print(f"[update_assignment] Redis invalidation warning: {e}")
 
@@ -250,6 +254,8 @@ async def revoke_assignment(
             target_uid = resp_data.get("user_id")
         if target_uid:
             redis_client.delete(f"user_max_role_level:{target_uid}")
+            from utils.claims_version import bump_user
+            bump_user(target_uid)
     except Exception as e:
         print(f"[revoke_assignment] Redis invalidation warning: {e}")
 

@@ -254,6 +254,9 @@ async def update_company(requesting_user_id: str, company_id: str, update_data: 
         if resp.data and isinstance(resp.data, list):
             for c in resp.data:
                 c["platform_type"] = resolve_company_platform_type(c)
+        # Tier/add-on/active-status changes apply on the next request for every user of the company.
+        from utils.claims_version import bump_company
+        bump_company(company_id)
         try:
             from utils.redis_client import redis_client
             redis_client.delete("all_active_companies_light")
@@ -272,6 +275,8 @@ async def update_company(requesting_user_id: str, company_id: str, update_data: 
                 if resp.data and isinstance(resp.data, list):
                     for c in resp.data:
                         c["platform_type"] = resolve_company_platform_type(c)
+                from utils.claims_version import bump_company
+                bump_company(company_id)
                 return {"data": resp.data, "error": None}
             except Exception as e2:
                 return {"data": None, "error": str(e2)}
@@ -290,6 +295,8 @@ async def delete_company(requesting_user_id: str, company_id: str) -> Dict[str, 
     
     try:
         resp = supabase.table('companies').delete().eq('company_id', company_id).execute()
+        from utils.claims_version import bump_company
+        bump_company(company_id)
         return {"data": resp.data, "error": None}
     except Exception as e:
         return {"data": None, "error": str(e)}
