@@ -1,7 +1,8 @@
 import os
 # from supabase import create_client, Client
 from utils.auth_bridge import get_service_supabase_client
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Depends, HTTPException
+from utils.auth import RequestAuth, get_request_auth_gradual, assert_module_access_if_known
 from fastapi.responses import JSONResponse
 from ingestion.ingest_from_upload import ingest_by_module_id
 
@@ -16,7 +17,7 @@ router = APIRouter()
 # Enqueue content generation for a training module
 # POST body: { module_id: string }
 @router.post("/start-content-generation")
-async def POST(req: Request):
+async def POST(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     import time
     import traceback
 
@@ -39,6 +40,7 @@ async def POST(req: Request):
             return JSONResponse(content={"error": "Missing or invalid module_id"}, status_code=400)
 
         module_id = module_id.strip()
+        await assert_module_access_if_known(auth_ctx, module_id=module_id)
         db = get_service_supabase_client()
 
         # Prevent duplicate jobs for the same module while pending/in-progress
@@ -132,6 +134,8 @@ async def POST(req: Request):
             "job_status": job_status,
         })
 
+    except HTTPException:
+        raise  # authorization answers (403/401) must not be rewritten as a 500
     except Exception as error:
         print(f"[START-CONTENT-GEN] ❌ Critical error in start-content-generation:")
         print(f"  Type: {type(error).__name__}")

@@ -13,7 +13,8 @@ if sys.platform.startswith("win"):
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 # Import FastAPI and middleware Routes
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends
+from utils.auth import require_cron_caller
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -296,7 +297,7 @@ async def startup_event():
     # Leaderboard precomputation is now managed on-demand via Redis Sorted Sets (ZSET)
 
 @app.post("/api/cron/whatsapp-dispatch", tags=["cron"])
-async def trigger_whatsapp_cron():
+async def trigger_whatsapp_cron(_cron: None = Depends(require_cron_caller)):
     """Trigger manual or Cloud Scheduler polling of pending scheduled WhatsApp messages."""
     from whatsapp.cron import run_whatsapp_cron
     await run_whatsapp_cron()
@@ -330,7 +331,7 @@ async def shutdown_event():
         pass
 
 @app.post("/api/cron/refresh_leaderboards", tags=["cron"])
-async def trigger_refresh_leaderboards():
+async def trigger_refresh_leaderboards(_cron: None = Depends(require_cron_caller)):
     """Trigger manual or Cloud Scheduler refresh of precomputed company leaderboards into Redis."""
     from utils.db.leaderboard_db import refresh_company_leaderboards
     res = await refresh_company_leaderboards()

@@ -16,20 +16,27 @@ async def get_employees_bootstrap(
     """
     cache_key = f"employees_bootstrap:{company_id}"
 
+    # Authorize BEFORE touching the shared per-company cache. It used to be served first, so once the cache was
+    # warm any authenticated user could read another company's users, roles and plans by changing the path id.
+    # Both checks are themselves cached (60s / 1h), so this costs no database round trip on the hot path.
+    try:
+        has_permission = await check_user_permission(requesting_user_id, 'manager')
+        has_access = await check_company_access(requesting_user_id, company_id)
+    except Exception as exc:
+        return {"data": None, "error": f"Permission denied: could not verify access ({exc})"}
+
+    if not has_permission or not has_access:
+        return {
+            "data": None,
+            "error": "Permission denied: Insufficient privileges or company mismatch",
+        }
+
     if not force_refresh:
         cached = get_cache(cache_key)
         if cached:
             return {"data": cached, "error": None}
 
     try:
-        has_permission = await check_user_permission(requesting_user_id, 'manager')
-        has_access = await check_company_access(requesting_user_id, company_id)
-
-        if not has_permission or not has_access:
-            return {
-                "data": None,
-                "error": "Permission denied: Insufficient privileges or company mismatch",
-            }
 
         service_client = get_service_supabase_client()
 

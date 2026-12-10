@@ -14,6 +14,8 @@ from PyPDF2 import PdfMerger, PdfReader
 import io
 from fastapi import BackgroundTasks
 from fastapi import Header
+from fastapi import Depends
+from utils.auth import RequestAuth, get_request_auth_gradual, assert_company_access_if_known, assert_module_access_if_known
 import tempfile
 from lucid_tools.stage_one import create_tool_generation_jobs
 # ... (rest of your existing imports)
@@ -147,8 +149,9 @@ async def lucid_tool_upload(
     file: UploadFile = File(...),
     category: str = Form(...),
     contextText: str = Form(None), # Optional context from the textarea
-    user_id: str = Header(..., alias="X-User-ID"),
-    company_id: str = Header(..., alias="X-Company-ID"),
+    user_id: str = Header(None, alias="X-User-ID"),
+    company_id: str = Header(None, alias="X-Company-ID"),
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
     """
     This endpoint handles the document upload for Lucid Tools.
@@ -157,6 +160,11 @@ async def lucid_tool_upload(
     2. Kick off the Stage 1 background task to generate retrieval queries.
     """
     try:
+        if auth_ctx.user_id:
+            # A verified identity always wins: the X-User-ID / X-Company-ID headers are ignored for it.
+            user_id, company_id = auth_ctx.user_id, auth_ctx.company_id
+        # else: legacy header-only caller (the web lucid-tools page until it sends a bearer); only reachable
+        # while AUTH_STRICT_IDENTITY is off, and counted by the anonymous-access telemetry.
         if not user_id or not company_id:
             return JSONResponse(
                 status_code=401,
@@ -948,12 +956,13 @@ async def processTextContent(
 from fastapi import Body
 
 @router.post("/openai-upload/text")
-async def openai_upload_text(payload: dict = Body(...)):
+async def openai_upload_text(payload: dict = Body(...), auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     text = payload.get("text")
     moduleId = payload.get("moduleId")
 
     if not text or not moduleId:
         return JSONResponse(content={"error": "Missing text or moduleId"}, status_code=400)
+    await assert_module_access_if_known(auth_ctx, module_id=moduleId)
 
     return await processTextContent(text, moduleId)
 
@@ -963,7 +972,12 @@ async def openai_upload_file(
     moduleId: str = Form(...),
     companyId: str = Form(default=""),
     userId: str = Form(default=""),
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
+    await assert_module_access_if_known(auth_ctx, module_id=moduleId)
+    await assert_company_access_if_known(auth_ctx, companyId or None)
+    if auth_ctx.user_id:
+        userId = auth_ctx.user_id  # attribute the upload to the verified caller, never to a form field
     temp_files = []
     pdf_files = []
     # excel_blocks = []
@@ -1278,7 +1292,7 @@ async def openai_upload_file(
             print(f"Cleanup warning: could not delete merged pdf -> {e}")
 
 @router.post("/preview-file")
-async def preview_file(payload: dict):
+async def preview_file(payload: dict, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     file_path = payload.get("filePath")
 
     if not file_path:

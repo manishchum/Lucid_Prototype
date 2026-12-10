@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 from utils.supabase_client import supabase_admin, supabase
 from ai.ai_gateway import AI
 from ai.types import AIRequest
-from utils.auth import require_addon
+from utils.auth import require_addon, RequestAuth, get_request_auth_gradual, assert_module_access_if_known, strict_identity_enabled
+from fastapi import Depends, HTTPException
 # import google.generativeai as genai
 
 
@@ -1320,7 +1321,7 @@ async def synthesizeAndStore(processedModuleId: str, language: str = "en"):
 # GET handler (same behavior)
 # -------------------------------
 @router.get("/tts")
-async def GET(request: Request):
+async def GET(request: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     try:
         searchParams = request.query_params
         processed = searchParams.get("processed_module_id")
@@ -1332,6 +1333,12 @@ async def GET(request: Request):
         targetId = moduleId
 
         print("[TTS API][GET] Incoming request: processed_module_id=", processed, "language=", language)
+
+        if targetId:
+            await assert_module_access_if_known(auth_ctx, processed_module_id=targetId)
+        elif strict_identity_enabled():
+            # without an id this handler used to pick ANY module in ANY company and synthesize it
+            return JSONResponse(content={"error": "processed_module_id is required"}, status_code=400)
 
         if not targetId:
             res = (
@@ -1386,6 +1393,8 @@ async def GET(request: Request):
             "processed_module_id": targetId
         })
 
+    except HTTPException:
+        raise
     except Exception as err:
         errMsg = str(err)
         print("[TTS API][GET] Error:", errMsg, err)
@@ -1394,7 +1403,7 @@ async def GET(request: Request):
 
 @router.post("/tts")
 # @router.post("/tts/chat")
-async def POST(request: Request):
+async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     try:
         body = await request.json()
         text = body.get("text")
@@ -1412,6 +1421,7 @@ async def POST(request: Request):
         if not module_id:
             return JSONResponse(content={"error": "Missing processed_module_id"}, status_code=400)
 
+        await assert_module_access_if_known(auth_ctx, processed_module_id=module_id)
         result = await synthesizeAndStore(module_id, language)
 
         if isinstance(result, dict) and "error" in result:
@@ -1428,6 +1438,8 @@ async def POST(request: Request):
             "processed_module_id": module_id
         })
 
+    except HTTPException:
+        raise
     except Exception as err:
         errMsg = str(err)
         print("[TTS API][POST] Error:", errMsg, err)

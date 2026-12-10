@@ -1,4 +1,4 @@
-from utils.auth import require_addon
+from utils.auth import require_addon, RequestAuth, get_request_auth_required, assert_company_access_if_known
 from fastapi import APIRouter, Header, Query, Depends
 from utils.auth_bridge import get_service_supabase_client
 from utils.redis_client import set_cache, get_cache
@@ -15,7 +15,8 @@ async def get_dashboard_analytics(
     moduleId:str | None = Query(None),
     assessmentType:str | None = Query(None),
     timeRange:str | None = Query(None),
-    x_user_id: str = Header(...)
+    x_user_id: str | None = Header(None),  # no longer required or used: identity comes from the verified token
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ):
     """
     Single analytics endpoint.
@@ -28,6 +29,10 @@ async def get_dashboard_analytics(
 
     Redis cached.
     """
+
+    # The router-level add-on check validates the caller's HOME company, while this path names the data
+    # being read: bind the two, before the shared cache, so one tenant cannot read another's analytics.
+    await assert_company_access_if_known(auth_ctx, company_id)
 
     cache_key = (
         f"analytics:{company_id}:"

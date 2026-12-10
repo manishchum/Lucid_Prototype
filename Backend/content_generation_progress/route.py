@@ -1,5 +1,6 @@
 import os
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Depends
+from utils.auth import RequestAuth, get_request_auth_gradual, assert_module_access_if_known
 from fastapi.responses import JSONResponse
 from utils.auth_bridge import get_service_supabase_client
 
@@ -18,10 +19,11 @@ router = APIRouter()
 
 
 @router.get("/processing-status")
-async def GET(req: Request):
+async def GET(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     module_id = req.query_params.get("module_id")
     if not module_id:
         return JSONResponse(content={"error": "Missing module_id"}, status_code=400)
+    await assert_module_access_if_known(auth_ctx, module_id=module_id)
 
     db = get_service_supabase_client()
 

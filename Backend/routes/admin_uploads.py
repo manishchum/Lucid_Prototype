@@ -4,7 +4,9 @@ from typing import List, Optional
 import asyncio, httpx
 from utils.auth import (
     RequestAuth,
-    get_request_auth_required
+    get_request_auth_required,
+    get_request_auth_gradual,
+    assert_company_access_if_known,
 )
 router = APIRouter(
     prefix="/api/admin/uploads",
@@ -15,11 +17,13 @@ router = APIRouter(
 @router.get("/validate-reviewer")
 async def validate_reviewer(
     email: str,
-    company_id: str
+    company_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
     """
     Validate reviewer email belongs to company
     """
+    await assert_company_access_if_known(auth_ctx, company_id)
     cleaned_email = (email or "").strip().lower()
     if not cleaned_email:
         raise HTTPException(
@@ -33,7 +37,7 @@ async def validate_reviewer(
             supabase_admin
             .table("users")
             .select("user_id,name,email,company_id,is_active")
-            .ilike("email", cleaned_email)
+            .eq("email", cleaned_email)
             .eq("company_id", company_id)
             .neq("is_active", False)
             .limit(1)
@@ -46,7 +50,7 @@ async def validate_reviewer(
                 supabase_admin
                 .table("users")
                 .select("user_id,name,email,company_id")
-                .ilike("email", cleaned_email)
+                .eq("email", cleaned_email)
                 .eq("company_id", company_id)
                 .limit(1)
                 .execute()
@@ -81,11 +85,20 @@ async def validate_reviewer(
         
 @router.get("/modules/{module_id}/assignment-count")
 async def get_module_assignment_count(
-    module_id: str
+    module_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
     """
     Returns number of users assigned to a sprint
     """
+
+    if auth_ctx.user_id:
+        owner = (
+            supabase_admin.table("training_modules").select("company_id").eq("module_id", module_id).limit(1).execute().data
+            or []
+        )
+        if owner:
+            await assert_company_access_if_known(auth_ctx, owner[0].get("company_id"))
 
     try:
 
@@ -112,11 +125,14 @@ async def get_module_assignment_count(
         
 @router.get("/company/{company_id}/modules")
 async def get_company_modules(
-    company_id: str
+    company_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
     """
     Returns training modules with computed processing status
     """
+
+    await assert_company_access_if_known(auth_ctx, company_id)
 
     try:
 

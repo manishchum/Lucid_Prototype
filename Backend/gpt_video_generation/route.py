@@ -15,7 +15,8 @@ from PIL import Image
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
-from utils.auth import RequestAuth, get_request_auth_required, get_request_auth_optional, get_effective_company_id, require_addon
+from utils.auth import RequestAuth, get_request_auth_required, get_request_auth_optional, get_effective_company_id, require_addon, get_request_auth_gradual, assert_module_access_if_known
+from fastapi import HTTPException
 from ai.ai_gateway import AI
 from ai.cost_calculator import CostCalculator
 from ai.model_manager import ModelManager
@@ -1552,7 +1553,10 @@ async def generateVideo(
 # ------------------------------------------------------------------
 # POST HANDLER (ONLY ENDPOINT YOU NEED)
 # ------------------------------------------------------------------
-router = APIRouter()
+# NOTE: this used to reassign `router = APIRouter()`, which silently dropped the router-level
+# require_addon("lucid_studio_video") dependency (and with it authentication) from /gpt-video.
+# Keep the dependency on the single router that main.py imports.
+router = APIRouter(dependencies=[Depends(require_addon("lucid_studio_video"))])
 
 # @router.post("/gpt-video")
 # async def POST(req: Request):
@@ -1579,7 +1583,7 @@ router = APIRouter()
 #         return JSONResponse({"error": str(e) or "Generation failed"}, status_code=500)
 
 @router.post("/gpt-video")
-async def POST(req: Request):
+async def POST(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     print("[GPT-VIDEO] POST request received")
 
     try:
@@ -1595,6 +1599,11 @@ async def POST(req: Request):
                 {"error": "Missing module ID"},
                 status_code=400
             )
+
+        try:
+            await assert_module_access_if_known(auth_ctx, processed_module_id=moduleId)
+        except HTTPException as http_exc:
+            return JSONResponse({"error": http_exc.detail}, status_code=http_exc.status_code)
 
         print(
             "[GPT-VIDEO] Starting generation for:",

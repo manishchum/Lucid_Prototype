@@ -22,8 +22,9 @@ def get_model():
                 )
     return _model
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from utils.auth import RequestAuth, get_request_auth_gradual
 
 router = APIRouter()
 
@@ -31,7 +32,8 @@ class EmbedRequest(BaseModel):
     text: str
 
 @router.post("/embed-query")
-def embed_query_api(req: EmbedRequest):
+def embed_query_api(req: EmbedRequest, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
+    # CPU-heavy model call: anonymous use is counted now and rejected once AUTH_STRICT_IDENTITY is on.
     model = get_model()
     with _encode_lock:
         embedding = model.encode(

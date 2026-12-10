@@ -1,4 +1,4 @@
-from utils.auth import RequestAuth, get_request_auth_required
+from utils.auth import RequestAuth, get_request_auth_required, assert_company_access_if_known, assert_module_access_if_known
 from fastapi import APIRouter, HTTPException, Header, Query, Depends, Request
 from pydantic import BaseModel
 from typing import Optional, List, Any, Dict
@@ -446,6 +446,7 @@ async def list_sprints(
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ):
     user_id = auth_ctx.user_id
+    await assert_company_access_if_known(auth_ctx, company_id)
     result = await get_sprints_by_company(company_id)
     if result["error"]:
         raise HTTPException(status_code=400, detail=result["error"])
@@ -458,6 +459,7 @@ async def list_sub_modules(
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ):
     user_id = auth_ctx.user_id
+    await assert_module_access_if_known(auth_ctx, module_id=module_id)
     result = await get_sub_modules_by_sprint(module_id)
     if result["error"]:
         raise HTTPException(status_code=400, detail=result["error"])
@@ -470,6 +472,7 @@ async def list_assigned_users(
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ):
     user_id = auth_ctx.user_id
+    await assert_module_access_if_known(auth_ctx, module_id=module_id)
     result = await get_assigned_users_for_sprint(module_id)
     if result["error"]:
         raise HTTPException(status_code=400, detail=result["error"])
@@ -483,6 +486,7 @@ async def get_sprint_image_url(
 ):
     user_id = auth_ctx.user_id
     """Return the first available image URL for a sprint from vectordb_images."""
+    await assert_module_access_if_known(auth_ctx, module_id=module_id)
     result = await get_sprint_image(module_id)
     if result["error"]:
         raise HTTPException(status_code=400, detail=result["error"])

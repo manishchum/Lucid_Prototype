@@ -22,7 +22,7 @@ from utils.db.companies_db import (
 from utils.exceptions import NotFoundError, ValidationError, ConflictError
 from utils.redis_client import redis_client, set_cache, get_cache, delete_cache_pattern
 from utils.db.permissions import check_user_permission
-from utils.auth import get_request_auth_required, get_request_auth_optional, RequestAuth
+from utils.auth import get_request_auth_required, get_request_auth_optional, RequestAuth, get_request_auth_gradual, assert_company_access_if_known
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
 
@@ -181,13 +181,16 @@ async def get_org_templates_route(
 @router.get("/{company_id}")
 async def get_company(
     company_id: str,
-    auth_ctx: RequestAuth = Depends(get_request_auth_optional)
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual)
 ):
     user_id = auth_ctx.user_id
     """
     Get company by ID.
-    Permission: Any authenticated user or public pre-login check.
+    Permission: the caller's own company (developers: any). The check runs BEFORE the shared cache so a
+    cached full company row is never served to someone from another tenant. Anonymous callers are only
+    possible while AUTH_STRICT_IDENTITY is off and are counted.
     """
+    await assert_company_access_if_known(auth_ctx, company_id)
     cache_key = f"company:{company_id}"
 
     cached = get_cache(cache_key)

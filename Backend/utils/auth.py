@@ -496,6 +496,122 @@ def get_request_auth_required(
 	return auth_ctx
      
 
+def strict_identity_enabled() -> bool:
+	"""AUTH_STRICT_IDENTITY=true turns on the end state of the auth redesign: no anonymous access to routes that
+	used to be open, and (later steps) no X-User-ID / X-Company-ID trust. Default off so existing web, mobile and
+	worker clients keep working until they have been updated (see notes/AUTH_REDESIGN_PLAN.md)."""
+	return os.getenv("AUTH_STRICT_IDENTITY", "false").strip().lower() in ("1", "true", "yes")
+
+
+def get_request_auth_gradual(
+	request: Request,
+	authorization: Optional[str] = Header(None, alias="Authorization"),
+	x_worker_token: Optional[str] = Header(None, alias="X-Worker-Internal-Token"),
+	x_user_id: Optional[str] = Header(None, alias="X-User-ID"),
+	x_company_id: Optional[str] = Header(None, alias="X-Company-ID"),
+	x_device_id=Header(None, alias="X-Device-ID"),
+	x_platform: Optional[str] = Header(None, alias="X-Platform"),
+	user_agent: Optional[str] = Header(None, alias="User-Agent"),
+	x_register_session: Optional[str] = Header(None, alias="X-Register-Session"),
+) -> RequestAuth:
+	"""Authentication for routes that used to be OPEN.
+
+	A valid credential (Firebase bearer, or the internal worker token) always yields a real identity, so tenant
+	checks can use it. With no/invalid credential: strict mode answers 401; otherwise the call is allowed as
+	before but counted (utils/auth_telemetry.record_anonymous_access) so the remaining anonymous callers can be
+	identified and fixed before strict mode is switched on.
+	"""
+	try:
+		return get_request_auth_required(
+			request=request,
+			authorization=authorization,
+			x_device_id=x_device_id,
+			x_platform=x_platform,
+			user_agent=user_agent,
+			x_worker_token=x_worker_token,
+			x_user_id=x_user_id,
+			x_company_id=x_company_id,
+			x_register_session=x_register_session,
+		)
+	except HTTPException as exc:
+		if strict_identity_enabled():
+			raise
+		if exc.detail in ("Session_Replaced", "Session_Expired"):
+			raise  # a real but displaced session keeps its existing behaviour
+		try:
+			from utils.auth_telemetry import record_anonymous_access
+			record_anonymous_access(request, str(exc.detail))
+		except Exception:
+			pass
+		return RequestAuth(user_id=None, email=None, source="anonymous-allowed", claims=None)
+
+
+def require_cron_caller(
+	request: Request,
+	x_cron_secret: Optional[str] = Header(None, alias="X-Cron-Secret"),
+) -> None:
+	"""Guard for scheduler-triggered endpoints (/api/cron/*), which used to be open to the internet.
+
+	CRON_SECRET configured: a WRONG secret is always 403. A MISSING secret is 403 in strict mode, otherwise the
+	call is allowed as before but counted. CRON_SECRET not configured: strict mode answers 503 (fail closed),
+	otherwise allowed and counted. Comparison is constant-time."""
+	import hmac
+
+	expected = os.getenv("CRON_SECRET", "")
+	if expected and x_cron_secret:
+		if hmac.compare_digest(x_cron_secret.encode(), expected.encode()):
+			return
+		raise HTTPException(status_code=403, detail="Invalid cron credential")
+	if strict_identity_enabled():
+		if not expected:
+			raise HTTPException(status_code=503, detail="Cron endpoints are disabled until CRON_SECRET is configured")
+		raise HTTPException(status_code=403, detail="Cron credential required")
+	try:
+		from utils.auth_telemetry import record_anonymous_access
+		record_anonymous_access(request, "cron-without-secret")
+	except Exception:
+		pass
+
+
+async def assert_company_access_if_known(auth_ctx: RequestAuth, company_id: Optional[str]) -> None:
+	"""Tenant check for a company id taken from a path/query/body: when the caller is identified, it must be
+	their own company (or a developer). Anonymous callers (only possible while strict mode is off) pass through."""
+	if not auth_ctx or not auth_ctx.user_id or not company_id:
+		return
+	if auth_ctx.source == "internal-worker":
+		if auth_ctx.company_id and str(auth_ctx.company_id) != str(company_id):
+			raise HTTPException(status_code=403, detail="Access denied for this company")
+		return
+	from utils.db.permissions import check_company_access
+	if not await check_company_access(auth_ctx.user_id, str(company_id)):
+		raise HTTPException(status_code=403, detail="Access denied for this company")
+
+
+async def assert_module_access_if_known(
+	auth_ctx: RequestAuth,
+	module_id: Optional[str] = None,
+	processed_module_id: Optional[str] = None,
+) -> None:
+	"""The module (sprint) or processed module must belong to the caller's company (developers excepted).
+	Unknown ids pass through: the route's own not-found handling answers them, and this check must never turn
+	a missing row into a different error. Anonymous callers pass (only possible while strict mode is off)."""
+	if not auth_ctx or not auth_ctx.user_id:
+		return
+	from utils.auth_bridge import get_service_supabase_client
+	client = get_service_supabase_client()
+	company_id = None
+	try:
+		if processed_module_id and not module_id:
+			rows = client.table("processed_modules").select("original_module_id").eq("processed_module_id", processed_module_id).limit(1).execute().data or []
+			module_id = rows[0].get("original_module_id") if rows else None
+		if module_id:
+			rows = client.table("training_modules").select("company_id").eq("module_id", module_id).limit(1).execute().data or []
+			company_id = rows[0].get("company_id") if rows else None
+	except Exception:
+		return
+	await assert_company_access_if_known(auth_ctx, company_id)
+
+
 def get_request_auth_jwt_required(
 	request: Request = None,
 	authorization: Optional[str] = Header(None, alias="Authorization"),
