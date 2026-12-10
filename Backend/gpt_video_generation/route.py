@@ -1601,7 +1601,7 @@ async def POST(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gr
             )
 
         try:
-            await assert_module_access_if_known(auth_ctx, processed_module_id=moduleId)
+            await assert_module_access_if_known(auth_ctx, any_id=moduleId)  # `processed or legacy module_id`
         except HTTPException as http_exc:
             return JSONResponse({"error": http_exc.detail}, status_code=http_exc.status_code)
 

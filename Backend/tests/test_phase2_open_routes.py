@@ -145,9 +145,38 @@ def test_module_of_another_company_is_forbidden(monkeypatch):
     assert e.value.status_code == 403
 
 
-def test_module_of_own_company_and_unknown_module_pass(monkeypatch):
+def test_module_of_own_company_passes_and_an_unknown_id_is_denied(monkeypatch):
     _module_access(monkeypatch, _Client(tm=[{"company_id": "c1"}]), _a())
-    _module_access(monkeypatch, _Client(tm=[]), _a())          # unknown id: the route's own 404 answers
+    with pytest.raises(HTTPException) as e:
+        _module_access(monkeypatch, _Client(tm=[]), _a())
+    assert e.value.status_code == 404  # no silent pass for an id that matches nothing
+
+
+def _any_id(monkeypatch, pm, tm):
+    import utils.auth_bridge as AB
+    import utils.db.permissions as P
+
+    monkeypatch.setattr(AB, "get_service_supabase_client", lambda: _Client(pm=pm, tm=tm))
+
+    async def fake(user_id, company_id):
+        return company_id == "c1"
+
+    monkeypatch.setattr(P, "check_company_access", fake)
+    return run(A.assert_module_access_if_known(_a(), any_id="x"))
+
+
+def test_ambiguous_id_is_checked_as_whatever_it_is(monkeypatch):
+    # tts / gpt-video accept `processed_module_id or module_id`: a SPRINT id used to match no processed row and pass
+    _any_id(monkeypatch, pm=[], tm=[{"company_id": "c1"}])                       # a sprint of my company
+    with pytest.raises(HTTPException) as e:
+        _any_id(monkeypatch, pm=[], tm=[{"company_id": "c2"}])                   # a sprint of another company
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException) as e:
+        _any_id(monkeypatch, pm=[{"original_module_id": "s"}], tm=[{"company_id": "c2"}])  # processed module, foreign
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException) as e:
+        _any_id(monkeypatch, pm=[], tm=[])                                       # matches nothing: denied
+    assert e.value.status_code == 404
 
 
 def test_lookup_failure_for_an_identified_caller_denies_instead_of_passing(monkeypatch):

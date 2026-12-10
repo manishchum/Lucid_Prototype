@@ -591,32 +591,52 @@ async def assert_module_access_if_known(
 	auth_ctx: RequestAuth,
 	module_id: Optional[str] = None,
 	processed_module_id: Optional[str] = None,
+	any_id: Optional[str] = None,
 ) -> None:
-	"""EVERY supplied id must belong to the caller's company (developers excepted); each is checked on its own, so
-	pairing the caller's own module_id with someone else's processed_module_id cannot pass. An id that matches no
-	row passes (the route's own not-found handling answers it). If the lookup itself fails for an identified
-	caller the answer is 503, never a silent pass. Anonymous callers pass (only possible while strict mode is off)."""
+	"""EVERY supplied id must belong to the caller's company (developers excepted).
+
+	module_id           a sprint (training_modules.module_id)
+	processed_module_id a processed module (resolved through its original sprint)
+	any_id              an id the route itself accepts as EITHER kind (tts, gpt-video use `processed or legacy`):
+	                    resolved both ways, exactly like the code that acts on it, and checked as whatever it is
+
+	Each id is checked on its own, so pairing the caller's own id with someone else's cannot pass. For an
+	identified caller: an id that matches nothing is denied (404), and a failed lookup is denied (503); there is
+	no silent pass. Anonymous callers pass (only possible while AUTH_STRICT_IDENTITY is off)."""
 	if not auth_ctx or not auth_ctx.user_id:
 		return
 	from utils.auth_bridge import get_service_supabase_client
 	client = get_service_supabase_client()
-	companies = []
+
+	def sprint_company(mid):
+		rows = client.table("training_modules").select("company_id").eq("module_id", mid).limit(1).execute().data or []
+		return (True, rows[0].get("company_id")) if rows else (False, None)
+
+	def processed_company(pid):
+		pm = client.table("processed_modules").select("original_module_id").eq("processed_module_id", pid).limit(1).execute().data or []
+		if not pm or not pm[0].get("original_module_id"):
+			return (False, None)
+		return sprint_company(pm[0]["original_module_id"])
+
+	checks = []  # (label, [(found, company), ...]) - an id is "known" if ANY interpretation matches
 	try:
 		if module_id:
-			rows = client.table("training_modules").select("company_id").eq("module_id", module_id).limit(1).execute().data or []
-			if rows:
-				companies.append(rows[0].get("company_id"))
+			checks.append(("module", [sprint_company(module_id)]))
 		if processed_module_id:
-			pm = client.table("processed_modules").select("original_module_id").eq("processed_module_id", processed_module_id).limit(1).execute().data or []
-			original = pm[0].get("original_module_id") if pm else None
-			if original:
-				rows = client.table("training_modules").select("company_id").eq("module_id", original).limit(1).execute().data or []
-				if rows:
-					companies.append(rows[0].get("company_id"))
+			checks.append(("processed module", [processed_company(processed_module_id)]))
+		if any_id:
+			checks.append(("module", [processed_company(any_id), sprint_company(any_id)]))
 	except Exception:
 		raise HTTPException(status_code=503, detail="Could not verify access to this module")
-	for company_id in companies:
-		await assert_company_access_if_known(auth_ctx, company_id)
+
+	for label, interpretations in checks:
+		matched = [company for found, company in interpretations if found]
+		if not matched:
+			raise HTTPException(status_code=404, detail=f"{label.capitalize()} not found")
+		for company_id in matched:
+			if not company_id:
+				raise HTTPException(status_code=403, detail="Access denied for this module")
+			await assert_company_access_if_known(auth_ctx, company_id)
 
 
 def get_request_auth_jwt_required(

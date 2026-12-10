@@ -1335,7 +1335,7 @@ async def GET(request: Request, auth_ctx: RequestAuth = Depends(get_request_auth
         print("[TTS API][GET] Incoming request: processed_module_id=", processed, "language=", language)
 
         if targetId:
-            await assert_module_access_if_known(auth_ctx, processed_module_id=targetId)
+            await assert_module_access_if_known(auth_ctx, any_id=targetId)  # `processed or legacy module_id`
         elif strict_identity_enabled():
             # without an id this handler used to pick ANY module in ANY company and synthesize it
             return JSONResponse(content={"error": "processed_module_id is required"}, status_code=400)
@@ -1421,7 +1421,7 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
         if not module_id:
             return JSONResponse(content={"error": "Missing processed_module_id"}, status_code=400)
 
-        await assert_module_access_if_known(auth_ctx, processed_module_id=module_id)
+        await assert_module_access_if_known(auth_ctx, any_id=module_id)  # `processed or legacy module_id`
         result = await synthesizeAndStore(module_id, language)
 
         if isinstance(result, dict) and "error" in result:
