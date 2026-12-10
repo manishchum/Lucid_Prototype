@@ -86,11 +86,10 @@ async def POST(request: Request):
 
         auth_headers = {"Content-Type": "application/json"}
         incoming_auth = request.headers.get("Authorization")
-        incoming_user_id = request.headers.get("X-User-ID")
+        # Only the bearer token is forwarded: submit-assessment authenticates from it and checks that the body
+        # user_id is the token's user. The caller's X-User-ID header is no longer passed along.
         if incoming_auth:
             auth_headers["Authorization"] = incoming_auth
-        if incoming_user_id:
-            auth_headers["X-User-ID"] = incoming_user_id
         
         # Call the new submit-assessment API internally (with extended timeout for AI feedback generation)
         print(f"📤 Calling submit-assessment API: {submit_url}")

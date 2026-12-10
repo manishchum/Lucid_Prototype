@@ -310,15 +310,28 @@ def _video_suffix(mime_type: str) -> str:
     return _media_suffix(mime_type, ".mp4")
 
 
-def resolve_company_id(user_id: str | None, fallback_company_id: Optional[str]) -> Optional[str]:
-    if fallback_company_id:
-        import uuid
-        try:
-            uuid.UUID(str(fallback_company_id))
-            return fallback_company_id
-        except ValueError:
-            pass
+async def resolve_company_id_verified(auth_ctx, header_company_id: Optional[str]) -> Optional[str]:
+    """Company a request may act for. A company named in X-Company-ID is honoured only when the verified caller
+    may act for it (their own, or a developer) - it used to be accepted when it was merely a valid UUID, so
+    any user could write submissions and analysis under another tenant."""
+    import uuid
+    from utils.auth import assert_company_access_if_known
 
+    if header_company_id:
+        try:
+            uuid.UUID(str(header_company_id))
+        except ValueError:
+            header_company_id = None
+    if header_company_id and str(header_company_id) != str(getattr(auth_ctx, "company_id", None) or ""):
+        await assert_company_access_if_known(auth_ctx, str(header_company_id))  # 403 when not allowed
+        return str(header_company_id)
+    own = getattr(auth_ctx, "company_id", None)
+    return str(own) if own else resolve_company_id(auth_ctx.user_id, None)
+
+
+def resolve_company_id(user_id: str | None, fallback_company_id: Optional[str]) -> Optional[str]:
+    # The caller-supplied fallback is deliberately IGNORED here (this used to return it for any valid UUID).
+    # Use resolve_company_id_verified() when a company may be requested explicitly.
     if not user_id:
         return None
 

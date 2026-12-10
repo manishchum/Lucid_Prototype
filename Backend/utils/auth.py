@@ -587,6 +587,26 @@ async def assert_company_access_if_known(auth_ctx: RequestAuth, company_id: Opti
 		raise HTTPException(status_code=403, detail="Access denied for this company")
 
 
+async def resolve_acting_identity(
+	auth_ctx: RequestAuth,
+	body_user_id: Optional[str] = None,
+	body_company_id: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+	"""(user_id, company_id) a route may act and bill as.
+
+	Identified caller: the user is ALWAYS the verified one (a user_id in the body is ignored). A company in the
+	body is honoured only when the caller may act for it (their own, or a developer), otherwise 403; with no body
+	company the caller's own is used. This replaces `company_id = body["company_id"]`, which let any user bill AI
+	usage and attribute stored data to another tenant.
+	Anonymous caller (only possible while AUTH_STRICT_IDENTITY is off): the legacy body values, as before."""
+	if auth_ctx and auth_ctx.user_id:
+		company = str(body_company_id) if body_company_id else (str(auth_ctx.company_id) if auth_ctx.company_id else None)
+		if body_company_id and str(body_company_id) != str(auth_ctx.company_id or ""):
+			await assert_company_access_if_known(auth_ctx, str(body_company_id))
+		return str(auth_ctx.user_id), company
+	return (str(body_user_id) if body_user_id else None), (str(body_company_id) if body_company_id else None)
+
+
 async def assert_module_access_if_known(
 	auth_ctx: RequestAuth,
 	module_id: Optional[str] = None,

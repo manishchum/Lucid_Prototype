@@ -244,7 +244,7 @@ async def check_manager_status(
 
     Returns: { is_manager: bool }
     """
-    effective_user_id = x_user_id or auth_ctx.user_id
+    effective_user_id = auth_ctx.user_id  # the X-User-ID header is ignored: it let anyone ask about any user
     result = await is_user_a_manager(effective_user_id)
     if result.get("error"):
         raise HTTPException(status_code=403, detail=result["error"])

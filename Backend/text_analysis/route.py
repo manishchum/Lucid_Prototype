@@ -18,11 +18,11 @@ router = APIRouter()
 # Initialize Gemini Client using GEMINI_API_KEY
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY") or "") if os.getenv("GEMINI_API_KEY") else None
 
-def get_company_id(
+async def get_company_id(
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
     x_company_id: Optional[str] = Header(None, alias="X-Company-ID"),
 ) -> str:
-    company_id = service.resolve_company_id(auth_ctx.user_id, x_company_id)
+    company_id = await service.resolve_company_id_verified(auth_ctx, x_company_id)
     if not company_id:
         raise HTTPException(status_code=400, detail="Company ID is required")
     return company_id

@@ -9,7 +9,8 @@ from fastapi.responses import JSONResponse
 from ai.ai_gateway import AI
 from ai.types import AIRequest
 router = APIRouter()
-from utils.auth import get_request_auth_required, RequestAuth, get_effective_company_id, require_addon
+from utils.auth import get_request_auth_required, RequestAuth, get_effective_company_id, require_addon, get_request_auth_gradual, resolve_acting_identity
+from fastapi import HTTPException
 
 router = APIRouter(
     dependencies=[
@@ -226,13 +227,13 @@ def normalizeFlashcardsShape(parsed: Any) -> Optional[List[Dict[str, Any]]]:
 #         return JSONResponse({"error": str(err)}, status_code=500)
 
 @router.post("/generate-flashcards-gemini")
-async def POST(req: Request):
+async def POST(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     try:
         body = await req.json()
 
         content = str(body.get("content") or "")
-        company_id = str(body.get("company_id") or "")
-        user_id = str(body.get("user_id") or "")
+        user_id, company_id = await resolve_acting_identity(auth_ctx, body.get("user_id"), body.get("company_id"))
+        company_id, user_id = company_id or "", user_id or ""
 
         print(
             "[generate-flashcards-gemini] request content length:",
@@ -352,6 +353,8 @@ async def POST(req: Request):
             status_code=502,
         )
 
+    except HTTPException:
+        raise  # authorization answers (403/401/404) must not be rewritten as a 500
     except Exception as err:
         print(
             "[generate-flashcards-gemini] unexpected error",

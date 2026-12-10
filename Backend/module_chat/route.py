@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect, Depends
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect, Depends, HTTPException
 from fastapi.responses import JSONResponse
 # from google.generativeai import GenerativeModel
 # import google.generativeai as genai
@@ -10,7 +10,7 @@ from ai.ai_gateway import AI
 from ai.types import AIRequest
 import re
 
-from utils.auth import RequestAuth, get_request_auth_optional, require_addon
+from utils.auth import RequestAuth, get_request_auth_optional, require_addon, get_request_auth_gradual, assert_company_access_if_known, assert_module_access_if_known
 
 router = APIRouter(dependencies=[Depends(require_addon("chat_in_studio"))])
 
@@ -743,27 +743,34 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     connections.add(ws)
 
-    auth_ctx = get_request_auth_optional(
-        authorization=ws.headers.get("Authorization"),
-        x_user_id=ws.headers.get("X-User-ID"),
-    )
+    # Identity comes ONLY from a verified token (Authorization header or ?token=). The X-User-ID header and the
+    # user_id / company_id query parameters used to be trusted here with no authentication at all.
     processed_module_id = ws.query_params.get("processed_module_id")
-    fallback_user_id = ws.query_params.get("user_id")
-    fallback_company_id = ws.query_params.get("company_id")
-    user_id = auth_ctx.user_id or fallback_user_id
-    company_id = _resolve_company_id(user_id, fallback_company_id)
+    user_id = company_id = None
+    try:
+        from utils.auth import _verify_token, _build_request_auth_from_verified_claims, _extract_bearer_token
+        token = _extract_bearer_token(ws.headers.get("Authorization")) or ws.query_params.get("token")
+        if not token:
+            raise HTTPException(status_code=401, detail="Missing bearer token")
+        ws_auth = _build_request_auth_from_verified_claims(_verify_token(token), None)
+        user_id, company_id = ws_auth.user_id, ws_auth.company_id
+        if processed_module_id:
+            await assert_module_access_if_known(ws_auth, any_id=processed_module_id)
+    except HTTPException as auth_error:
+        await ws.send_json({"error": "Unauthorized" if auth_error.status_code in (401, 403) else str(auth_error.detail)})
+        await ws.close(code=1008)
+        connections.discard(ws)
+        return
+    except Exception:
+        await ws.send_json({"error": "Unauthorized"})
+        await ws.close(code=1008)
+        connections.discard(ws)
+        return
 
     if not processed_module_id or not user_id or not company_id:
-        await ws.send_json({
-            "error": "Missing required identifiers",
-            "details": {
-                "processed_module_id": processed_module_id,
-                "user_id": user_id,
-                "company_id": company_id
-            }
-        })
+        await ws.send_json({"error": "Missing required identifiers"})
         await ws.close(code=1008)
-        connections.remove(ws)
+        connections.discard(ws)
         return
 
     print("New WebSocket connection for voice chat")
@@ -816,7 +823,7 @@ async def websocket_endpoint(ws: WebSocket):
 @router.post("/module-chat")
 async def POST(
     request: Request,
-    auth_ctx: RequestAuth = Depends(get_request_auth_optional),
+    auth_ctx: RequestAuth = Depends(get_request_auth_gradual),
 ):
 
     try:
@@ -827,23 +834,21 @@ async def POST(
         module_id = body.get("module_id")
         user_message = body.get("user_message")
         chat_history = body.get("chat_history")
-        fallback_user_id = body.get("user_id")
-        fallback_company_id = body.get("company_id")
+        # The caller is whoever the verified token says. A user_id in the body is ignored. A company_id in the
+        # body is only honoured when the caller may act for that company (their own, or a developer): it used
+        # to be trusted blindly, which let any user attribute AI usage and stored chats to another tenant.
+        requested_company = body.get("company_id")
+        user_id = auth_ctx.user_id
+        if not user_id:
+            return JSONResponse({"error": "Authentication required"}, status_code=401)
+        if requested_company and str(requested_company) != str(auth_ctx.company_id):
+            await assert_company_access_if_known(auth_ctx, requested_company)
+        company_id = requested_company or auth_ctx.company_id or _resolve_company_id(user_id, None)
 
-        user_id = auth_ctx.user_id or fallback_user_id
-        company_id = _resolve_company_id(user_id, fallback_company_id)
+        if not company_id:
+            return JSONResponse({"error": "Missing required identifiers"}, status_code=400)
 
-        if not user_id or not company_id:
-            return JSONResponse(
-                {
-                    "error": "Missing required identifiers",
-                    "details": {
-                        "user_id": user_id,
-                        "company_id": company_id
-                    }
-                },
-                status_code=400
-            )
+        await assert_module_access_if_known(auth_ctx, module_id=module_id, processed_module_id=processed_module_id)
 
         await check_rate_limit(
             user_id=user_id,
@@ -1019,6 +1024,9 @@ async def POST(
             "success": True,
             "message": assistantMessage
         })
+
+    except HTTPException as http_error:
+        return JSONResponse({"error": http_error.detail}, status_code=http_error.status_code)
 
     except Exception as error:
 

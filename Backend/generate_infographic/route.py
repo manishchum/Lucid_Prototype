@@ -9,7 +9,8 @@ from fastapi.responses import JSONResponse
 from utils.supabase_client import supabase_admin as supabase
 from ai.ai_gateway import AI
 from ai.types import AIRequest
-from utils.auth import require_addon
+from utils.auth import require_addon, RequestAuth, get_request_auth_gradual, resolve_acting_identity, assert_module_access_if_known
+from fastapi import HTTPException
 # import google.generativeai as genai
 
 # --------------------------------------------------------------------------
@@ -222,15 +223,17 @@ async def generateInfographicData(
 router = APIRouter(dependencies=[Depends(require_addon("lucid_studio_infographic"))])
 
 @router.post("/generate-infographic")
-async def POST(request: Request):
+async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     print("[generate-infographic] Received request")
     try:
         body = await request.json()
         content = body.get("content")
         title = body.get("title")
         processed_module_id = body.get("processed_module_id")
-        company_id = body.get("company_id")
-        user_id = body.get("user_id")
+        user_id, company_id = await resolve_acting_identity(auth_ctx, body.get("user_id"), body.get("company_id"))
+        if processed_module_id:
+            # this route reads AND overwrites processed_modules.infographic_data by this id
+            await assert_module_access_if_known(auth_ctx, processed_module_id=processed_module_id)
 
         if not content or not title:
             return JSONResponse(
@@ -282,6 +285,8 @@ async def POST(request: Request):
 
         return JSONResponse(infographicData)
 
+    except HTTPException:
+        raise  # authorization answers (403/401/404) must not be rewritten as a 500
     except Exception as error:
         print("[generate-infographic] Error:", error)
         return JSONResponse(

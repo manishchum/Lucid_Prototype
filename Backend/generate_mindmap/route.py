@@ -7,7 +7,8 @@ from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 from ai.ai_gateway import AI
 from ai.types import AIRequest
-from utils.auth import RequestAuth, get_request_auth_required, get_effective_company_id, require_addon
+from utils.auth import RequestAuth, get_request_auth_required, get_effective_company_id, require_addon, get_request_auth_gradual, resolve_acting_identity
+from fastapi import HTTPException
 # import google.generativeai as genai
 
 router = APIRouter(dependencies=[Depends(require_addon("lucid_studio_mindmap"))])
@@ -365,14 +366,13 @@ async def generateMindGraphWithAI(
 # ------------------------------------------------------------------
 
 @router.post("/generate-mindmap")
-async def POST(req: Request):
+async def POST(req: Request, auth_ctx: RequestAuth = Depends(get_request_auth_gradual)):
     try:
         body = await req.json()
 
         content = str(body.get("content") or "")
         title = str(body.get("title") or "")
-        company_id = body.get("company_id")
-        user_id = body.get("user_id")
+        user_id, company_id = await resolve_acting_identity(auth_ctx, body.get("user_id"), body.get("company_id"))
 
         if not content:
             return JSONResponse(
@@ -440,6 +440,8 @@ async def POST(req: Request):
 
             return JSONResponse(graph)
 
+    except HTTPException:
+        raise  # authorization answers (403/401/404) must not be rewritten as a 500
     except Exception as e:
         print("[generate-mindmap] Error:", e)
 
