@@ -126,6 +126,8 @@ export default function EditModulePage() {
   const [findReplaceStatus, setFindReplaceStatus] = useState<string | null>(null);
   const [selectedMediaElement, setSelectedMediaElement] = useState<HTMLElement | null>(null);
   const [selectedMediaPos, setSelectedMediaPos] = useState<{ top: number; left: number } | null>(null);
+  const [showStudioPreview, setShowStudioPreview] = useState(false);
+  const [studioPreviewTab, setStudioPreviewTab] = useState<string>('overview');
 
   // Translation UI state
   const [language, setLanguage] = useState<SupportedLanguage>('en');
@@ -1165,6 +1167,57 @@ export default function EditModulePage() {
     }
   };
 
+  const parseStudioPreviewTabs = (html: string) => {
+    const groups: Array<{ key: string; label: string; items: Array<{ title: string; content: string }> }> = [];
+    const ensureGroup = (key: string, label: string) => {
+      let g = groups.find((x) => x.key === key);
+      if (!g) {
+        g = { key, label, items: [] };
+        groups.push(g);
+      }
+      return g;
+    };
+
+    const sectionRegex = /<section(?:\s+[^>]*?class=["']([^"']*)["'][^>]*|\s+[^>]*)?>([\s\S]*?)(?:<\/section>|$)/gi;
+    let match: RegExpExecArray | null;
+    let lastSectionKey = 'overview';
+    let foundAny = false;
+
+    while ((match = sectionRegex.exec(html || '')) !== null) {
+      const className = (match[1] || '').trim();
+      const sectionHTML = (match[2] || '').trim();
+      if (!sectionHTML) continue;
+      foundAny = true;
+
+      const titleMatch = sectionHTML.match(/<h[2-3][^>]*>([\s\S]*?)<\/h[2-3]>/i);
+      const title = titleMatch ? titleMatch[1].replace(/<[^>]*>/g, '').trim() : '';
+
+      if (className.includes('learning-objectives')) {
+        ensureGroup('overview', 'Overview').items.push({ title: title || 'Learning Objectives', content: sectionHTML });
+      } else if (className.includes('module-section')) {
+        const numMatch = title.match(/Section\s+(\d+)/i);
+        const key = numMatch ? `section-${numMatch[1]}` : `section-${groups.length}`;
+        const label = numMatch ? `Section ${numMatch[1]}` : (title || 'Section');
+        ensureGroup(key, label).items.push({ title, content: sectionHTML });
+        lastSectionKey = key;
+      } else if (className.includes('activity')) {
+        ensureGroup(lastSectionKey, lastSectionKey === 'overview' ? 'Overview' : '').items.push({ title: title || 'Activity', content: sectionHTML });
+      } else if (className.includes('module-summary')) {
+        ensureGroup('conclusion', 'Module Summary').items.push({ title: title || 'Module Summary', content: sectionHTML });
+      } else {
+        const key = `section-${groups.length}`;
+        ensureGroup(key, title || 'Section').items.push({ title, content: sectionHTML });
+        lastSectionKey = key;
+      }
+    }
+
+    if (!foundAny && (html || '').trim()) {
+      ensureGroup('overview', 'Overview').items.push({ title: '', content: html });
+    }
+
+    return groups.filter((g) => g.items.length > 0);
+  };
+
   const handleVideoUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     handleMediaUpload('video', event);
   };
@@ -2112,21 +2165,38 @@ export default function EditModulePage() {
                   {/* ========== EDIT TAB ========== */}
                   {activeView === 'edit' && (
                     <div>
-                      <div className="mb-4 pb-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                        <div>
-                          <label className="text-sm font-semibold text-slate-700 block mb-1">
-                            Editing: {selectedSubModule.title}
-                          </label>
-                          {isUploader && (
-                            <p className="text-xs text-slate-500">
-                              Make your changes below. Click "Save Draft" to hold changes, then "Request Approval" to submit for review.
-                            </p>
-                          )}
-                          {isReviewer && (
-                            <p className="text-xs text-slate-500">
-                              You can make edits to the content. Click "Save Edits" to update, then "Final Approval" to push live.
-                            </p>
-                          )}
+                      <div className="mb-4 pb-3 border-b border-slate-200 flex flex-col gap-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <label className="text-sm font-semibold text-slate-700 block mb-1">
+                              Editing: {selectedSubModule.title}
+                            </label>
+                            {isUploader && (
+                              <p className="text-xs text-slate-500">
+                                Make your changes below. Click "Save Draft" to hold changes, then "Request Approval" to submit for review.
+                              </p>
+                            )}
+                            {isReviewer && (
+                              <p className="text-xs text-slate-500">
+                                You can make edits to the content. Click "Save Edits" to update, then "Final Approval" to push live.
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {hasUnsavedChanges && (
+                              <span className="text-xs text-orange-600 font-medium whitespace-nowrap">● Unsaved changes</span>
+                            )}
+                            {isUploader && hasUnsavedChanges && (
+                              <Button size="sm" variant="outline" onClick={handleSaveChanges} className="border-slate-300">
+                                Save Draft
+                              </Button>
+                            )}
+                            {isReviewer && hasUnsavedChanges && activeView === 'edit' && (
+                              <Button size="sm" onClick={handleReviewerSave} disabled={submitting} className="bg-blue-600 hover:bg-blue-700">
+                                {submitting ? 'Saving...' : 'Save Edits'}
+                              </Button>
+                            )}
+                          </div>
                         </div>
 
                         <input
@@ -2150,7 +2220,7 @@ export default function EditModulePage() {
                           className="hidden"
                           onChange={handleAudioUpload}
                         />
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
                           <div className="flex items-center gap-3" ref={langDropdownRef}>
                             {language !== 'en' && (
                               <span className="text-xs text-slate-500 flex items-center gap-1.5 min-w-[80px]">
@@ -2207,6 +2277,23 @@ export default function EditModulePage() {
                             <Button
                               type="button"
                               size="sm"
+                              variant={showStudioPreview ? 'default' : 'outline'}
+                              onClick={() => {
+                                if (!showStudioPreview) {
+                                  syncEditorDomToState();
+                                  const tabs = parseStudioPreviewTabs(contentEditableRef.current?.innerHTML ?? editedContent);
+                                  setStudioPreviewTab(tabs[0]?.key || 'overview');
+                                }
+                                setShowStudioPreview((prev) => !prev);
+                              }}
+                              className={showStudioPreview ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : 'border-slate-300 text-slate-700'}
+                            >
+                              <Eye size={14} className="mr-1.5" />
+                              {showStudioPreview ? 'Back to Editor' : 'Lucid Studio Preview'}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
                               variant="outline"
                               onClick={() => {
                                 setShowFindReplace((prev) => !prev);
@@ -2216,21 +2303,6 @@ export default function EditModulePage() {
                             >
                               Find &amp; Replace
                             </Button>
-                            {hasUnsavedChanges && (
-                              <span className="text-xs text-orange-600 font-medium">● Unsaved changes</span>
-                            )}
-                            {/* Admin save + request approval buttons */}
-                            {isUploader && hasUnsavedChanges && (
-                              <Button size="sm" variant="outline" onClick={handleSaveChanges} className="border-slate-300">
-                                Save Draft
-                              </Button>
-                            )}
-                            {/* Reviewer save edits button */}
-                            {isReviewer && hasUnsavedChanges && activeView === 'edit' && (
-                              <Button size="sm" onClick={handleReviewerSave} disabled={submitting} className="bg-blue-600 hover:bg-blue-700">
-                                {submitting ? 'Saving...' : 'Save Edits'}
-                              </Button>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -2283,7 +2355,90 @@ export default function EditModulePage() {
                           )}
                         </div>
                       )}
-                      <div className="relative">
+                      {showStudioPreview && (() => {
+                        const previewTabs = parseStudioPreviewTabs(editedContent);
+                        const activeGroup = previewTabs.find((g) => g.key === studioPreviewTab) || previewTabs[0];
+                        return (
+                          <div className="border-2 border-indigo-200 rounded-lg bg-white p-4 sm:p-6 mb-4">
+                            <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
+                              <span className="text-xs font-semibold uppercase tracking-wide text-indigo-600">
+                                Lucid Studio Preview ({previewTabs.length} {previewTabs.length === 1 ? 'tab' : 'tabs'})
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                Verify all sections appear as tabs before saving
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 mb-4">
+                              {previewTabs.map((tab) => (
+                                <button
+                                  key={tab.key}
+                                  type="button"
+                                  onClick={() => setStudioPreviewTab(tab.key)}
+                                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                                    activeGroup?.key === tab.key
+                                      ? 'bg-blue-600 text-white'
+                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {tab.label}
+                                </button>
+                              ))}
+                            </div>
+                            {activeGroup ? (
+                              <div className="space-y-4">
+                                {activeGroup.items.map((item, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="prose prose-sm max-w-none p-4 rounded-lg border border-slate-200 bg-slate-50/50
+                                      prose-img:mx-auto prose-img:block prose-img:w-[250px] prose-img:max-w-full prose-img:h-auto prose-img:rounded-lg"
+                                    dangerouslySetInnerHTML={{ __html: item.content }}
+                                  />
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-sm text-slate-500">No sections detected.</p>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <style>{`
+                        .hitl-editor-content > section {
+                          position: relative;
+                          border: 1.5px dashed #cbd5e1;
+                          border-radius: 10px;
+                          padding: 28px 16px 16px 16px;
+                          margin-bottom: 20px;
+                          background: #fafcff;
+                        }
+                        .hitl-editor-content > section::before {
+                          content: 'Module Section';
+                          position: absolute;
+                          top: -10px;
+                          left: 12px;
+                          background: #e2e8f0;
+                          color: #334155;
+                          font-size: 11px;
+                          font-weight: 600;
+                          padding: 1px 8px;
+                          border-radius: 9999px;
+                        }
+                        .hitl-editor-content > section.learning-objectives::before {
+                          content: 'Learning Objectives (Overview Tab)';
+                          background: #dbeafe;
+                          color: #1e40af;
+                        }
+                        .hitl-editor-content > section.activity::before {
+                          content: 'Activity';
+                          background: #fef3c7;
+                          color: #92400e;
+                        }
+                        .hitl-editor-content > section.module-summary::before {
+                          content: 'Module Summary Tab';
+                          background: #dcfce7;
+                          color: #166534;
+                        }
+                      `}</style>
+                      <div className={showStudioPreview ? 'hidden' : 'relative'}>
                         {selectedMediaElement && selectedMediaPos && language === 'en' && (
                           <button
                             type="button"
@@ -2321,7 +2476,7 @@ export default function EditModulePage() {
                           onInput={handleContentEditableChange}
                           onBlur={handleContentEditableChange}
                           suppressContentEditableWarning={true}
-                          className="prose prose-sm max-w-none min-h-[500px] p-3 sm:p-6 border-2 border-blue-200 rounded-lg focus:outline-none focus:border-blue-400 bg-white
+                          className="hitl-editor-content prose prose-sm max-w-none min-h-[500px] p-3 sm:p-6 border-2 border-blue-200 rounded-lg focus:outline-none focus:border-blue-400 bg-white
                             prose-headings:font-bold prose-headings:text-[#1E293B]
                             prose-h1:text-3xl prose-h1:mb-6 prose-h1:mt-8
                             prose-h2:text-2xl prose-h2:mb-4 prose-h2:mt-6 prose-h2:pb-2 prose-h2:border-b prose-h2:border-slate-200
