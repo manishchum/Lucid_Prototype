@@ -18,7 +18,6 @@ import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { useAuth } from "@/contexts/auth-context";
 import { useTenant } from "@/contexts/tenant-context";
-import CompanySelector from "@/components/company-selector";
 import { LeaderboardModal } from "@/components/leaderboard-modal";
 import { Cormorant_Garamond } from "next/font/google";
 
@@ -1191,9 +1190,6 @@ export default function EmployeeWelcome() {
 
               </div>
             </div>
-            {/* <div className="w-full md:w-[320px]">
-              <CompanySelector showLabel />
-            </div> */}
 
             {/* Mobile Quick Menu (small screens only) */}
             <div className="md:hidden relative shrink-0">
