@@ -130,10 +130,10 @@ async def run_gemini_live_loop(
     # Reconnect after a dropped connection: keep what was already said and tell the model to
     # continue the same conversation instead of opening it again.
     resume_mode = bool(scenario_context.get("resume"))
-    # Seed from the transcript the server checkpointed for this (already authorized) session; the
-    # client-supplied one is only a fallback when nothing is stored.
+    # Seed only from the transcript the server checkpointed for this (already authorized) session;
+    # client-supplied resume data is ignored.
     resume_seed = (
-        await resolve_resume_seed(session_id, scenario_context.get("resume_transcript"), "avatar")
+        await resolve_resume_seed(session_id, "avatar")
         if resume_mode else []
     )
     if resume_mode:

@@ -415,6 +415,16 @@ def _drop_auth_me_cache(user_id: str) -> None:
         print(f"[avatar] auth cache invalidation warning: {cache_err}")
 
 
+def _read_avatar_url(user_id: str):
+    # Client construction and the query are both blocking: call this via run_in_threadpool.
+    row = get_service_supabase_client().table("users").select("avatar_url").eq("user_id", user_id).limit(1).execute()
+    return (row.data or [{}])[0].get("avatar_url")
+
+
+def _write_avatar_url(user_id: str, url) -> None:
+    get_service_supabase_client().table("users").update({"avatar_url": url}).eq("user_id", user_id).execute()
+
+
 @router.post("/{target_user_id}/avatar")
 async def upload_user_avatar(
     target_user_id: str,
@@ -430,12 +440,10 @@ async def upload_user_avatar(
     if not kind:
         raise HTTPException(status_code=415, detail="Only JPG, PNG or WebP images are allowed")
 
-    admin = get_service_supabase_client()
-    row = admin.table("users").select("avatar_url").eq("user_id", target_user_id).limit(1).execute()
-    old_url = (row.data or [{}])[0].get("avatar_url")
+    old_url = await run_in_threadpool(_read_avatar_url, target_user_id)
 
     url = await run_in_threadpool(upload_avatar, target_user_id, data, kind[0], kind[1])
-    admin.table("users").update({"avatar_url": url}).eq("user_id", target_user_id).execute()
+    await run_in_threadpool(_write_avatar_url, target_user_id, url)
     await run_in_threadpool(delete_avatar_file, old_url)
     _drop_auth_me_cache(target_user_id)
     return {"avatar_url": url}
@@ -448,10 +456,8 @@ async def remove_user_avatar(
 ):
     """Remove your profile photo (the UI falls back to the default silhouette)."""
     _own_profile_or_403(target_user_id, auth_ctx)
-    admin = get_service_supabase_client()
-    row = admin.table("users").select("avatar_url").eq("user_id", target_user_id).limit(1).execute()
-    old_url = (row.data or [{}])[0].get("avatar_url")
-    admin.table("users").update({"avatar_url": None}).eq("user_id", target_user_id).execute()
+    old_url = await run_in_threadpool(_read_avatar_url, target_user_id)
+    await run_in_threadpool(_write_avatar_url, target_user_id, None)
     await run_in_threadpool(delete_avatar_file, old_url)
     _drop_auth_me_cache(target_user_id)
     return {"avatar_url": None}

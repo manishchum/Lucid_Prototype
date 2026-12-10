@@ -37,6 +37,8 @@ from roleplay.session_resume import (
     save_transcript_monotonic,
     TranscriptCheckpointer,
     build_resume_recap,
+    build_resume_notice,
+    build_resume_history_items,
 )
 from roleplay.transcript_merge import merge_client_messages
 from utils.db.permissions import check_user_permission
@@ -873,6 +875,9 @@ async def create_roleplay_session(
             "conversation_transcript": [],
             "message_count": 0,
             "started_at": datetime.utcnow().isoformat(),
+            # Explicit NULL: some databases carry a legacy DEFAULT now() on this column, which would
+            # create every session already "completed" and make the realtime call refuse to start.
+            "completed_at": None,
         }
 
         if payload.module_id:
@@ -1082,26 +1087,6 @@ def server_scenario_fields(scenario_row: Dict[str, Any]) -> Dict[str, Any]:
         "tone": n.get("tone") or "Neutral",
     }
 
-
-# Background work that must not delay the response. asyncio keeps only a weak reference to a task,
-# so hold a strong one until it finishes, and log any failure instead of dropping it silently.
-_BACKGROUND_TASKS: set = set()
-
-
-def _spawn_background(coro, label: str) -> None:
-    task = asyncio.ensure_future(coro)
-    _BACKGROUND_TASKS.add(task)
-
-    def _done(t: "asyncio.Future") -> None:
-        _BACKGROUND_TASKS.discard(t)
-        if t.cancelled():
-            logging.warning("[Background] %s was cancelled before finishing", label)
-        elif t.exception() is not None:
-            logging.warning("[Background] %s failed: %s", label, t.exception())
-
-    task.add_done_callback(_done)
-
-
 def _resolve_duration_seconds(session: Dict[str, Any], client_duration_seconds: Optional[int]) -> int:
     """
     Call length used for metrics. Prefer what the server measured (written when the realtime call
@@ -1172,15 +1157,13 @@ async def generate_assessment(
         # authoritative, and client additions are sanitized, tagged and limited (see transcript_merge).
         messages = merge_client_messages(db_messages, client_messages)
         if len(messages) > len(db_messages):
-            def _backfill():
-                try:
-                    save_transcript_monotonic(session_id, messages)
-                except Exception as ex:
-                    logging.warning("Failed to backfill session transcript for %s: %s", session_id, ex)
-            # Scoring does not depend on this write, so it stays off the user's critical path,
-            # but it is supervised: the task is kept alive and a failure is logged (not lost).
-            _spawn_background(asyncio.to_thread(_backfill), f"transcript backfill {session_id}")
-            logging.info("Backfilling %d transcript messages to DB in the background", len(messages))
+            # Awaited (off the event loop): the transcript must be durable before the assessment
+            # reports success. A write failure is logged and does not block scoring.
+            try:
+                await asyncio.to_thread(save_transcript_monotonic, session_id, messages)
+            except Exception as ex:
+                logging.warning("Failed to backfill session transcript for %s: %s", session_id, ex)
+            logging.info("Backfilled %d transcript messages to DB", len(messages))
 
         scenario_title = scenario["title"]
         scenario_role = scenario["role"]
@@ -1614,9 +1597,9 @@ async def finish_roleplay(
 
     assessment = assessment_json["data"]
 
-    # The assessment itself was already saved by generate_assessment. The completed_at stamp is the
-    # state a follow-up read checks, so it is awaited. The rarely needed safety-net assessment save
-    # stays in the background (supervised) so it does not add round trips to the user's wait.
+    # The assessment itself was already saved by generate_assessment. Both the safety-net save and the
+    # completed_at stamp are awaited, so a success response means the session is really finished and
+    # a worker shutdown cannot drop them.
     async def _save_assessment_fallback():
         existing = await asyncio.to_thread(roleplay_db.get_roleplay_assessment_by_session_id, payload.session_id)
         if not existing or not existing.data:
@@ -1633,7 +1616,10 @@ async def finish_roleplay(
             await asyncio.to_thread(roleplay_db.save_roleplay_assessment, finish_save_payload)
             logging.info("Saved assessment in finish_roleplay for session %s", payload.session_id)
 
-    _spawn_background(_save_assessment_fallback(), f"finish assessment fallback {payload.session_id}")
+    try:
+        await _save_assessment_fallback()
+    except Exception as fb_err:
+        logging.warning("Fallback assessment save failed for session %s: %s", payload.session_id, fb_err)
 
     try:
         await asyncio.to_thread(
@@ -1744,7 +1730,6 @@ async def _prepare_realtime_session(websocket: WebSocket, init_data: Dict[str, A
         "voice_gender":   init_data.get("voiceGender", "female"),
         # Reconnect after a dropped connection: same session id, transcript heard so far.
         "resume":         bool(init_data.get("resume")),
-        "resume_transcript": init_data.get("resumeTranscript"),
     }
 
     logger.info(f"✅ [Realtime] Session started: {scenario_context['session_id']}")
@@ -1930,15 +1915,14 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
 
         # Reconnect: transcript from before the drop, and a recap so the model continues seamlessly.
         resume_mode = bool(scenario_context.get("resume"))
-        # Seed from the transcript the server checkpointed for this (already authorized) session;
-        # the client-supplied one is only a fallback when nothing is stored.
+        # Seed only from the transcript the server checkpointed for this (already authorized) session;
+        # client-supplied resume data is ignored.
         resume_seed = (
-            await resolve_resume_seed(
-                scenario_context.get("session_id"), scenario_context.get("resume_transcript"), "bot"
-            )
+            await resolve_resume_seed(scenario_context.get("session_id"), "bot")
             if resume_mode else []
         )
-        resume_recap = build_resume_recap(resume_seed, "bot") if resume_mode else ""
+        # System prompt gets only a trusted notice; prior turns go in as real history items below.
+        resume_recap = build_resume_notice() if resume_seed else ""
         scenario_context["_resume_seed"] = resume_seed
 
         def _openai_transcript_snapshot():
@@ -2008,6 +1992,11 @@ async def websocket_realtime_roleplay(websocket: WebSocket):
                 }
             }))
             logger.info(f"[Realtime] ✅ Session configured — voice: {voice}")
+
+            # Restore prior turns as conversation history with server-assigned roles (not as prompt text).
+            if resume_mode:
+                for _hist_item in build_resume_history_items(resume_seed, "bot"):
+                    await openai_ws.send(json.dumps({"type": "conversation.item.create", "item": _hist_item}))
 
             # Trigger the opening greeting without overriding the session system prompt
             initial_prompt_val = scenario_context.get("initial_prompt")

@@ -1,3 +1,4 @@
+import contextvars
 from datetime import datetime
 from typing import Optional
 from concurrent.futures import ThreadPoolExecutor
@@ -113,12 +114,17 @@ def get_company_roleplay_limits(company_id: str) -> tuple[dict, dict | None]:
 def get_bootstrap_data(company_id: str):
     # Run all bootstrap queries in parallel using ThreadPoolExecutor for high performance
     try:
+        # Worker threads do not inherit contextvars, and the DB proxy needs the request's user
+        # context. Run each task inside its own copy of the caller's context.
+        def _submit(executor, fn, *args):
+            return executor.submit(contextvars.copy_context().run, fn, *args)
+
         with ThreadPoolExecutor(max_workers=5) as executor:
-            f_scenarios = executor.submit(fetch_all_scenarios, company_id)
-            f_functions = executor.submit(get_functions, company_id)
-            f_sub_functions = executor.submit(get_sub_functions, company_id)
-            f_users = executor.submit(get_active_company_users, company_id)
-            f_limits = executor.submit(get_company_roleplay_limits, company_id)
+            f_scenarios = _submit(executor, fetch_all_scenarios, company_id)
+            f_functions = _submit(executor, get_functions, company_id)
+            f_sub_functions = _submit(executor, get_sub_functions, company_id)
+            f_users = _submit(executor, get_active_company_users, company_id)
+            f_limits = _submit(executor, get_company_roleplay_limits, company_id)
 
             scenarios, _ = f_scenarios.result()
             functions = f_functions.result()

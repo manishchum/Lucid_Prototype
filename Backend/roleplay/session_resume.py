@@ -239,8 +239,13 @@ def clean_resume_transcript(raw: Any, ai_role: str, source: str = "client") -> L
     return cleaned
 
 
-async def resolve_resume_seed(session_id: Optional[str], client_raw: Any, ai_role: str) -> List[Dict[str, str]]:
-    """Seed for a resumed call: the server-checkpointed transcript, else the client's as a fallback."""
+async def resolve_resume_seed(session_id: Optional[str], ai_role: str) -> List[Dict[str, str]]:
+    """
+    Seed for a resumed call: ONLY the transcript the server itself checkpointed for this (already
+    authorized) session. Client-supplied resume data is never used: it could forge AI turns or
+    rewrite history that later becomes the stored transcript and the scored record. If nothing was
+    checkpointed yet the call simply resumes with no history.
+    """
     stored: Any = None
     if session_id and session_id != "unknown":
         try:
@@ -251,10 +256,7 @@ async def resolve_resume_seed(session_id: Optional[str], client_raw: Any, ai_rol
             stored = ((row.data if row else None) or {}).get("conversation_transcript")
         except Exception as exc:
             logger.warning("[Realtime Resume] Could not load stored transcript for %s: %s", session_id, exc)
-    server_seed = clean_resume_transcript(stored, ai_role, source="server")
-    if server_seed:
-        return server_seed
-    return clean_resume_transcript(client_raw, ai_role, source="client")
+    return clean_resume_transcript(stored, ai_role, source="server")
 
 
 def save_transcript_monotonic(
@@ -358,3 +360,31 @@ def build_resume_recap(transcript: List[Dict[str, str]], ai_role: str) -> str:
         f"<conversation_so_far>\n{body}\n</conversation_so_far>\n"
         "</session_resumed>"
     )
+
+
+def build_resume_notice() -> str:
+    """Trusted, transcript-free instruction for the system prompt of a resumed call."""
+    return (
+        "\n\n<session_resumed>\n"
+        "The call dropped for a moment and has just reconnected. The earlier conversation is in the "
+        "conversation history. Continue the SAME conversation naturally from where it stopped. Do NOT "
+        "greet again, do NOT repeat your opening line, and do NOT mention the interruption unless the "
+        "learner does.\n"
+        "</session_resumed>"
+    )
+
+
+def build_resume_history_items(transcript: List[Dict[str, str]], ai_role: str) -> List[Dict[str, Any]]:
+    """
+    OpenAI Realtime ``conversation.item.create`` items restoring prior turns as real conversation
+    history. Roles are decided here from server-stored data, never from client input.
+    """
+    items: List[Dict[str, Any]] = []
+    for entry in transcript[-_MAX_TURNS:]:
+        is_ai = entry["role"] == ai_role
+        items.append({
+            "type": "message",
+            "role": "assistant" if is_ai else "user",
+            "content": [{"type": "output_text" if is_ai else "input_text", "text": entry["text"][:_MAX_CHARS]}],
+        })
+    return items
