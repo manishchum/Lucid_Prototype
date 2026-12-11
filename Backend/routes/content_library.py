@@ -53,6 +53,105 @@ async def get_categories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class CreateCategoryRequest(BaseModel):
+    name: str
+
+
+@router.post("/categories")
+async def create_category(
+    payload: CreateCategoryRequest,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    effective_company_id: str = Depends(get_effective_company_id)
+):
+    """
+    Create a new folder/category in the company's Content Library.
+    """
+    clean_name = (payload.name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Folder name is required")
+
+    try:
+        existing = (
+            supabase
+            .table("content_categories")
+            .select("id,name")
+            .eq("company_id", effective_company_id)
+            .ilike("name", clean_name)
+            .execute()
+        )
+        if existing.data:
+            raise HTTPException(status_code=409, detail="A folder with this name already exists")
+
+        inserted = (
+            supabase
+            .table("content_categories")
+            .insert({"company_id": effective_company_id, "name": clean_name})
+            .execute()
+        )
+        delete_cache_pattern(f"content_library:{effective_company_id}:*")
+        created = inserted.data[0] if inserted.data else None
+        return {"success": True, "data": created}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/categories/{category_id}")
+async def delete_category(
+    category_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    effective_company_id: str = Depends(get_effective_company_id)
+):
+    """
+    Delete a folder/category and all content items inside it.
+    """
+    try:
+        cat_res = (
+            supabase
+            .table("content_categories")
+            .select("id")
+            .eq("id", category_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        if not cat_res.data:
+            raise HTTPException(status_code=404, detail="Folder not found")
+
+        items_res = (
+            supabase
+            .table("content_library_items")
+            .select("id,file_url")
+            .eq("category_id", category_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        items_to_delete = items_res.data or []
+
+        if items_to_delete:
+            import urllib.parse
+            admin_storage = get_supabase_admin().storage
+            bucket_name = "content library"
+            storage_paths = []
+            for item in items_to_delete:
+                file_url = item.get("file_url") or ""
+                unquoted_url = urllib.parse.unquote(file_url)
+                if f"/public/{bucket_name}/" in unquoted_url:
+                    storage_paths.append(unquoted_url.split(f"/public/{bucket_name}/")[-1])
+            if storage_paths:
+                admin_storage.from_(bucket_name).remove(storage_paths)
+
+            supabase.table("content_library_items").delete().eq("category_id", category_id).eq("company_id", effective_company_id).execute()
+
+        supabase.table("content_categories").delete().eq("id", category_id).eq("company_id", effective_company_id).execute()
+        delete_cache_pattern(f"content_library:{effective_company_id}:*")
+        return {"success": True, "deleted_items": len(items_to_delete)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/items")
 async def get_content_items(
     category_id: Optional[str] = None,
@@ -236,6 +335,59 @@ async def delete_content(
         delete_cache_pattern(f"content_library:{effective_company_id}:*")
         return {"success": True, "message": "Content deleted successfully"}
         
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class MoveContentRequest(BaseModel):
+    category_id: str
+
+
+@router.patch("/items/{item_id}")
+async def move_content_item(
+    item_id: str,
+    payload: MoveContentRequest,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    effective_company_id: str = Depends(get_effective_company_id)
+):
+    """
+    Move a content item to a different folder/category.
+    """
+    try:
+        item_res = (
+            supabase
+            .table("content_library_items")
+            .select("id")
+            .eq("id", item_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        if not item_res.data:
+            raise HTTPException(status_code=404, detail="Content item not found")
+
+        cat_res = (
+            supabase
+            .table("content_categories")
+            .select("id")
+            .eq("id", payload.category_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        if not cat_res.data:
+            raise HTTPException(status_code=404, detail="Target folder not found")
+
+        updated = (
+            supabase
+            .table("content_library_items")
+            .update({"category_id": payload.category_id})
+            .eq("id", item_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        delete_cache_pattern(f"content_library:{effective_company_id}:*")
+        return {"success": True, "data": updated.data[0] if updated.data else None}
     except HTTPException:
         raise
     except Exception as e:

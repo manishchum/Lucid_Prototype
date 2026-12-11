@@ -1,6 +1,8 @@
 'use client';
 
 import { useAuth } from '@/contexts/auth-context';
+import { LoadingProgress } from '@/components/LoadingProgress';
+import { useRealProgress } from '@/hooks/useRealProgress';
 import type { CareerJourneyDB } from '@/lib/types/career-journey';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
 
@@ -58,51 +60,7 @@ function StarField() {
   );
 }
 
-// ─── Loading Progress ─────────────────────────────────────────────────────────
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(12);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-    setShow(true);
-    setProgress(Math.min(25, 10 + Math.round(Math.random() * 12)));
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const shouldHold = prev > 70 ? Math.random() < 0.45 : Math.random() < 0.25;
-        if (shouldHold) return prev;
-        return Math.min(prev + Math.max(1, Math.round(Math.random() * 7)), 93);
-      });
-    }, 420 + Math.round(Math.random() * 240));
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center px-4" style={{ background: '#05050a' }}>
-      <div className="w-full max-w-xl rounded-2xl p-6 space-y-4" style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.07)' }}>
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-300">
-          <span>{label}</span>
-          <span className="text-white font-black">{progress}%</span>
-        </div>
-        <div className="relative h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          <div
-            className="absolute left-0 top-0 h-full transition-all duration-500 ease-out"
-            style={{ width: `${progress}%`, background: 'linear-gradient(to right, #2563eb, #6366f1, #06b6d4)' }}
-          />
-        </div>
-        <p className="text-xs text-slate-600 font-medium uppercase tracking-widest">Preparing +SprintVerse…</p>
-      </div>
-    </div>
-  );
-}
+// ─── Main Page ────────────────────────────────────────────────────────────────
 
 interface Sprint {
   id: string;
@@ -149,7 +107,12 @@ export default function CareerJourneysPage() {
   const { isAdmin, userId } = useAuth();
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(true);
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(isLoading);
+  const completedSteps = (!isLoading ? 1 : 0) + (userId ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: isLoading || !userId,
+    completed: completedSteps,
+    total: 2,
+  });
 
   useEffect(() => {
     if (!isAdmin) {
@@ -442,17 +405,14 @@ export default function CareerJourneysPage() {
     } catch { notify('error', 'Failed to delete journey'); }
   };
 
-  if (isLoading || !userId) {
-    return showLoadingProgress
-      ? <LoadingProgress label="Loading career journeys..." progress={loadingProgress} />
-      : (
-        <div className="flex items-center justify-center h-screen" style={{ background: '#05050a' }}>
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4" />
-            <p className="text-slate-500 text-sm font-medium uppercase tracking-widest">Loading…</p>
-          </div>
-        </div>
-      );
+  if (showLoadingProgress || isLoading || !userId) {
+    return (
+      <LoadingProgress
+        label="Loading career journeys..."
+        progress={loadingProgress}
+        className="bg-[#05050a] [&_p]:text-slate-300"
+      />
+    );
   }
 
   return (

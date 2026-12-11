@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { BookOpen, Database, Sparkles, Plus, ExternalLink, TrendingUp, TrendingDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { formatContentType } from '@/lib/contentType';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 interface DatasetSuggestion {
   source: string;
@@ -113,10 +114,7 @@ export default function ModuleSuggestions({ leadIndicators, lagIndicators, roleN
       </CardHeader>
       <CardContent>
         {isLoading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-600"></div>
-            <p className="ml-3 text-gray-600">Generating module suggestions...</p>
-          </div>
+          <LoadingProgress label="Generating module suggestions..." size={120} fullScreen={false} />
         ) : suggestedModules.length > 0 ? (
           <div className="space-y-6">
             {/* Lead Indicators Section */}

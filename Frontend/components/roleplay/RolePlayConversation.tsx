@@ -11,6 +11,7 @@ import { Scenario, Message } from "@/lib/roleplayApi";
 // import { createRolePlaySession } from "@/lib/roleplayDatabase";
 import { createRolePlaySessionAPI } from "@/lib/roleplayApi";
 import { getFirebaseIdToken } from "@/lib/fetch-with-auth";
+import { LoadingProgress } from "@/components/LoadingProgress";
 
 interface RolePlayConversationProps {
   scenario: Scenario;
@@ -1073,12 +1074,13 @@ export default function RolePlayConversation({
 
       {isGeneratingAssessment && !conversationActive && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-40 p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl p-6 sm:p-8 lg:p-12 shadow-2xl max-w-sm sm:max-w-lg w-full text-center">
-            <Loader2 className="w-16 h-16 animate-spin text-blue-600 mx-auto mb-4" />
-            <h3 className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 mb-2 sm:mb-3">Generating assessment...</h3>
-            <p className="text-slate-600 mb-6 sm:mb-8 text-sm sm:text-base lg:text-lg">
-              Please wait while we analyze your session and prepare the report.
-            </p>
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-6 sm:p-8 shadow-2xl max-w-sm sm:max-w-lg w-full text-center">
+            <LoadingProgress
+              label="Generating assessment..."
+              sublabel="Please wait while we analyze your session and prepare the report."
+              size={130}
+              fullScreen={false}
+            />
           </div>
         </div>
       )}

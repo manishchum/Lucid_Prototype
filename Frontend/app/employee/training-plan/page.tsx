@@ -14,6 +14,8 @@ import { useAuth } from "@/contexts/auth-context";
 import { createCacheKey, sharedDataClient } from "@/lib/data-client";
 import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import { Users, ChevronLeft, CheckCircle2, BookOpen, ArrowUpRight } from "lucide-react";
+import { LoadingProgress } from "@/components/LoadingProgress";
+import { useRealProgress } from "@/hooks/useRealProgress";
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 
@@ -39,7 +41,12 @@ function TrainingPlanContent() {
 
   const activeEmployee = employeeData?.user_id ? employeeData : fallbackEmployeeData;
 
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || loading);
+  const planStepsCompleted = (!authLoading ? 1 : 0) + (!loading ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || loading,
+    completed: planStepsCompleted,
+    total: 2,
+  });
 
   const fetchTrainingPlan = async (employee: any, selectedModuleId: string) => {
     return sharedDataClient.query(
@@ -1146,35 +1153,6 @@ function TrainingPlanContent() {
   );
 }
 
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(15);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-
-    setShow(true);
-    setProgress(Math.min(30, 12 + Math.round(Math.random() * 10)));
-
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const hold = prev > 70 ? Math.random() < 0.5 : Math.random() < 0.3;
-        if (hold) return prev; // pause occasionally to mimic real loading
-        const increment = Math.max(1, Math.round(Math.random() * 7));
-        return Math.min(prev + increment, 94);
-      });
-    }, 420 + Math.round(Math.random() * 240));
-
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
 function renderTipsContent(tipsText: string) {
   const escapeHtml = (text: string) =>
     text
@@ -1217,30 +1195,10 @@ function renderTipsContent(tipsText: string) {
   );
 }
 
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-lg border border-slate-100 p-6 space-y-4">
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-700">
-          <span>{label}</span>
-          <span className="text-slate-900 text-base font-black">{progress}%</span>
-        </div>
-        <div className="relative h-3 rounded-full bg-slate-100 overflow-hidden">
-          <div
-            className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-cyan-400 transition-all duration-500 ease-out"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <p className="text-xs text-slate-500 font-medium">Crafting your personalized roadmap. Hang tight.</p>
-      </div>
-    </div>
-  );
-}
-
 export default function TrainingPlanPage() {
   return (
     <Suspense fallback={
-      <LoadingProgress label="Fetching your sprint" progress={68} />
+      <LoadingProgress label="Fetching your sprint" />
     }>
       <TrainingPlanContent />
     </Suspense>

@@ -14,6 +14,7 @@ import { CompetitiveBattlecards } from './BattlecardComponent';
 import { ExecutionChecklist } from './ExecutionChecklistComponent';
 import { DosAndDonts } from './DosAndDontsComponent';
 import { EscalationMetrics } from './EscalationMetricsComponent';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 const MOCK_DOCUMENTS = [
   {
@@ -368,18 +369,13 @@ const companyId = employeeData?.company_id;
 
       {step === 'generating' && (
         <div className="max-w-3xl mx-auto mt-20">
-          <Card className="border-0 shadow-sm rounded-2xl py-20 px-8 text-center bg-white">
-            <div className="relative w-20 h-20 mx-auto mb-6">
-              <div className="absolute inset-0 border-4 border-[#EEECF9] rounded-full" />
-              <div className="absolute inset-0 border-4 border-[#5B3DF8] rounded-full border-t-transparent animate-spin" />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <Sparkles className="w-6 h-6 text-[#5B3DF8]" />
-              </div>
-            </div>
-            <h2 className="text-xl font-bold text-slate-800 mb-3">Generating AI Toolkit</h2>
-            <p className="text-slate-400 text-sm max-w-md mx-auto">
-              Please wait while our enterprise NLP integration models summarize document contexts and build active modules.
-            </p>
+          <Card className="border-0 shadow-sm rounded-2xl py-12 px-8 text-center bg-white">
+            <LoadingProgress
+              label="Generating AI Toolkit"
+              sublabel="Please wait while our enterprise NLP integration models summarize document contexts and build active modules."
+              size={140}
+              fullScreen={false}
+            />
           </Card>
         </div>
       )}

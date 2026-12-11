@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Trophy, Shield, Flame, Zap, Sparkles, BookOpen, Check, Lock, Search, Loader2, Clock, X, Target, ShieldCheck, Crown, Award, Star } from "lucide-react";
 import { fetchLeaderboard } from "@/lib/api/gamification";
+import { LoadingProgress } from "@/components/LoadingProgress";
 
 interface UserStat {
   id: string;
@@ -128,8 +129,8 @@ export function GamificationLeaderboard({ isOpen = true, onClose }: Gamification
         {/* LEADERBOARD LIST */}
         <div className="overflow-y-auto p-4 sm:p-5 space-y-2.5 max-h-[440px] scrollbar-thin scrollbar-thumb-slate-200 flex-1">
           {isLoading ? (
-            <div className="flex justify-center items-center py-16">
-              <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+            <div className="flex justify-center items-center py-8">
+              <LoadingProgress label="Loading leaderboard..." size={110} fullScreen={false} />
             </div>
           ) : error ? (
             <div className="text-center py-12 text-rose-500 font-bold text-sm">

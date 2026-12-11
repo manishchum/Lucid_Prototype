@@ -8,6 +8,8 @@ import TaskCreatorWizard, { type CorporateLevels } from "@/components/task-manag
 // import type { ReportItem } from "@/components/task-manager/TaskReports";
 import { useAuth } from "@/contexts/auth-context";
 import { useTenant } from "@/contexts/tenant-context";
+import { LoadingProgress } from "@/components/LoadingProgress";
+import { useRealProgress } from "@/hooks/useRealProgress";
 import {
   createTask,
   deleteTask,
@@ -445,10 +447,18 @@ function TaskManagerContent() {
     }
   };
 
-  if (authLoading || isLoading) {
+  const taskStepsCompleted = (!authLoading ? 1 : 0) + (!isLoading ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || isLoading,
+    completed: taskStepsCompleted,
+    total: 2,
+  });
+
+  if (showLoadingProgress) {
     return (
       <LoadingProgress
         label="Loading task manager"
+        progress={loadingProgress}
       />
     );
   }
@@ -498,24 +508,6 @@ function TaskManagerContent() {
         />
       )}
     </main>
-  );
-}
-
-function LoadingProgress({
-  label,
-}: {
-  label: string;
-}) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-lg border border-slate-100 p-6 flex flex-col items-center justify-center space-y-4">
-        <div className="w-8 h-8 md:w-10 md:h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
-        <p className="text-sm font-semibold text-slate-700">{label}</p>
-        <p className="text-xs text-slate-500 font-medium">
-          Loading your data securely...
-        </p>
-      </div>
-    </div>
   );
 }
 

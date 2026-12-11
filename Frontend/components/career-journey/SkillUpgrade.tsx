@@ -5,6 +5,7 @@ import { CareerJourneyDB } from '@/lib/types/career-journey';
 import { Briefcase, ChevronRight, Zap, ArrowLeft, Star, Target, Layers, Clock, Loader2, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
 
@@ -193,13 +194,12 @@ export default function SkillUpgrade({ onNotification }: SkillUpgradeProps) {
       >
         <StarField />
         <div className="relative z-10 flex flex-col items-center gap-4">
-          <div
-            className="w-16 h-16 rounded-2xl flex items-center justify-center"
-            style={glass}
-          >
-            <Loader2 size={28} className="text-blue-400 animate-spin" />
-          </div>
-          <p className="text-[10px] font-black text-slate-600 uppercase tracking-[0.4em]">Loading journeys…</p>
+          <LoadingProgress
+            label="Loading journeys…"
+            size={140}
+            fullScreen={false}
+            className="[&_p]:text-slate-300"
+          />
         </div>
       </div>
     );

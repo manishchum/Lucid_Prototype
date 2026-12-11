@@ -12,6 +12,7 @@ import EmployeeNavigation from '@/components/employee-navigation';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
 import { MediaAwareHtml, buildMediaEmbedMarkup, type ModuleMediaType } from '@/lib/module-media-embeds';
 import jsPDF from 'jspdf';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 interface TrainingModule {
   module_id: string;
@@ -1960,11 +1961,7 @@ export default function EditModulePage() {
   const currentPending = selectedSubModule ? pendingHistoryMap[selectedSubModule.processed_module_id] : null;
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="w-10 h-10 border-4 border-[#3B66F5]/20 border-t-[#3B66F5] rounded-full animate-spin"></div>
-      </div>
-    );
+    return <LoadingProgress label="Loading module editor..." />;
   }
 
   return (

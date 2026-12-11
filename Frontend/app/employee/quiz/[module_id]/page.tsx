@@ -8,6 +8,7 @@ import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, CheckCircle2, XCircle } from "lucide-react";
+import { LoadingProgress } from "@/components/LoadingProgress";
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 
@@ -691,14 +692,7 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
 
 
   if (authLoading || loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading quiz...</p>
-        </div>
-      </div>
-    );
+    return <LoadingProgress label="Loading quiz..." />;
   }
 
   if (error) {
@@ -899,10 +893,7 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
                   {score !== null && maxScore !== null ? (
                     `${Math.round((score / maxScore) * 100)}%`
                   ) : (
-                    <div className="flex items-center justify-center gap-2">
-                      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-                      <span className="text-2xl">Grading...</span>
-                    </div>
+                    <LoadingProgress label="Grading..." size={110} fullScreen={false} />
                   )}
                 </div>
                 {score !== null && maxScore !== null && (

@@ -9,6 +9,7 @@ import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import MCQQuiz from "./mcq-quiz";
 import { useAuth } from "@/contexts/auth-context";
 import { ChevronLeft, CheckCircle, XCircle, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
+import { LoadingProgress } from "@/components/LoadingProgress";
 
 interface TrainingModule {
   module_id: string;
@@ -483,12 +484,7 @@ const AssessmentContent = () => {
           </p>
           {error && <div className="mb-4 text-red-600">{error}</div>}
           {loading && (
-            <div className="flex items-center justify-center py-12">
-              <div className="text-center">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-                <p className="mt-4 text-gray-600">Loading assessment...</p>
-              </div>
-            </div>
+            <LoadingProgress label="Loading assessment..." size={130} fullScreen={false} />
           )}
           {!loading && score === null && mcqQuestionsByModule.length > 0 && (
             <MCQQuiz
@@ -673,14 +669,7 @@ const AssessmentContent = () => {
 
 const AssessmentPage = () => {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading assessment...</p>
-        </div>
-      </div>
-    }>
+    <Suspense fallback={<LoadingProgress label="Loading assessment..." />}>
       <AssessmentContent />
     </Suspense>
   );

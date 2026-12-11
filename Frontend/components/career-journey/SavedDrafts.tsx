@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Edit2, Trash2, Eye, Loader2 } from 'lucide-react';
 import { CareerJourneyDB } from '@/lib/types/career-journey';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
 
@@ -90,10 +91,7 @@ export default function SavedDrafts({
 
   if (loading) {
     return (
-      <div className="text-center py-12">
-        <Loader2 className="w-8 h-8 animate-spin text-blue-600 mx-auto mb-3" />
-        <p className="text-slate-600">Loading drafts...</p>
-      </div>
+      <LoadingProgress label="Loading drafts..." size={120} fullScreen={false} />
     );
   }
 

@@ -20,6 +20,8 @@ import { FeatureGate } from "@/components/feature-gate";
 import { callGemini } from "@/lib/gemini-helper";
 import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import { MediaAwareHtml } from '@/lib/module-media-embeds';
+import { LoadingProgress } from '@/components/LoadingProgress';
+import { useRealProgress } from '@/hooks/useRealProgress';
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 const SECTION_TRANSLATION_CACHE_STORAGE_KEY = "lucid_module_section_translation_cache";
@@ -170,7 +172,12 @@ export default function ModuleContentPage({ params }: { params: Promise<{ module
   const [chatLoading, setChatLoading] = useState(false);
   const [chatLevel, setChatLevel] = useState<'module' | 'sprint'>('module');
   const router = useRouter();
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || loading);
+  const moduleStepsCompleted = (!authLoading ? 1 : 0) + (!loading ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || loading,
+    completed: moduleStepsCompleted,
+    total: 2,
+  });
   const [voiceLoopActive, setVoiceLoopActive] = useState(false);
   const [autoStartMic, setAutoStartMic] = useState(false);
   // const { hasFeature } = useTenant();
@@ -660,55 +667,6 @@ export default function ModuleContentPage({ params }: { params: Promise<{ module
             </main>
           </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(14);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-
-    setShow(true);
-    setProgress(Math.min(28, 12 + Math.round(Math.random() * 10)));
-
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const hold = prev > 72 ? Math.random() < 0.5 : Math.random() < 0.3;
-        if (hold) return prev; // occasionally pause to feel more organic
-        const increment = Math.max(1, Math.round(Math.random() * 8));
-        return Math.min(prev + increment, 95);
-      });
-    }, 420 + Math.round(Math.random() * 260));
-
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-lg border border-slate-100 p-6 space-y-4">
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-700">
-          <span>{label}</span>
-          <span className="text-slate-900 text-base font-black">{progress}%</span>
-        </div>
-        <div className="relative h-3 rounded-full bg-slate-100 overflow-hidden">
-          <div
-            className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-cyan-400 transition-all duration-500 ease-out"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <p className="text-xs text-slate-500 font-medium">Loading learning assets. If it feels slow, we are just getting things right.</p>
       </div>
     </div>
   );
@@ -2250,9 +2208,8 @@ function ContentTransformer({
                   {selectedOption === 'flashcard' && (
                     <div>
                       {flashcardLoading && (
-                        <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-left flex flex-col items-center">
-                          <div className="animate-spin rounded-full h-8 w-8 border-4 border-blue-500 border-t-transparent mx-auto mb-3"></div>
-                          <div>Loading flashcards...</div>
+                        <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col items-center">
+                          <LoadingProgress label="Loading flashcards..." size={120} fullScreen={false} />
                         </div>
                       )}
 
@@ -2287,9 +2244,8 @@ function ContentTransformer({
               {selectedOption === 'mindmap' && (
                 <div>
                   {mindmapLoading && (
-                    <div className="rounded-xl border border-slate-200 bg-white p-12 text-left flex flex-col items-center">
-                      <div className="animate-spin rounded-full h-8 w-8 border-4 border-blue-500 border-t-transparent mx-auto mb-3"></div>
-                      <div>Loading mindmap...</div>
+                    <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col items-center">
+                      <LoadingProgress label="Loading mindmap..." size={120} fullScreen={false} />
                     </div>
                   )}
 
@@ -2326,9 +2282,8 @@ function ContentTransformer({
               {selectedOption === 'infographic' && (
                 <div>
                   {infographicLoading && (
-                    <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-left flex flex-col items-center">
-                      <div className="animate-spin rounded-full h-8 w-8 border-4 border-blue-500 border-t-transparent mx-auto mb-3"></div>
-                      <div>Loading visual guide...</div>
+                    <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col items-center">
+                      <LoadingProgress label="Loading visual guide..." size={120} fullScreen={false} />
                     </div>
                   )}
 

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { LoadingProgress } from '@/components/LoadingProgress';
 import {
   Zap,
   Plus,
@@ -428,9 +429,8 @@ export default function WorkflowManagerTab() {
       {/* ─── WORKFLOWS DATA TABLE ──────────────────────────────────── */}
       <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center">
-            <RefreshCw size={24} className="mx-auto text-indigo-600 animate-spin mb-3" />
-            <p className="text-xs font-semibold text-slate-600">Loading automated workflows...</p>
+          <div className="p-8 text-center">
+            <LoadingProgress label="Loading automated workflows..." size={120} fullScreen={false} />
           </div>
         ) : sortedWorkflows.length === 0 ? (
           <div className="p-12 text-center">
