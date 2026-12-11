@@ -160,3 +160,15 @@ def test_revoke_never_raises(monkeypatch):
 
     monkeypatch.setattr(AB, "get_service_supabase_client", boom)
     assert fc.revoke_user_sessions("u1")["firebase_uids"] == 0
+
+
+def test_store_url_falls_back_when_not_a_link(monkeypatch):
+    """A bare package id in MOBILE_STORE_URL must not be handed to phones as a link."""
+    from utils import client_gate
+
+    monkeypatch.setenv("MOBILE_STORE_URL", "com.workfloww.lucidmobile")
+    assert client_gate._store_url() == client_gate.DEFAULT_STORE_URL
+    monkeypatch.setenv("MOBILE_STORE_URL", "https://example.test/app")
+    assert client_gate._store_url() == "https://example.test/app"
+    monkeypatch.delenv("MOBILE_STORE_URL")
+    assert client_gate._store_url() == client_gate.DEFAULT_STORE_URL

@@ -18,6 +18,12 @@ DEFAULT_STORE_URL = "https://play.google.com/store/apps/details?id=com.workfloww
 _EXEMPT_PATHS = ("/", "/health", "/docs", "/openapi.json", "/redoc")
 
 
+def _store_url() -> str:
+    """MOBILE_STORE_URL when it is a real http(s) link, else the default (a bare package id is not a link)."""
+    configured = (os.getenv("MOBILE_STORE_URL") or "").strip()
+    return configured if configured.lower().startswith(("https://", "http://")) else DEFAULT_STORE_URL
+
+
 def parse_version(value: Optional[str]) -> Optional[Tuple[int, ...]]:
     """'1.5.0' -> (1, 5, 0); tolerates a leading v and a suffix like 1.5.0-beta. None when unparseable."""
     if not value:
@@ -50,5 +56,5 @@ def mobile_upgrade_required(headers: Mapping[str, str], path: str) -> Optional[D
         "code": "UPGRADE_REQUIRED",
         "message": "This version of the app is no longer supported. Please update to continue.",
         "min_version": minimum_raw,
-        "store_url": os.getenv("MOBILE_STORE_URL", DEFAULT_STORE_URL),
+        "store_url": _store_url(),
     }
