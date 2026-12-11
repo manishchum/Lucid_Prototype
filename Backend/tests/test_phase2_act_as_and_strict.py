@@ -61,7 +61,8 @@ class Rows:
 def _platform(monkeypatch, rows):
     import utils.auth_bridge as AB
     monkeypatch.setattr(AB, "get_service_supabase_client", lambda: Rows(rows))
-    return run(act_as.is_platform_user("u-" + str(time.time())))
+    import uuid
+    return run(act_as.is_platform_user("u-" + uuid.uuid4().hex))  # unique id: results are cached per user
 
 
 def test_only_the_exact_developer_role_is_platform(monkeypatch):
@@ -339,3 +340,63 @@ def test_middleware_header_identity_depends_on_strict_mode(monkeypatch):
     assert c.get("/_ctx_probe_p2", headers=hdr).json()["user"] == "11111111-1111-1111-1111-111111111111"  # legacy
     monkeypatch.setenv("AUTH_STRICT_IDENTITY", "true")
     assert c.get("/_ctx_probe_p2", headers=hdr).json() == {"user": None, "company": None}                  # strict
+
+
+# ---------- the hard rule is actually wired into the credential endpoints ----------
+
+def _guarded(router, method, suffix):
+    from utils.act_as import forbid_credentials_under_act_as as guard
+
+    routes = [r for r in router.routes if method in getattr(r, "methods", set()) and getattr(r, "path", "").endswith(suffix)]
+    assert routes, (method, suffix)
+    return all(guard in [d.call for d in r.dependant.dependencies] for r in routes)
+
+
+def test_credential_endpoints_carry_the_act_as_guard():
+    import routes.connectors as c, routes.google_drive as g, routes.users as u
+
+    assert _guarded(c.router, "GET", "/auth-url") and _guarded(c.router, "POST", "/disconnect")
+    assert _guarded(g.router, "GET", "/auth-url") and _guarded(g.router, "POST", "/disconnect")
+    assert _guarded(u.router, "POST", "/resend-welcome-email")
+
+
+def test_the_guard_blocks_only_developers_with_a_session():
+    from utils.act_as import forbid_credentials_under_act_as as guard
+
+    class Rq:
+        def __init__(self, a): self.state = type("S", (), {"auth_ctx": a})()
+
+    guard(Rq(None))                       # provider redirect / webhook: no identity, passes
+    guard(Rq(ctx()))                      # signed in, no session: passes
+    act_as.start_session("dev1", "c-target", "admin")
+    with pytest.raises(HTTPException) as e:
+        guard(Rq(ctx()))
+    assert e.value.status_code == 403
+    guard(Rq(ctx(user="someone-else")))   # other people are unaffected
+
+
+def test_setting_a_password_for_a_new_user_is_blocked_during_a_session():
+    import routes.users as u
+
+    act_as.start_session("dev1", "c-target", "admin")
+    req = u.CreateUserRequest(email="n@x.io", name="N", company_id="c-target", password="Secret123!")
+    with pytest.raises(HTTPException) as e:
+        run(u.create_user_endpoint(req, http_request=None, auth_ctx=ctx()))
+    assert e.value.status_code == 403
+
+
+def test_the_guard_works_as_a_real_dependency_without_extra_parameters():
+    # regression: an unannotated `request` parameter made FastAPI demand a ?request= query value (HTTP 422)
+    from utils.act_as import forbid_credentials_under_act_as as guard
+
+    app = FastAPI()
+
+    @app.get("/cred", dependencies=[Depends(guard)])
+    async def cred():
+        return {"ok": True}
+
+    c = TestClient(app)
+    assert c.get("/cred").status_code == 200
+    from fastapi.openapi.utils import get_openapi
+    params = get_openapi(title="t", version="1", routes=app.routes)["paths"]["/cred"]["get"].get("parameters", [])
+    assert params == []

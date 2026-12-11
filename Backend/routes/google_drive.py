@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from config import FRONTEND_URL
 from utils.auth import RequestAuth, get_request_auth_required
+from utils.act_as import forbid_credentials_under_act_as
 from utils.db.permissions import check_user_permission
 from utils.supabase_client import supabase_admin
 from utils.logging import mask_email
@@ -105,7 +106,7 @@ async def get_google_drive_status(
     }
 
 
-@router.get("/auth-url")
+@router.get("/auth-url", dependencies=[Depends(forbid_credentials_under_act_as)])
 async def get_google_drive_auth_url(
     connection_scope: str = Query("team", description="org | team | personal"),
     assigned_team_id: Optional[str] = Query(None),
@@ -940,7 +941,7 @@ async def trigger_manual_sync(
         raise HTTPException(status_code=500, detail=f"Failed to synchronize Google Drive: {str(e)}")
 
 
-@router.post("/disconnect")
+@router.post("/disconnect", dependencies=[Depends(forbid_credentials_under_act_as)])
 async def disconnect_google_drive(
     auth: RequestAuth = Depends(get_request_auth_required)
 ):

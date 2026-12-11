@@ -34,6 +34,7 @@ from utils.auth import (
 )
 from utils.firebase_provisioning import ensure_firebase_user
 from utils.welcome_notifications import send_welcome_email
+from utils.act_as import forbid_credentials_under_act_as
 from utils.supabase_client import supabase
 from utils.auth_bridge import get_service_supabase_client
 
@@ -281,6 +282,10 @@ async def create_user_endpoint(
 ):
     """Create a new user (requires authentication and authorization)."""
     user_data = request.dict()
+    if user_data.get("password"):
+        # Setting someone's password is a credential operation: not allowed during a developer act-as session.
+        from utils.act_as import forbid_under_act_as
+        forbid_under_act_as(auth_ctx)
     # NOTE: hash password before storing in production
     if user_data.get("phone"):
         from utils.db.users_db import normalize_phone
@@ -656,7 +661,7 @@ async def record_user_login_route(
     }
 
 
-@router.post("/{target_user_id}/resend-welcome-email")
+@router.post("/{target_user_id}/resend-welcome-email", dependencies=[Depends(forbid_credentials_under_act_as)])  # issues credentials
 async def resend_welcome_email_endpoint(
     target_user_id: str,
     auth_ctx: RequestAuth = Depends(get_request_auth_required),

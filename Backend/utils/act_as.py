@@ -26,7 +26,7 @@ import time
 import uuid
 from typing import Any, Dict, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,13 @@ def forbid_under_act_as(auth_ctx) -> None:
     user_id = getattr(auth_ctx, "user_id", None)
     if get_active_session(user_id):
         raise HTTPException(status_code=403, detail="This action is not allowed during an act-as session")
+
+
+def forbid_credentials_under_act_as(request: Request) -> None:
+    """Router/endpoint dependency form of the hard rule. Uses the identity the middleware already verified for
+    this request; calls with no bearer identity (provider OAuth redirects, webhooks) are not a developer session
+    and pass."""
+    forbid_under_act_as(getattr(getattr(request, "state", None), "auth_ctx", None))
 
 
 async def assert_may_grant_role(auth_ctx, role_name: Any = None, role_level: Any = None) -> None:

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from config import FRONTEND_URL
 from utils.auth import RequestAuth, get_request_auth_required
+from utils.act_as import forbid_credentials_under_act_as
 from utils.db.permissions import check_user_permission
 import hmac
 import hashlib
@@ -458,7 +459,7 @@ def verify_and_consume_oauth_state(provider: str, state: Optional[str]) -> Optio
     return matched_record
 
 
-@router.get("/{provider}/auth-url")
+@router.get("/{provider}/auth-url", dependencies=[Depends(forbid_credentials_under_act_as)])
 async def get_connector_auth_url(
     provider: str,
     connection_scope: str = Query("team", description="org | team | personal"),
@@ -979,7 +980,7 @@ async def sync_connector_now(
     }
 
 
-@router.post("/{provider}/disconnect")
+@router.post("/{provider}/disconnect", dependencies=[Depends(forbid_credentials_under_act_as)])
 async def disconnect_connector(
     provider: str,
     integration_id: Optional[str] = Query(None),
