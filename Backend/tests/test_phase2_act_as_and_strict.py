@@ -396,29 +396,57 @@ def test_existing_firebase_accounts_never_get_their_password_overwritten(monkeyp
     assert updates == []   # the account's password is untouched
 
 
-def test_an_existing_firebase_identity_is_not_rebound_to_a_different_user(monkeypatch):
+class _ProvQ:
+    def __init__(self, mapped=None, legacy=None):
+        self.mapped, self.legacy, self.upserts, self.n = mapped or [], legacy or [], [], None
+
+    def table(self, n): self.n = n; return self
+    def select(self, *_): return self
+    def eq(self, *_): return self
+    def limit(self, *_): return self
+    def update(self, *_): return self
+    def upsert(self, *a, **k): self.upserts.append(a); return self
+
+    def execute(self):
+        r = type("R", (), {})()
+        r.data = self.mapped if self.n == "user_firebase_uids" else self.legacy
+        return r
+
+
+def _provision(monkeypatch, *, existing, mapped=None, legacy=None):
     import routes.users as u
+    import utils.firebase_provisioning as fp
 
-    monkeypatch.setattr(u, "ensure_firebase_user", lambda *a, **k: "fb-existing")
-
-    class Q:
-        def __init__(self): self.upserts = []
-        def table(self, n): self.n = n; return self
-        def select(self, *_): return self
-        def eq(self, *_): return self
-        def limit(self, *_): return self
-        def update(self, *_): return self
-        def upsert(self, *a, **k): self.upserts.append(a); return self
-        def execute(self):
-            r = type("R", (), {})()
-            r.data = [{"user_id": "someone-else"}] if self.n == "user_firebase_uids" else []
-            return r
-
-    q = Q()
+    q = _ProvQ(mapped, legacy)
     monkeypatch.setattr(u, "get_service_supabase_client", lambda: q)
+    monkeypatch.setattr(fp, "get_existing_firebase_account", lambda email: existing)
+    monkeypatch.setattr(u, "ensure_firebase_user", lambda *a, **k: (existing[0] if existing else "fb-new"))
+    out = u._ensure_firebase_and_persist_uid([{"user_id": "new-user", "email": "v@x.io", "name": "V"}], None)
+    return q, out
+
+
+def test_an_existing_firebase_identity_is_not_rebound_to_a_different_user(monkeypatch):
     with pytest.raises(HTTPException) as e:
-        u._ensure_firebase_and_persist_uid([{"user_id": "new-user", "email": "v@x.io", "name": "V"}], None)
-    assert e.value.status_code == 409 and q.upserts == []
+        _provision(monkeypatch, existing=("fb-x", True), mapped=[{"user_id": "someone-else"}])
+    assert e.value.status_code == 409
+
+
+def test_unverified_unlinked_firebase_account_is_never_attached_to_a_new_user(monkeypatch):
+    # pre-account hijacking: an attacker registered v@x.io in advance and knows its password
+    with pytest.raises(HTTPException) as e:
+        _provision(monkeypatch, existing=("fb-attacker", False))
+    assert e.value.status_code == 409
+
+
+def test_verified_or_already_linked_accounts_and_brand_new_accounts_are_fine(monkeypatch):
+    q, _ = _provision(monkeypatch, existing=("fb-v", True))                                   # verified: ok
+    assert len(q.upserts) == 1
+    q, _ = _provision(monkeypatch, existing=("fb-u", False), mapped=[{"user_id": "new-user"}])  # linked to THIS user
+    assert len(q.upserts) == 1
+    q, _ = _provision(monkeypatch, existing=("fb-l", False), legacy=[{"user_id": "new-user"}])  # legacy link to this user
+    assert len(q.upserts) == 1
+    q, _ = _provision(monkeypatch, existing=None)                                              # no account yet: created
+    assert len(q.upserts) == 1
 
 
 def test_the_guard_works_as_a_real_dependency_without_extra_parameters():

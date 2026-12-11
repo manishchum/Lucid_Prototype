@@ -61,9 +61,31 @@ def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional
     if not email or not user_id:
         raise HTTPException(status_code=500, detail="Created user row missing email or user_id")
 
+    service_client = get_service_supabase_client()
+
+    # A Firebase account that already exists for this email may only be attached to this user when it is already
+    # linked to THIS user, or the provider says its email is verified. Anyone can register a Firebase account with
+    # someone else's address in advance (and know its password); binding such an unverified, unlinked account to
+    # the new app user would hand that person the user's account (pre-account hijacking).
+    from utils.firebase_provisioning import get_existing_firebase_account
+    existing_account = get_existing_firebase_account(email)
+    if existing_account:
+        existing_uid, existing_verified = existing_account
+        try:
+            mapped = service_client.table("user_firebase_uids").select("user_id").eq("firebase_uid", existing_uid).limit(1).execute().data or []
+            legacy = service_client.table("users").select("user_id").eq("firebase_uid", existing_uid).eq("user_id", user_id).limit(1).execute().data or []
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Could not verify the existing account") from exc
+        linked_to_this_user = (bool(mapped) and str(mapped[0].get("user_id")) == str(user_id)) or bool(legacy)
+        if not (linked_to_this_user or existing_verified):
+            raise HTTPException(
+                status_code=409,
+                detail="A sign-in account already exists for this email but is not verified or linked. "
+                       "It must be resolved before this user can be created.",
+            )
+
     plain_password = request_password or DEFAULT_PASSWORD
     firebase_uid = ensure_firebase_user(email, name, plain_password)
-    service_client = get_service_supabase_client()
 
     # Never move an existing Firebase identity onto a different app user: if this Firebase account is already
     # linked to someone else, stop (the old upsert on firebase_uid silently rebound it).

@@ -6,6 +6,21 @@ from utils.auth import _ensure_firebase_admin_initialized
 from utils.db.users_db import DEFAULT_PASSWORD
 
 
+def get_existing_firebase_account(email: str):
+    """(uid, email_verified) of the Firebase account registered for this email, or None when there is none."""
+    normalized_email = (email or "").strip().lower()
+    if not normalized_email:
+        return None
+    _ensure_firebase_admin_initialized()
+    from firebase_admin import auth as firebase_auth
+
+    try:
+        record = firebase_auth.get_user_by_email(normalized_email)
+    except firebase_auth.UserNotFoundError:
+        return None
+    return record.uid, bool(record.email_verified)
+
+
 def ensure_firebase_user(email: str, display_name: Optional[str], plain_password_or_none: Optional[str]) -> str:
     """
     Ensure a Firebase Auth user exists for the given email.
