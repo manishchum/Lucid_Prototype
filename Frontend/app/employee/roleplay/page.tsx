@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import RolePlayConversation from '@/components/roleplay/RolePlayConversation';
 import RoleplayConfigPage, { RoleplayConfig } from '@/components/roleplay/RoleplayConfigPage';
 import AssessmentReportComponent from '@/components/roleplay/AssessmentReport';
+import { LoadingProgress } from '@/components/LoadingProgress';
 // import { createRolePlayAssessment } from '@/lib/roleplayDatabase';
 // import { supabase } from '@/lib/supabase';
 // import { callGemini } from '@/lib/gemini-helper';
@@ -631,14 +632,7 @@ function RolePlayPageContent({ params }: { params: Promise<{ module_id: string, 
   };
 
   if (authLoading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-slate-600">Loading...</p>
-        </div>
-      </div>
-    );
+    return <LoadingProgress label="Loading..." />;
   }
 
   return (
@@ -943,9 +937,12 @@ function RolePlayPageContent({ params }: { params: Promise<{ module_id: string, 
         {currentScreen === 'assessmentReport' && (
           isGeneratingAssessment ? (
             <div className="bg-white rounded-xl shadow-sm p-12 text-center border border-slate-200">
-              <Loader2 className="w-16 h-16 animate-spin text-blue-600 mx-auto mb-4" />
-              <h3 className="text-xl font-semibold text-slate-800 mb-2">Analyzing Your Performance...</h3>
-              <p className="text-slate-600">Please wait while we generate your assessment report</p>
+              <LoadingProgress
+                label="Analyzing Your Performance..."
+                sublabel="Please wait while we generate your assessment report"
+                size={130}
+                fullScreen={false}
+              />
             </div>
           ) : assessmentReport && selectedScenario ? (
             <AssessmentReportComponent
@@ -1571,14 +1568,7 @@ function RolePlayPageContent({ params }: { params: Promise<{ module_id: string, 
 
 export default function RolePlayPage({ params }: { params: Promise<{ module_id: string, moduleTitle: string, custom: string }> }) {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-slate-600">Loading...</p>
-        </div>
-      </div>
-    }>
+    <Suspense fallback={<LoadingProgress label="Loading..." />}>
       <RolePlayPageContent params={params} />
     </Suspense>
   );

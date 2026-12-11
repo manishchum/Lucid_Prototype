@@ -35,6 +35,8 @@ import { formatContentType } from '@/lib/contentType';
 import { useRouter } from 'next/navigation';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
 import { supabase } from '@/lib/supabase';
+import { LoadingProgress } from '@/components/LoadingProgress';
+import { useRealProgress } from '@/hooks/useRealProgress';
 
 // Types
 interface Admin {
@@ -138,7 +140,13 @@ export default function EmployeesPage() {
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || loading);
+  const employeeStepsCompleted =
+    (!authLoading ? 1 : 0) + (!loading ? 1 : 0) + (admin || error ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || loading || (!admin && !error),
+    completed: employeeStepsCompleted,
+    total: 3,
+  });
 
   // Filter states
   const [searchTerm, setSearchTerm] = useState('');
@@ -723,15 +731,12 @@ export default function EmployeesPage() {
     return await res.json();
   };
 
-  if (loading || authLoading || (!admin && !error)) {
+  if (showLoadingProgress || loading || authLoading || (!admin && !error)) {
     return (
-      showLoadingProgress
-        ? <LoadingProgress label="Loading employees..." progress={loadingProgress} />
-        : (
-          <div className="flex items-center justify-center min-h-screen">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-          </div>
-        )
+      <LoadingProgress
+        label="Loading employees..."
+        progress={loadingProgress}
+      />
     );
   }
 
@@ -3899,10 +3904,7 @@ function BulkModuleAssignmentModal({ isOpen, onClose, selectedUsers, users, trai
 
 
               {loadingModules ? (
-                <div className="flex items-center justify-center py-8">
-                  <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-600"></div>
-                  <span className="ml-2 text-gray-600">Loading modules...</span>
-                </div>
+                <LoadingProgress label="Loading modules..." size={110} fullScreen={false} />
               ) : modules.length === 0 ? (
                 <div className="text-center py-8 text-gray-500 border border-gray-200 rounded-lg">
                   <p>No training modules available</p>
@@ -4866,55 +4868,6 @@ function UpdateEmployeeModal({
             </div>
           </form>
         </div>
-      </div>
-    </div>
-  );
-}
-
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(12);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-
-    setShow(true);
-    setProgress(Math.min(25, 10 + Math.round(Math.random() * 12)));
-
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const shouldHold = prev > 70 ? Math.random() < 0.45 : Math.random() < 0.25;
-        if (shouldHold) return prev;
-        const increment = Math.max(1, Math.round(Math.random() * 7));
-        return Math.min(prev + increment, 93);
-      });
-    }, 420 + Math.round(Math.random() * 240));
-
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-lg border border-slate-100 p-6 space-y-4">
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-700">
-          <span>{label}</span>
-          <span className="text-slate-900 text-base font-black">{progress}%</span>
-        </div>
-        <div className="relative h-3 rounded-full bg-slate-100 overflow-hidden">
-          <div
-            className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-cyan-400 transition-all duration-500 ease-out"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <p className="text-xs text-slate-500 font-medium">Preparing employees data. This may take a moment.</p>
       </div>
     </div>
   );

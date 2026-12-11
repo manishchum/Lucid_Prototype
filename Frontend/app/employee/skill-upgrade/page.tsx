@@ -6,55 +6,8 @@ import SkillUpgrade from '@/components/career-journey/SkillUpgrade';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CheckCircle2, X, Info } from 'lucide-react';
-
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(12);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-
-    setShow(true);
-    setProgress(Math.min(25, 10 + Math.round(Math.random() * 12)));
-
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const shouldHold = prev > 70 ? Math.random() < 0.45 : Math.random() < 0.25;
-        if (shouldHold) return prev;
-        const increment = Math.max(1, Math.round(Math.random() * 7));
-        return Math.min(prev + increment, 93);
-      });
-    }, 420 + Math.round(Math.random() * 240));
-
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center px-4" style={{ background: '#05050a' }}>
-      <div className="w-full max-w-xl rounded-2xl p-6 space-y-4" style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.07)' }}>
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-300">
-          <span>{label}</span>
-          <span className="text-white font-black">{progress}%</span>
-        </div>
-        <div className="relative h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          <div
-            className="absolute left-0 top-0 h-full transition-all duration-500 ease-out"
-            style={{ width: `${progress}%`, background: 'linear-gradient(to right, #2563eb, #6366f1, #06b6d4)' }}
-          />
-        </div>
-        <p className="text-xs text-slate-600 font-medium uppercase tracking-widest">Loading SprintVerse Paths…</p>
-      </div>
-    </div>
-  );
-}
+import { LoadingProgress } from '@/components/LoadingProgress';
+import { useRealProgress } from '@/hooks/useRealProgress';
 
 const notifStyles = {
   success: { bg: 'rgba(37,99,235,0.95)',  border: 'rgba(59,130,246,0.5)',  icon: <CheckCircle2 size={16} /> },
@@ -66,7 +19,12 @@ export default function SkillUpgradePage() {
   const { user, loading: authLoading, employeeData } = useAuth();
   const [isLoading, setIsLoading] = useState(true);
   const router = useRouter();
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || isLoading);
+  const skillStepsCompleted = (!authLoading ? 1 : 0) + (!isLoading ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || isLoading,
+    completed: skillStepsCompleted,
+    total: 2,
+  });
 
   const [notification, setNotification] = useState<{
     message: string;
@@ -95,14 +53,14 @@ export default function SkillUpgradePage() {
     setTimeout(() => setNotification(null), 5000);
   };
 
-  if (isLoading || authLoading) {
-    return showLoadingProgress
-      ? <LoadingProgress label="Loading skill upgrades..." progress={loadingProgress} />
-      : (
-        <div className="flex items-center justify-center h-screen" style={{ background: '#05050a' }}>
-          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-500" />
-        </div>
-      );
+  if (showLoadingProgress || isLoading || authLoading) {
+    return (
+      <LoadingProgress
+        label="Loading skill upgrades..."
+        progress={loadingProgress}
+        className="bg-[#05050a] [&_p]:text-slate-300"
+      />
+    );
   }
 
   return (
