@@ -65,6 +65,18 @@ def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional
     firebase_uid = ensure_firebase_user(email, name, plain_password)
     service_client = get_service_supabase_client()
 
+    # Never move an existing Firebase identity onto a different app user: if this Firebase account is already
+    # linked to someone else, stop (the old upsert on firebase_uid silently rebound it).
+    try:
+        linked = (
+            service_client.table("user_firebase_uids").select("user_id").eq("firebase_uid", firebase_uid).limit(1).execute().data
+            or []
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not verify the account link") from exc
+    if linked and str(linked[0].get("user_id")) != str(user_id):
+        raise HTTPException(status_code=409, detail="This email already belongs to another account")
+
     try:
         update_res = (
             service_client
@@ -274,7 +286,7 @@ async def get_user(
 #     }
 
 
-@router.post("/")
+@router.post("/", dependencies=[Depends(forbid_credentials_under_act_as)])  # creating a user issues credentials
 async def create_user_endpoint(
     request: CreateUserRequest,
     http_request: Request,
@@ -282,10 +294,6 @@ async def create_user_endpoint(
 ):
     """Create a new user (requires authentication and authorization)."""
     user_data = request.dict()
-    if user_data.get("password"):
-        # Setting someone's password is a credential operation: not allowed during a developer act-as session.
-        from utils.act_as import forbid_under_act_as
-        forbid_under_act_as(auth_ctx)
     # NOTE: hash password before storing in production
     if user_data.get("phone"):
         from utils.db.users_db import normalize_phone

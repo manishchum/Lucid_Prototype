@@ -375,14 +375,50 @@ def test_the_guard_blocks_only_developers_with_a_session():
     guard(Rq(ctx(user="someone-else")))   # other people are unaffected
 
 
-def test_setting_a_password_for_a_new_user_is_blocked_during_a_session():
+def test_creating_any_user_is_blocked_during_a_session_even_without_a_password():
+    import routes.users as u
+    from utils.act_as import forbid_credentials_under_act_as as guard
+
+    # creation always issues credentials (a default password is set and emailed), so the guard is route-level
+    route = [r for r in u.router.routes if getattr(r, "path", "").endswith("/users/") and "POST" in r.methods]
+    assert route and guard in [d.call for d in route[0].dependant.dependencies]
+
+
+def test_existing_firebase_accounts_never_get_their_password_overwritten(monkeypatch):
+    import firebase_admin.auth as fa
+    import utils.firebase_provisioning as fp
+
+    updates = []
+    monkeypatch.setattr(fp, "_ensure_firebase_admin_initialized", lambda: None)
+    monkeypatch.setattr(fa, "get_user_by_email", lambda e: type("U", (), {"uid": "fb-existing"})())
+    monkeypatch.setattr(fa, "update_user", lambda *a, **k: updates.append((a, k)))
+    assert fp.ensure_firebase_user("victim@other.io", "V", "attacker-chosen-pw") == "fb-existing"
+    assert updates == []   # the account's password is untouched
+
+
+def test_an_existing_firebase_identity_is_not_rebound_to_a_different_user(monkeypatch):
     import routes.users as u
 
-    act_as.start_session("dev1", "c-target", "admin")
-    req = u.CreateUserRequest(email="n@x.io", name="N", company_id="c-target", password="Secret123!")
+    monkeypatch.setattr(u, "ensure_firebase_user", lambda *a, **k: "fb-existing")
+
+    class Q:
+        def __init__(self): self.upserts = []
+        def table(self, n): self.n = n; return self
+        def select(self, *_): return self
+        def eq(self, *_): return self
+        def limit(self, *_): return self
+        def update(self, *_): return self
+        def upsert(self, *a, **k): self.upserts.append(a); return self
+        def execute(self):
+            r = type("R", (), {})()
+            r.data = [{"user_id": "someone-else"}] if self.n == "user_firebase_uids" else []
+            return r
+
+    q = Q()
+    monkeypatch.setattr(u, "get_service_supabase_client", lambda: q)
     with pytest.raises(HTTPException) as e:
-        run(u.create_user_endpoint(req, http_request=None, auth_ctx=ctx()))
-    assert e.value.status_code == 403
+        u._ensure_firebase_and_persist_uid([{"user_id": "new-user", "email": "v@x.io", "name": "V"}], None)
+    assert e.value.status_code == 409 and q.upserts == []
 
 
 def test_the_guard_works_as_a_real_dependency_without_extra_parameters():

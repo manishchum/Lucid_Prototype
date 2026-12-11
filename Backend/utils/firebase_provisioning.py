@@ -25,12 +25,10 @@ def ensure_firebase_user(email: str, display_name: Optional[str], plain_password
 
     try:
         existing_user = firebase_auth.get_user_by_email(normalized_email)
-        # If user already exists in Firebase, update password to plain_password_or_none or DEFAULT_PASSWORD
-        password = plain_password_or_none or DEFAULT_PASSWORD 
-        try:
-            firebase_auth.update_user(existing_user.uid, password=password)
-        except Exception as upd_err:
-            print(f"[ensure_firebase_user] Could not update password for {normalized_email}: {upd_err}")
+        # An account that already exists is returned AS IS. Its password is never overwritten here: Firebase
+        # accounts are global (not per company), so resetting it to the supplied/default password let whoever
+        # provisioned a user take over an existing account (the previous code did exactly that). A user who needs
+        # a new password gets it through the password-reset flow, not through user creation.
         return existing_user.uid
     except firebase_auth.UserNotFoundError:
         password = plain_password_or_none or DEFAULT_PASSWORD 
