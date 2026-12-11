@@ -125,25 +125,129 @@ function isEligible(row) {
   return content.length >= MIN_CONTENT_LENGTH && needsVideo(row);
 }
 
-async function fetchVideoUrlFromDb(processedModuleId) {
+async function fetchVideoStateFromDb(processedModuleId) {
   const { data, error } = await supabase
     .from('processed_modules')
-    .select('video_url')
+    .select('video_url, video_status, video_error')
     .eq('processed_module_id', processedModuleId)
     .single();
 
   if (error || !data) return null;
-  return hasNonEmptyString(data.video_url) ? data.video_url : null;
+  return data;
 }
 
 async function waitForVideoUrlInDb(processedModuleId, waitMs = VIDEO_RECOVERY_WAIT_MS, pollMs = VIDEO_RECOVERY_POLL_MS) {
   const started = Date.now();
   while (Date.now() - started < waitMs) {
     await sleep(pollMs);
-    const videoUrl = await fetchVideoUrlFromDb(processedModuleId);
-    if (videoUrl) return videoUrl;
+    const state = await fetchVideoStateFromDb(processedModuleId);
+    if (!state) continue;
+    if (hasNonEmptyString(state.video_url)) return state.video_url;
+    if (String(state.video_status || '').toLowerCase() === 'failed') {
+      throw new Error(`Basic video generation failed in DB: ${state.video_error || 'unknown error'}`);
+    }
   }
   return null;
+}
+
+async function hasInteractiveVideoAddon(companyId) {
+  const { data, error } = await supabase
+    .from('companies')
+    .select('subscription_addons')
+    .eq('company_id', companyId)
+    .maybeSingle();
+
+  if (error || !data) return false;
+  let addons = data.subscription_addons;
+  if (typeof addons === 'string') {
+    try {
+      addons = JSON.parse(addons);
+    } catch {
+      addons = [];
+    }
+  }
+  return Array.isArray(addons) && addons.includes('interactive_video');
+}
+
+async function waitForInteractiveVideoJob(jobId, processedModuleId, waitMs = VIDEO_RECOVERY_WAIT_MS, pollMs = VIDEO_RECOVERY_POLL_MS) {
+  const started = Date.now();
+  while (Date.now() - started < waitMs) {
+    await sleep(pollMs);
+    const { data, error } = await supabase
+      .from('interactive_video_jobs')
+      .select('status, error')
+      .eq('id', jobId)
+      .maybeSingle();
+
+    if (error || !data) continue;
+    const status = String(data.status || '').toLowerCase();
+    if (status === 'completed') {
+      return true;
+    }
+    if (status === 'failed') {
+      throw new Error(`Interactive video job ${jobId} failed for ${processedModuleId}: ${data.error || 'unknown error'}`);
+    }
+  }
+  throw new Error(`Interactive video job ${jobId} timed out waiting for completion.`);
+}
+
+async function callInteractiveVideoGeneration(processedModuleId, companyId, userId) {
+  // Skip if course manifest already exists
+  const { data: existingCourse } = await supabase
+    .from('interactive_video_courses')
+    .select('id')
+    .eq('processed_module_id', processedModuleId)
+    .maybeSingle();
+
+  if (existingCourse) {
+    console.log(`[VIDEO WORKER] Interactive video already exists for ${processedModuleId}; skipping.`);
+    return { ok: true, skipped: true, interactive: true };
+  }
+
+  console.log(`[VIDEO WORKER] Requesting interactive video generation for ${processedModuleId}`);
+  let lastError = null;
+
+  for (const baseUrl of API_BASE_URLS) {
+    const url = `${baseUrl}/api/interactive-video/start`;
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Worker-Internal-Token': WORKER_INTERNAL_TOKEN,
+          'X-User-ID': userId,
+          'X-Company-ID': companyId,
+        },
+        body: JSON.stringify({
+          processed_module_id: processedModuleId,
+          force_regenerate: false,
+        }),
+        timeout: 60 * 1000,
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${payload?.detail || payload?.error || 'Failed to start interactive video'}`);
+      }
+
+      const jobId = payload?.job_id;
+      if (!jobId) {
+        throw new Error('Interactive video start returned no job_id.');
+      }
+
+      console.log(`[VIDEO WORKER] Interactive video job ${jobId} started for ${processedModuleId}. Polling status...`);
+      await waitForInteractiveVideoJob(jobId, processedModuleId);
+      console.log(`[VIDEO WORKER] Interactive video done for ${processedModuleId} via ${baseUrl}`);
+      return { ok: true, interactive: true, jobId };
+    } catch (error) {
+      lastError = error;
+      console.warn(`[VIDEO WORKER] interactive request failed via ${baseUrl}: ${error.message || error}`);
+    }
+  }
+
+  throw new Error(
+    `Interactive video generation failed for ${processedModuleId} on all base URLs: ${lastError?.message || lastError || 'Unknown error'}`
+  );
 }
 
 async function callVideoGeneration(processedModuleId, companyId, userId) {
@@ -236,6 +340,22 @@ async function processProcessedModuleRow(row) {
     );
   }
 
+  const useInteractive = await hasInteractiveVideoAddon(trainingModule.company_id);
+
+  if (useInteractive) {
+    const result = await callInteractiveVideoGeneration(
+      processedModuleId,
+      trainingModule.company_id,
+      trainingModule.uploaded_by
+    );
+    return { ok: true, processedModuleId, ...result };
+  }
+
+  if (!needsVideo(row)) {
+    console.log(`[VIDEO WORKER] Skipping ${processedModuleId}; video_url already present.`);
+    return { ok: true, processedModuleId, skipped: true };
+  }
+
   const result = await callVideoGeneration(
     processedModuleId,
     trainingModule.company_id,
@@ -247,7 +367,7 @@ async function processProcessedModuleRow(row) {
 async function fetchRowByProcessedId(processedModuleId) {
   const { data, error } = await supabase
     .from('processed_modules')
-    .select('processed_module_id, original_module_id, content, video_url')
+    .select('processed_module_id, original_module_id, content, video_url, interactive_video_id')
     .eq('processed_module_id', processedModuleId)
     .maybeSingle();
 
@@ -286,7 +406,7 @@ async function fetchNextPendingRow() {
 
   const { data, error } = await supabase
     .from('processed_modules')
-    .select('processed_module_id, original_module_id, content, video_url')
+    .select('processed_module_id, original_module_id, content, video_url, interactive_video_id')
     .in('original_module_id', activeModuleIds)
     .not('content', 'is', null)
     .neq('content', '')
@@ -302,7 +422,18 @@ async function fetchNextPendingRow() {
 
   for (const row of rows) {
     if (!isEligible(row) || !row.original_module_id) continue;
-    if (!(await moduleSupportsAddon(row.original_module_id, 'lucid_studio_video'))) continue;
+    const supportsInteractive = await moduleSupportsAddon(row.original_module_id, 'interactive_video');
+    const supportsBasicVideo = await moduleSupportsAddon(row.original_module_id, 'lucid_studio_video');
+    if (!supportsInteractive && !supportsBasicVideo) continue;
+    if (supportsInteractive) {
+      if (row.interactive_video_id) continue;
+      const { data: existingCourse } = await supabase
+        .from('interactive_video_courses')
+        .select('id')
+        .eq('processed_module_id', row.processed_module_id)
+        .maybeSingle();
+      if (existingCourse) continue;
+    }
 
     // Guard for demo cap: strictly limit multimodal generation to the first 2 modules of the course
     if (await moduleSupportsAddon(row.original_module_id, 'demo_multimodal_cap_2')) {
