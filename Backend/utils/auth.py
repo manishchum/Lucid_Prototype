@@ -327,6 +327,29 @@ def validate_device_session(
         detail="Session_Replaced",
     )
 
+
+_DEVICE_REGISTRATION_PATHS = ("/api/auth/session", "/api/auth/me")
+
+
+def _check_device(request, user_id, x_device_id, x_register_session, platform) -> None:
+	"""Device-session binding for bearer-authenticated requests.
+
+	Legacy (default): validated only when the client sends X-Device-ID, and X-Register-Session: true skips it on any
+	route, so a stolen bearer token that simply omits the header was never bound to a device.
+	Strict mode: X-Device-ID is REQUIRED (401 Device_Required) and the registration skip is honoured only on the two
+	routes that really register a session (/api/auth/session, /api/auth/me). Worker identities are not users and
+	are not routed through here."""
+	if strict_identity_enabled():
+		path = getattr(getattr(request, "url", None), "path", "") if request is not None else ""
+		if x_register_session == "true" and path in _DEVICE_REGISTRATION_PATHS:
+			return
+		if not x_device_id or not isinstance(x_device_id, str):
+			raise HTTPException(status_code=401, detail="Device_Required")
+		validate_device_session(str(user_id), str(x_device_id), platform=platform)
+		return
+	if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
+		validate_device_session(str(user_id), str(x_device_id), platform=platform)
+
 def get_request_auth_optional(
 	request: Request = None,
 	authorization: Optional[str] = Header(None, alias="Authorization"),
@@ -343,8 +366,7 @@ def get_request_auth_optional(
 	# 1. Fast path: reuse already-verified auth context from middleware
 	if request and hasattr(request, "state") and getattr(request.state, "auth_ctx", None):
 		cached_auth: RequestAuth = request.state.auth_ctx
-		if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
-			validate_device_session(cached_auth.user_id, x_device_id, platform=platform)
+		_check_device(request, cached_auth.user_id, x_device_id, x_register_session, platform)
 		return cached_auth
 
 	token = _extract_bearer_token(authorization)
@@ -358,8 +380,7 @@ def get_request_auth_optional(
 				f"uid={claims.get('uid') or claims.get('user_id') or claims.get('sub')}; "
 				f"resolved_user_id={auth_ctx.user_id}"
 			)
-			if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
-				validate_device_session(auth_ctx.user_id, x_device_id, platform=platform)
+			_check_device(request, auth_ctx.user_id, x_device_id, x_register_session, platform)
 			return auth_ctx
 		except HTTPException as exc:
 			if exc.detail in ("Session_Replaced", "Session_Expired"):
@@ -380,7 +401,9 @@ def get_request_auth_optional(
 			# Catch any other exceptions (e.g., Firebase SDK not available, network errors)
 			print(f"[auth optional] Firebase verification exception, falling back to X-User-ID: {str(exc)}")
 
-	if x_user_id and isinstance(x_user_id, str):
+	# Strict mode: the legacy bare X-User-ID is never an identity (it used to be accepted even after a bearer
+	# token failed verification, i.e. full impersonation by anyone who knew a user id).
+	if x_user_id and isinstance(x_user_id, str) and not strict_identity_enabled():
 		# Try resolving legacy firebase_uid -> internal user_id (UUID) so
 		# downstream DB queries that expect UUIDs don't fail.
 		def _is_uuid(val: str) -> bool:
@@ -480,8 +503,7 @@ def get_request_auth_required(
 	# 1. Fast path: reuse already-verified auth context from middleware
 	if request and hasattr(request, "state") and getattr(request.state, "auth_ctx", None):
 		cached_auth: RequestAuth = request.state.auth_ctx
-		if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
-			validate_device_session(cached_auth.user_id, x_device_id, platform=platform)
+		_check_device(request, cached_auth.user_id, x_device_id, x_register_session, platform)
 		return cached_auth
 
 	token = _extract_bearer_token(authorization)
@@ -490,8 +512,7 @@ def get_request_auth_required(
 
 	claims = _verify_token(token)
 	auth_ctx = _build_request_auth_from_verified_claims(claims, None)
-	if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
-		validate_device_session(auth_ctx.user_id, x_device_id, platform=platform)
+	_check_device(request, auth_ctx.user_id, x_device_id, x_register_session, platform)
 
 	return auth_ctx
      
@@ -674,8 +695,7 @@ def get_request_auth_jwt_required(
 	# 1. Fast path: reuse already-verified auth context from middleware
 	if request and hasattr(request, "state") and getattr(request.state, "auth_ctx", None):
 		cached_auth: RequestAuth = request.state.auth_ctx
-		if x_device_id and isinstance(x_device_id, str) and x_register_session != "true":
-			validate_device_session(str(cached_auth.user_id), str(x_device_id), platform=platform)
+		_check_device(request, cached_auth.user_id, x_device_id, x_register_session, platform)
 		return cached_auth
 
 	token = _extract_bearer_token(authorization)
@@ -702,8 +722,7 @@ def get_request_auth_jwt_required(
 		source="firebase",
 	)
 
-	if (x_device_id and x_register_session != "true"):
-		validate_device_session(str(user_id), str(x_device_id), platform=platform)
+	_check_device(request, user_id, x_device_id, x_register_session, platform)
 
 	auth_result = RequestAuth(
 		user_id=str(user_id),
@@ -785,6 +804,21 @@ async def get_effective_company_id(
 			email=auth_ctx.email,
 		)
 
+	# An active developer act-as session (utils/act_as.py) IS the company switch: it replaces the X-Company-ID /
+	# path override. It is honoured only while the user is still a platform user (checked per claims version).
+	from utils import act_as as _act_as
+	session = _act_as.get_active_session(auth_ctx.user_id)
+	if session and await _act_as.is_platform_user(auth_ctx.user_id):
+		if not requested_company_id or str(requested_company_id) == str(session["company_id"]):
+			set_current_user_context(
+				user_id=auth_ctx.user_id,
+				company_id=str(session["company_id"]),
+				email=auth_ctx.email,
+			)
+			return str(session["company_id"])
+	else:
+		session = None
+
 	if not requested_company_id:
 		if not home_company_id:
 			raise HTTPException(status_code=400, detail="User has no associated company and no override provided")
@@ -798,6 +832,14 @@ async def get_effective_company_id(
 		is_developer = await check_user_permission(auth_ctx.user_id, "developer")
 	except Exception:
 		is_developer = False
+
+	if is_developer and strict_identity_enabled():
+		# Strict mode: no header/path override at all. Cross-company work needs an act-as session for THAT company
+		# (handled above), so reaching this line means there is none for the requested company.
+		raise HTTPException(
+			status_code=403,
+			detail="Start an act-as session for this company first (POST /api/auth/act-as)",
+		)
 
 	if is_developer:
 		set_current_user_context(

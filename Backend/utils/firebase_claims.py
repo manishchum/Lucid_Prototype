@@ -161,3 +161,60 @@ def sync_user_claims(firebase_uid: str, user_id: str, company_id: Optional[str],
     except Exception as exc:
         logger.warning("firebase_claims: sync failed for %s: %s", firebase_uid, exc)
         return False
+
+
+def revoke_enabled() -> bool:
+    """AUTH_REVOKE_TOKENS_ON_DEACTIVATE=true. Off by default: dev and production share one Firebase project, so a
+    deactivation performed while testing on the dev backend would sign a real production user out."""
+    import os
+
+    return os.getenv("AUTH_REVOKE_TOKENS_ON_DEACTIVATE", "false").strip().lower() in ("1", "true", "yes")
+
+
+def revoke_user_sessions(user_id: str) -> Dict[str, Any]:
+    """End every session of a deactivated user: delete their device sessions (Redis) and revoke their Firebase
+    refresh tokens, so no new ID token can be minted. Existing ID tokens are already refused by the claims-version
+    bump (identity cache) and last at most one hour at the database. Never raises; returns what it did."""
+    done: Dict[str, Any] = {"device_sessions": 0, "firebase_uids": 0}
+    try:
+        from utils.redis_client import redis_client
+
+        for platform in ("web", "mobile"):
+            try:
+                done["device_sessions"] += int(redis_client.delete(f"session:{user_id}:{platform}") or 0)
+            except Exception:
+                pass
+        try:
+            from utils.auth import _DEVICE_SESSION_L1_CACHE
+
+            for platform in ("web", "mobile"):
+                _DEVICE_SESSION_L1_CACHE.pop(f"session:{user_id}:{platform}", None)
+        except Exception:
+            pass
+    except Exception as exc:
+        logger.warning("firebase_claims: device session cleanup failed for %s: %s", user_id, exc)
+
+    try:
+        from firebase_admin import auth as firebase_auth
+        from utils.auth import _ensure_firebase_admin_initialized
+        from utils.auth_bridge import get_service_supabase_client
+
+        client = get_service_supabase_client()
+        uids = {
+            str(r.get("firebase_uid"))
+            for r in (client.table("user_firebase_uids").select("firebase_uid").eq("user_id", user_id).execute().data or [])
+            if r.get("firebase_uid")
+        }
+        legacy = client.table("users").select("firebase_uid").eq("user_id", user_id).limit(1).execute().data or []
+        uids.update(str(r["firebase_uid"]) for r in legacy if r.get("firebase_uid"))
+
+        _ensure_firebase_admin_initialized()
+        for uid in uids:
+            try:
+                firebase_auth.revoke_refresh_tokens(uid)
+                done["firebase_uids"] += 1
+            except Exception as exc:
+                logger.warning("firebase_claims: could not revoke refresh tokens for %s: %s", uid, exc)
+    except Exception as exc:
+        logger.warning("firebase_claims: revoke failed for %s: %s", user_id, exc)
+    return done

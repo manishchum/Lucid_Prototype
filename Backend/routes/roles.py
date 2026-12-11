@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from typing import Optional, List
 from utils.audit_logger import log_audit_event
@@ -125,6 +125,19 @@ async def create_role_assignment(
     - TEAM: Team-specific role
     - PROJECT: Project-specific role
     """
+    # Only developers may create or promote developers (a company admin must not be able to mint platform staff).
+    try:
+        from utils.auth_bridge import get_service_supabase_client
+        from utils.act_as import assert_may_grant_role
+
+        role_rows = (
+            get_service_supabase_client().table("roles").select("name, level").eq("role_id", request.role_id).limit(1).execute().data or []
+        )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not verify the role being granted")
+    if role_rows:
+        await assert_may_grant_role(auth_ctx, role_rows[0].get("name"), role_rows[0].get("level"))
+
     role_data = {
         "role_id": request.role_id,
         "scope_type": request.scope_type,

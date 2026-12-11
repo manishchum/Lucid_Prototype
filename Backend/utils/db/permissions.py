@@ -154,12 +154,49 @@ def invalidate_user_role_cache(user_id: str) -> None:
         print(f"[permissions] Error invalidating user_max_role_level cache for {user_id}: {e}")
 
 
+async def _check_company_access_strict(user_id: str, company_id: str) -> bool:
+    """Strict mode: your own company, or - for a platform user - the company of an ACTIVE act-as session.
+    There is no standing cross-company bypass, so a bug cannot read every tenant at once, and no 1h cache of a
+    developer's "yes". The home company is read per call from a short cache keyed by the claims version."""
+    try:
+        from utils import act_as
+        from utils.claims_version import current_cv
+
+        service_supabase = get_service_supabase_client()
+        resolved_user_id = _resolve_user_id_for_permissions(service_supabase, user_id)
+        if not resolved_user_id:
+            return False
+
+        cv = current_cv(resolved_user_id, None)
+        key = f"lucid:home_company:{resolved_user_id}:{cv if cv is not None else 'x'}"
+        home = get_cache(key)
+        if home is None:
+            resp = service_supabase.table('users').select('company_id').eq('user_id', resolved_user_id).maybe_single().execute()
+            home = str((resp.data or {}).get('company_id') or '')
+            set_cache(key, home or '', ttl=300)
+        if home and str(home) == str(company_id):
+            return True
+
+        session = act_as.get_active_session(resolved_user_id)
+        if session and str(session.get('company_id')) == str(company_id):
+            return await act_as.is_platform_user(resolved_user_id)
+        return False
+    except Exception as e:
+        print(f"[check_company_access/strict] exception: {e}")
+        return False
+
+
 async def check_company_access(user_id: str, company_id: str) -> bool:
     """
     Ensure the user belongs to the given company_id with Redis cache.
     """
     if not user_id or not company_id:
         return False
+
+    from utils.auth import strict_identity_enabled
+
+    if strict_identity_enabled():
+        return await _check_company_access_strict(user_id, company_id)
 
     cache_key = f"user_company_access:{user_id}:{company_id}"
     cached = get_cache(cache_key)

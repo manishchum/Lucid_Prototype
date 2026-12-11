@@ -185,6 +185,12 @@ async def supabase_auth_context_middleware(request: Request, call_next):
     and scope the global Supabase proxy to the calling user context.
     Always clears the context in a finally block to ensure no context leak between requests.
     """
+    # Mobile update gate (off unless MIN_MOBILE_VERSION is set): old builds get a clear 426, not a silent 401.
+    from utils.client_gate import mobile_upgrade_required
+    _upgrade = mobile_upgrade_required(request.headers, request.url.path)
+    if _upgrade:
+        return JSONResponse(_upgrade, status_code=426)
+
     token = None
     auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
@@ -205,13 +211,30 @@ async def supabase_auth_context_middleware(request: Request, call_next):
                 email = claims.get("email")
                 uid, cid = _resolve_internal_user_context(email, token_user_id, claims)
                 if uid:
-                    resolved_company = cid or x_company_id
+                    # Strict mode: the company is the verified user's own, never a caller-supplied header.
+                    from utils.auth import strict_identity_enabled as _strict
+                    resolved_company = cid if _strict() else (cid or x_company_id)
+                    # Forward the caller's own verified token to the database when enabled AND the token already
+                    # carries this user's signed claims (role/app_user_id/app_company_id). Otherwise keep the
+                    # legacy header identity (and the claims sync / X-Auth-Refresh hint will upgrade the token).
+                    _db_token = _db_token_exp = None
+                    try:
+                        from utils.supabase_client import db_token_forward_enabled
+                        from utils.firebase_claims import token_claims_match
+                        if db_token_forward_enabled() and claims.get("firebase") and token_claims_match(
+                            claims, str(uid), cid, None
+                        ):
+                            _db_token, _db_token_exp = token, float(claims.get("exp") or 0) or None
+                    except Exception:
+                        _db_token = _db_token_exp = None
                     set_current_user_context(
                         user_id=uid,
                         company_id=resolved_company,
                         email=email,
                         endpoint=str(request.url.path),
                         method=request.method,
+                        db_token=_db_token,
+                        db_token_exp=_db_token_exp,
                     )
                     request.state.auth_ctx = RequestAuth(
                         user_id=str(uid),
@@ -236,7 +259,9 @@ async def supabase_auth_context_middleware(request: Request, call_next):
 
         # Only allow fallback to X-User-ID if NO Bearer token was provided.
         # If a Bearer token was supplied but failed verification, do NOT degrade to an untrusted header.
-        if x_user_id and not token_verification_failed and not getattr(request.state, "auth_ctx", None):
+        # Strict mode (AUTH_STRICT_IDENTITY=true): a bare X-User-ID / X-Company-ID never becomes a database identity.
+        from utils.auth import strict_identity_enabled as _strict_mode
+        if x_user_id and not _strict_mode() and not token_verification_failed and not getattr(request.state, "auth_ctx", None):
             set_current_user_context(
                 user_id=x_user_id,
                 company_id=x_company_id,
@@ -456,6 +481,8 @@ app.include_router(reports.router)  # notifications router
 app.include_router(content_library.router)  # content library router
 app.include_router(uploads_router, prefix="/api")
 app.include_router(auth.router)
+from routes.act_as import router as act_as_router
+app.include_router(act_as_router)
 app.include_router(unsubscribe.router)
 
 app.include_router(logs_router)

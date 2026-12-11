@@ -9,6 +9,19 @@ import os
 # Default password for new users (from environment with fallback)
 DEFAULT_PASSWORD = os.getenv("DEFAULT_PASSWORD")
 
+_SECRET_USER_COLUMNS = ("password",)
+
+
+def _strip_secrets(data):
+    """Never return stored credentials (the password hash) to an API caller: a row, or a list of rows."""
+    rows = data if isinstance(data, list) else [data]
+    for row in rows:
+        if isinstance(row, dict):
+            for col in _SECRET_USER_COLUMNS:
+                row.pop(col, None)
+    return data
+
+
 # user columns whose change must invalidate cached identities immediately (see utils/claims_version.py)
 _SECURITY_USER_FIELDS = {"is_active", "company_id", "email", "employment_status", "firebase_uid", "phone"}
 
@@ -464,7 +477,7 @@ async def create_user(
                 except Exception as cache_err:
                     print(f"[create_user/reactivate] Cache invalidation warning: {cache_err}")
 
-                return {"data": resp.data, "error": None, "reactivated": True}
+                return {"data": _strip_secrets(resp.data), "error": None, "reactivated": True}
 
         # Hash password if provided or fall back to DEFAULT_PASSWORD from env
         raw_password = user_data.get('password') or DEFAULT_PASSWORD
@@ -515,7 +528,7 @@ async def create_user(
         except Exception as cache_err:
             print(f"[create_user] Cache invalidation warning: {cache_err}")
 
-        return {"data": response.data, "error": None}
+        return {"data": _strip_secrets(response.data), "error": None}
 
     except Exception as e:
         import traceback
@@ -669,7 +682,7 @@ async def update_user(
         except Exception as cache_err:
             print(f"[update_user] Cache invalidation warning: {cache_err}")
 
-        return {"data": updated, "error": None}
+        return {"data": _strip_secrets(updated), "error": None}
     except Exception as e:
         return {"data": None, "error": format_user_friendly_db_error(e)}
 
@@ -716,6 +729,16 @@ async def delete_user(
         # Deactivation must take effect on the very next request, on every worker.
         from utils.claims_version import bump_user
         bump_user(target_user_id)
+
+        # Opt-in (AUTH_REVOKE_TOKENS_ON_DEACTIVATE): also end their device sessions and revoke Firebase refresh
+        # tokens so they cannot mint a fresh ID token. Off thread: it makes network calls.
+        try:
+            from utils.firebase_claims import revoke_enabled, revoke_user_sessions
+            if revoke_enabled():
+                import threading
+                threading.Thread(target=revoke_user_sessions, args=(str(target_user_id),), daemon=True).start()
+        except Exception as revoke_exc:
+            print(f"[delete_user] session revocation warning: {revoke_exc}")
 
         # Invalidate employee bootstrap, user, and company caches immediately
         try:

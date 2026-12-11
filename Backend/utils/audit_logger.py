@@ -106,6 +106,21 @@ async def log_audit_event(
         ip_address = extract_client_ip(request)
         user_agent = extract_user_agent(request)
 
+        # Every audited action taken during a developer act-as session records BOTH identities: the real actor
+        # (actor_id) and the company/role they were acting as.
+        try:
+            from utils.act_as import get_active_session
+
+            session = get_active_session(resolved_actor_id) if resolved_actor_id else None
+            if session:
+                details = {**(details or {}), "acting_as": {
+                    "company_id": session.get("company_id"),
+                    "effective_role": session.get("role"),
+                    "session_id": session.get("session_id"),
+                }}
+        except Exception:
+            pass
+
         sanitized_changes = _sanitize_data(changes) if changes is not None else None
         sanitized_details = _sanitize_data(details) if details is not None else None
 

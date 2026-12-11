@@ -22,6 +22,10 @@ class UserContext:
     email: Optional[str] = None
     endpoint: Optional[str] = None
     method: Optional[str] = None
+    # The caller's verified Firebase ID token, forwarded to PostgREST instead of x-user-id/x-company-id headers
+    # when AUTH_DB_TOKEN_FORWARD is on and the token already carries this user's signed claims.
+    db_token: Optional[str] = None
+    db_token_exp: Optional[float] = None
 
 
 _current_user_context: ContextVar[Optional[UserContext]] = ContextVar(
@@ -31,8 +35,8 @@ _current_request_info: ContextVar[Optional[Dict[str, str]]] = ContextVar(
     "current_request_info", default=None
 )
 
-# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id)
-_user_client_cache: Dict[Tuple[str, Optional[str]], Client] = {}
+# In-memory cache for user-scoped Supabase clients keyed by (user_id, company_id, token fingerprint)
+_user_client_cache: Dict[Tuple[str, Optional[str], str], Client] = {}
 _MAX_CACHED_CLIENTS = 512
 
 
@@ -56,14 +60,28 @@ def set_current_user_context(
     email: Optional[str] = None,
     endpoint: Optional[str] = None,
     method: Optional[str] = None,
+    db_token: Optional[str] = None,
+    db_token_exp: Optional[float] = None,
 ) -> Token:
-    """Set the active user context for the current async task or thread."""
+    """Set the active user context for the current async task or thread.
+
+    A forwarded database token is kept across later context updates ONLY while the user AND company are
+    unchanged: the token's signed claims name one company, so switching company (developer act-as/override)
+    must drop it and use the legacy path rather than send a token whose identity disagrees with the request."""
+    uid = str(user_id) if user_id else ""
+    cid = str(company_id) if company_id else None
+    if db_token is None:
+        previous = _current_user_context.get()
+        if previous and previous.db_token and previous.user_id == uid and previous.company_id == cid:
+            db_token, db_token_exp = previous.db_token, previous.db_token_exp
     ctx = UserContext(
-        user_id=str(user_id) if user_id else "",
-        company_id=str(company_id) if company_id else None,
+        user_id=uid,
+        company_id=cid,
         email=str(email) if email else None,
         endpoint=str(endpoint) if endpoint else None,
         method=str(method) if method else None,
+        db_token=db_token,
+        db_token_exp=db_token_exp,
     )
     return _current_user_context.set(ctx)
 
@@ -123,14 +141,40 @@ def get_supabase_client() -> Client:
 
     return create_client(supabase_url.rstrip("/") + "/", supabase_key)
 
-def get_user_supabase_client(user_id: Optional[str] = None, company_id: Optional[str] = None) -> Client:
+def db_token_forward_enabled() -> bool:
+    """AUTH_DB_TOKEN_FORWARD=true: send the caller's verified Firebase token to PostgREST (Supabase Third-Party
+    Auth) instead of the raw x-user-id / x-company-id headers. Off by default."""
+    return os.getenv("AUTH_DB_TOKEN_FORWARD", "false").strip().lower() in ("1", "true", "yes")
+
+
+def get_user_supabase_client(
+    user_id: Optional[str] = None,
+    company_id: Optional[str] = None,
+    db_token: Optional[str] = None,
+) -> Client:
     """
     Get Supabase client instance scoped to a user and company using the ANON key.
-    Passes x-user-id and x-company-id headers so PostgREST RLS functions (current_app_user_id,
-    current_app_company_id, can_access_company, can_access_user) work under RLS enforcement.
+
+    With a forwarded `db_token` the client authenticates as that user through its signed claims: no identity
+    headers are sent. Otherwise (legacy) it passes x-user-id and x-company-id headers so PostgREST RLS functions
+    (current_app_user_id, current_app_company_id, can_access_company, can_access_user) work under RLS.
     Reuses cached clients to prevent continuous connection pool recreation.
     """
-    cache_key = (str(user_id or ""), str(company_id or "") if company_id else None)
+    import hashlib
+
+    if db_token is None:
+        # Modules that build a user client themselves (leaderboard, learning plan, ...) still get the request's
+        # forwarded token when it belongs to exactly this user and company and is not about to expire.
+        ctx = _current_user_context.get()
+        if (
+            ctx and ctx.db_token and ctx.user_id == str(user_id or "")
+            and ctx.company_id == (str(company_id) if company_id else None)
+            and not (ctx.db_token_exp is not None and ctx.db_token_exp - 30 <= datetime.now(timezone.utc).timestamp())
+        ):
+            db_token = ctx.db_token
+
+    fingerprint = hashlib.sha256(db_token.encode()).hexdigest()[:16] if db_token else ""
+    cache_key = (str(user_id or ""), str(company_id or "") if company_id else None, fingerprint)
     if cache_key in _user_client_cache:
         return _user_client_cache[cache_key]
 
@@ -143,10 +187,13 @@ def get_user_supabase_client(user_id: Optional[str] = None, company_id: Optional
         raise ValueError("NEXT_PUBLIC_SUPABASE_ANON_KEY environment variable not set")
 
     headers = {}
-    if user_id:
-        headers["x-user-id"] = str(user_id)
-    if company_id:
-        headers["x-company-id"] = str(company_id)
+    if db_token:
+        headers["Authorization"] = f"Bearer {db_token}"
+    else:
+        if user_id:
+            headers["x-user-id"] = str(user_id)
+        if company_id:
+            headers["x-company-id"] = str(company_id)
 
     options = SyncClientOptions(headers=headers) if headers else None
     client = create_client(supabase_url.rstrip("/") + "/", supabase_key, options=options)
@@ -258,6 +305,8 @@ class ContextAwareSupabaseProxy:
                 caller_info=caller,
             )
 
+        # get_user_supabase_client() applies the context token itself (and skips it when it is about to expire:
+        # a long-running task then uses the legacy path instead of sending a dead token).
         return get_user_supabase_client(user_id=ctx.user_id, company_id=ctx.company_id)
 
     def table(self, table_name: str):
