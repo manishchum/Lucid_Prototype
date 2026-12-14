@@ -2734,7 +2734,7 @@ function styleHTMLContent(content: string): string {
     const tables = container.querySelectorAll('table');
     tables.forEach((table) => {
       table.className = 'w-full border-2 border-gray-300 rounded-lg overflow-hidden shadow-sm mb-6';
-      table.setAttribute('style', 'border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: fixed; word-wrap: break-word;');
+      table.setAttribute('style', 'width: 100%; border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: auto; word-wrap: break-word;');
      
       // Determine numeric-only columns from tbody cells
       const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
@@ -2888,10 +2888,20 @@ function styleHTMLContent(content: string): string {
 
     // Style images with alt text as diagrams
     container.querySelectorAll('img').forEach((img) => {
-      img.className = 'mx-auto block max-w-full h-auto rounded-lg border border-gray-300 my-6 shadow-sm';
-      (img as HTMLElement).style.cssText = 'width: 250px; max-width: 100%; height: auto; display: block; margin-left: auto; margin-right: auto;';
+      img.className = 'mx-auto block max-w-full rounded-lg border-2 border-black my-6 shadow-sm object-contain';
+      (img as HTMLElement).style.cssText = 'max-width: 480px; width: auto; height: auto; max-height: 360px; object-fit: contain; display: block; margin: 24px auto; border: 2px solid #000000; border-radius: 8px;';
       if (!img.alt) {
         img.alt = 'Content diagram';
+      }
+    });
+
+    // Deduplicate identical figure caption and description
+    container.querySelectorAll('figure').forEach((fig) => {
+      const cap = fig.querySelector('figcaption')?.textContent?.trim().toLowerCase();
+      const descEl = fig.querySelector('.module-media-description');
+      const desc = descEl?.textContent?.trim().toLowerCase();
+      if (cap && desc && cap === desc) {
+        descEl?.remove();
       }
     });
 
