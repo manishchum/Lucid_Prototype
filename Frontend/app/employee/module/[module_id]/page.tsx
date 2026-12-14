@@ -2888,10 +2888,20 @@ function styleHTMLContent(content: string): string {
 
     // Style images with alt text as diagrams
     container.querySelectorAll('img').forEach((img) => {
-      img.className = 'mx-auto block max-w-full h-auto rounded-lg border border-gray-300 my-6 shadow-sm';
-      (img as HTMLElement).style.cssText = 'width: 250px; max-width: 100%; height: auto; display: block; margin-left: auto; margin-right: auto;';
+      img.className = 'mx-auto block max-w-full rounded-lg border-2 border-black my-6 shadow-sm object-contain';
+      (img as HTMLElement).style.cssText = 'max-width: 480px; width: auto; height: auto; max-height: 360px; object-fit: contain; display: block; margin: 24px auto; border: 2px solid #000000; border-radius: 8px;';
       if (!img.alt) {
         img.alt = 'Content diagram';
+      }
+    });
+
+    // Deduplicate identical figure caption and description
+    container.querySelectorAll('figure').forEach((fig) => {
+      const cap = fig.querySelector('figcaption')?.textContent?.trim().toLowerCase();
+      const descEl = fig.querySelector('.module-media-description');
+      const desc = descEl?.textContent?.trim().toLowerCase();
+      if (cap && desc && cap === desc) {
+        descEl?.remove();
       }
     });
 

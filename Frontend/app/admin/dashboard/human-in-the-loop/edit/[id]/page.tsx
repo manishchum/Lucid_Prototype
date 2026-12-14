@@ -2436,7 +2436,7 @@ export default function EditModulePage() {
                                   <div
                                     key={idx}
                                     className="prose prose-sm max-w-none p-4 rounded-lg border border-slate-200 bg-slate-50/50
-                                      prose-img:mx-auto prose-img:block prose-img:w-[250px] prose-img:max-w-full prose-img:h-auto prose-img:rounded-lg"
+                                      prose-img:mx-auto prose-img:block prose-img:max-w-[480px] prose-img:w-auto prose-img:h-auto prose-img:max-h-[360px] prose-img:object-contain prose-img:rounded-lg prose-img:border-2 prose-img:border-black"
                                     dangerouslySetInnerHTML={{ __html: item.content }}
                                   />
                                 ))}
