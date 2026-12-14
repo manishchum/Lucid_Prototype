@@ -2734,7 +2734,7 @@ function styleHTMLContent(content: string): string {
     const tables = container.querySelectorAll('table');
     tables.forEach((table) => {
       table.className = 'w-full border-2 border-gray-300 rounded-lg overflow-hidden shadow-sm mb-6';
-      table.setAttribute('style', 'border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: fixed; word-wrap: break-word;');
+      table.setAttribute('style', 'width: 100%; border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: auto; word-wrap: break-word;');
      
       // Determine numeric-only columns from tbody cells
       const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
