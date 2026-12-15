@@ -31,8 +31,9 @@ SUPABASE_KEY = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE
 # Gemini configuration
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Frontend URL for CORS
+# Frontend URL & multi-tenant domains for CORS
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+CORS_ALLOWED_DOMAINS = clean_env_value("CORS_ALLOWED_DOMAINS", "workfloww.ai")
 
 # OpenAI configuration
 OPENAI_API_KEY = clean_env_value("OPENAI_API_KEY")
