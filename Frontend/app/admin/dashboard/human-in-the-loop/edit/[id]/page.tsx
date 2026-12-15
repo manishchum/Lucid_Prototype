@@ -1036,7 +1036,7 @@ export default function EditModulePage() {
         `Replaced & saved ${totalCount} occurrence${totalCount === 1 ? '' : 's'} in current module.`
       );
     } catch (err: any) {
-      setFindReplaceStatus(err?.message || 'Failed to save changes.');
+      setFindReplaceStatus(err?.message || 'Failed to save changes.Please try again.');
     } finally {
       setFindReplaceBusy(false);
     }
@@ -1206,10 +1206,37 @@ export default function EditModulePage() {
     syncEditorDomToState();
   };
 
+  const applyFormat = (command: string, value?: string) => {
+    if (language !== 'en' || !contentEditableRef.current) return;
+    contentEditableRef.current.focus();
+    const selection = window.getSelection();
+    if (selection && savedSelectionRef.current && selection.rangeCount === 0) {
+      selection.removeAllRanges();
+      selection.addRange(savedSelectionRef.current);
+    }
+    document.execCommand(command, false, value);
+    syncEditorDomToState();
+  };
+
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (selectedMediaElement && (e.key === 'Backspace' || e.key === 'Delete') && language === 'en') {
       e.preventDefault();
       handleDeleteSelectedMedia();
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && language === 'en') {
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        applyFormat('bold');
+      } else if (key === 'i') {
+        e.preventDefault();
+        applyFormat('italic');
+      } else if (key === 'u') {
+        e.preventDefault();
+        applyFormat('underline');
+      }
     }
   };
 
