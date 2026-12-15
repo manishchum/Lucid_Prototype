@@ -19,7 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import HTTPException
-from config import FRONTEND_URL
+from config import FRONTEND_URL, CORS_ALLOWED_DOMAINS
+from utils.cors import build_cors_origin_regex, is_cors_origin_allowed
 from utils.exceptions import ApiException
 from utils.logging import ErrorLogger
 from utils.supabase_client import (
@@ -110,6 +111,7 @@ CORS_ALLOWED_ORIGINS = {
     ]
     if o
 }
+CORS_ALLOWED_ORIGIN_REGEX = re.compile(build_cors_origin_regex(CORS_ALLOWED_DOMAINS))
 
 
 @app.exception_handler(Exception)
@@ -152,8 +154,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     # Ensure CORS headers strictly match allowed origins (prevents reflecting arbitrary untrusted origins)
     headers = {}
     origin = request.headers.get("origin", "")
-    norm_origin = origin.rstrip("/") if origin else ""
-    if norm_origin and norm_origin in CORS_ALLOWED_ORIGINS:
+    if is_cors_origin_allowed(origin, CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEX):
         headers = {
             "Access-Control-Allow-Origin": origin,
             "Access-Control-Allow-Credentials": "true",
@@ -166,6 +167,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(CORS_ALLOWED_ORIGINS),
+    allow_origin_regex=CORS_ALLOWED_ORIGIN_REGEX.pattern,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
