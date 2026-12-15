@@ -14,11 +14,14 @@ export default async function LoginPage({
   const host = headerList.get("host") || ""
   const resolvedParams = searchParams ? await searchParams : {}
 
-  const urlSearchParams = new URLSearchParams()
-  if (typeof resolvedParams.tenant === "string") urlSearchParams.set("tenant", resolvedParams.tenant)
-  if (typeof resolvedParams.brand === "string") urlSearchParams.set("brand", resolvedParams.brand)
+  let devSearchParams: URLSearchParams | null = null
+  if (process.env.NODE_ENV !== "production") {
+    devSearchParams = new URLSearchParams()
+    if (typeof resolvedParams.tenant === "string") devSearchParams.set("tenant", resolvedParams.tenant)
+    if (typeof resolvedParams.brand === "string") devSearchParams.set("brand", resolvedParams.brand)
+  }
 
-  const subdomain = extractSubdomain(host, urlSearchParams)
+  const subdomain = extractSubdomain(host, devSearchParams)
   const branding = await getTenantBranding(subdomain)
 
   return (

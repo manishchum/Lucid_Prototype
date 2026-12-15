@@ -1,6 +1,6 @@
 "use client"
 
-import React from "react"
+import React, { useState } from "react"
 import Link from "next/link"
 import type { TenantBranding } from "@/lib/tenant"
 
@@ -15,14 +15,18 @@ export default function BrandLogo({
   className = "",
   linkHref = "/",
 }: BrandLogoProps) {
+  const [imgError, setImgError] = useState(false)
+
   if (branding) {
-    if (branding.logoUrl) {
+    const logoUrl = branding.logoUrl?.trim()
+    if (logoUrl && !imgError) {
       return (
         <Link href={linkHref} className={`flex items-center gap-2.5 group w-fit ${className}`}>
           <div className="relative h-16 sm:h-20 md:h-24 w-auto flex-shrink-0 flex items-center">
             <img
-              src={branding.logoUrl}
+              src={logoUrl}
               alt={`${branding.name} Logo`}
+              onError={() => setImgError(true)}
               className="h-full w-auto object-contain"
             />
           </div>

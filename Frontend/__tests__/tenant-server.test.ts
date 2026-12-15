@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= 'https://example.supabase.co';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??= 'test-anon-key';
 
-const { getTenantBranding } = await import('../lib/tenant-server.ts');
+const tenantServerModulePath = '../lib/tenant-server.ts';
 
 test('getTenantBranding returns null when subdomain is null without calling rpc', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
   let called = false;
   const mockClient = {
     rpc: async () => {
@@ -21,6 +22,7 @@ test('getTenantBranding returns null when subdomain is null without calling rpc'
 });
 
 test('getTenantBranding maps matching company row to TenantBranding', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
   let receivedArgs: Record<string, unknown> | undefined;
   const mockClient = {
     rpc: async (_fn: string, args: Record<string, unknown>) => {
@@ -52,6 +54,7 @@ test('getTenantBranding maps matching company row to TenantBranding', async () =
 });
 
 test('getTenantBranding normalizes empty company_logo and domain to null', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
   const mockClient = {
     rpc: async () => ({
       data: [
@@ -78,6 +81,7 @@ test('getTenantBranding normalizes empty company_logo and domain to null', async
 });
 
 test('getTenantBranding returns null when rpc returns empty array', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
   const mockClient = {
     rpc: async () => ({ data: [], error: null }),
   };
@@ -87,6 +91,7 @@ test('getTenantBranding returns null when rpc returns empty array', async () => 
 });
 
 test('getTenantBranding returns null when rpc errors or throws', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
   const errorClient = {
     rpc: async () => ({ data: null, error: new Error('db down') }),
   };
@@ -98,4 +103,42 @@ test('getTenantBranding returns null when rpc errors or throws', async () => {
 
   assert.equal(await getTenantBranding('acme', errorClient), null);
   assert.equal(await getTenantBranding('acme', throwingClient), null);
+});
+
+test('getTenantBranding rejects unsafe logoUrl schemes and keeps safe ones', async () => {
+  const { getTenantBranding } = await import(tenantServerModulePath);
+  const unsafeClient = {
+    rpc: async () => ({
+      data: [
+        {
+          company_id: 'c3',
+          name: 'Evil Corp',
+          company_logo: 'javascript:alert(1)',
+          subdomain: 'evil',
+          domain: 'evil.com',
+        },
+      ],
+      error: null,
+    }),
+  };
+  const relativeClient = {
+    rpc: async () => ({
+      data: [
+        {
+          company_id: 'c4',
+          name: 'EY',
+          company_logo: '/images/icons/ey-logo.svg',
+          subdomain: 'ey',
+          domain: 'ey.com',
+        },
+      ],
+      error: null,
+    }),
+  };
+
+  const unsafeResult = await getTenantBranding('evil', unsafeClient);
+  assert.equal(unsafeResult?.logoUrl, null);
+
+  const relativeResult = await getTenantBranding('ey', relativeClient);
+  assert.equal(relativeResult?.logoUrl, '/images/icons/ey-logo.svg');
 });

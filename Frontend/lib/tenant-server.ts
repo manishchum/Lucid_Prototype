@@ -25,6 +25,28 @@ function normalizeOptional(value: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
+function sanitizeLogoUrl(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+
+  // Allow relative paths (not protocol-relative //), http(s), or data:image/*
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Server-side lookup of public company branding by subdomain.
  * Returns null for default/unknown subdomains or on lookup failure (falls back to Lucid).
@@ -57,7 +79,7 @@ export async function getTenantBranding(
     return {
       companyId: row.company_id,
       name: normalizeOptional(row.name) ?? row.subdomain,
-      logoUrl: normalizeOptional(row.company_logo),
+      logoUrl: sanitizeLogoUrl(row.company_logo),
       subdomain: row.subdomain,
       domain: normalizeOptional(row.domain),
     };
