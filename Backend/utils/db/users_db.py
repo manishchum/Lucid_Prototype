@@ -454,7 +454,9 @@ async def create_user(
                 # Reactivate the existing user and apply any new fields from user_data
                 reactivation_fields = {
                     **{k: v for k, v in user_data.items()
-                       if k not in ('user_id', 'company_id', 'email', 'created_at')},
+                       # 'password' is plaintext here (only the insert path hashes it): a reactivated user keeps
+                       # their existing credential, never a plaintext one written into the row.
+                       if k not in ('user_id', 'company_id', 'email', 'created_at', 'password')},
                     'is_active': True,
                     'employment_status': user_data.get('employment_status', 'ACTIVE'),
                 }

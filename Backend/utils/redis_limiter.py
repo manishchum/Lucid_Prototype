@@ -1,3 +1,4 @@
+import os
 from typing import Optional
 from fastapi import HTTPException, Request
 from utils.redis_client import redis_client
@@ -59,8 +60,29 @@ LIMITS = {
 }
 
 
+def _trusted_proxy_hops() -> int:
+    try:
+        return max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "0")))
+    except ValueError:
+        return 0
+
+
 def get_client_ip(request: Request) -> str:
-    """Extract real client IP address from proxy / reverse-proxy headers."""
+    """Extract real client IP address from proxy / reverse-proxy headers.
+
+    TRUSTED_PROXY_HOPS=N (default 0 = legacy behaviour below): the number of proxies we run or trust in front of the
+    app. Every header a caller can set is then ignored (cf-connecting-ip, x-real-ip, and the LEFT side of
+    x-forwarded-for, which a client can fill with anything); the address is the N-th entry from the RIGHT of
+    x-forwarded-for, which is the one our own proxy appended. Cloud Run directly: 1. Behind a load balancer: 2.
+    Without it, any caller can pick the IP they are rate-limited as, so per-IP limits are only a suggestion."""
+    hops = _trusted_proxy_hops()
+    if hops > 0:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if len(parts) >= hops:
+                return parts[-hops]
+        return request.client.host if request.client else "unknown"
     # 1. Cloudflare header
     cf_ip = request.headers.get("cf-connecting-ip")
     if cf_ip:

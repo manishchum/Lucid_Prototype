@@ -76,6 +76,25 @@ def check_hourly_limit(phone: str) -> Tuple[bool, int]:
     return False, 0
 
 
+def _bump_hourly(hourly_key: str) -> None:
+    """Atomic: INCR, and start the one-hour window on the first request (the old exists-then-set could lose counts)."""
+    if redis_client.incr(hourly_key) == 1:
+        redis_client.expire(hourly_key, HOURLY_TTL_SECONDS)
+    elif redis_client.ttl(hourly_key) == -1:   # never leave a counter without an expiry
+        redis_client.expire(hourly_key, HOURLY_TTL_SECONDS)
+
+
+def record_otp_request_without_code(phone: str) -> None:
+    """Consume the resend cooldown and the hourly quota for a number that gets NO code (unregistered / inactive), so the
+    429 answers look the same as for a registered number (AUTH_OTP_HARDENING)."""
+    normalized_phone = normalize_phone_number(phone)
+    try:
+        redis_client.setex(f"otp_cooldown:{normalized_phone}", COOLDOWN_TTL_SECONDS, "active")
+        _bump_hourly(f"otp_hourly:{normalized_phone}")
+    except Exception as e:
+        logger.warning(f"Error recording OTP request for {mask_phone_number(normalized_phone)}: {e}")
+
+
 def generate_and_store_otp(phone: str) -> str:
     """
     Generates a cryptographically secure 6-digit numeric OTP and stores it in Redis with 5-min TTL.
@@ -97,11 +116,7 @@ def generate_and_store_otp(phone: str) -> str:
         redis_client.setex(cooldown_key, COOLDOWN_TTL_SECONDS, "active")
         redis_client.delete(attempts_key)
 
-        # Track hourly requests count
-        if not redis_client.exists(hourly_key):
-            redis_client.setex(hourly_key, HOURLY_TTL_SECONDS, 1)
-        else:
-            redis_client.incr(hourly_key)
+        _bump_hourly(hourly_key)
 
         logger.info(f"Generated secure OTP for {masked_phone}")
     except Exception as e:
@@ -114,7 +129,9 @@ def generate_and_store_otp(phone: str) -> str:
 def verify_otp_code(phone: str, code: str) -> Tuple[bool, str]:
     """
     Verifies OTP using constant-time comparison (hmac.compare_digest).
-    Tracks failed attempts and automatically burns/purges OTP after 5 failed guesses.
+    Every guess is counted BEFORE it is compared, with one atomic INCR, so parallel requests cannot all slip past a
+    read-then-check limit; the OTP is burned after MAX_VERIFY_ATTEMPTS guesses. A correct code is consumed with an
+    atomic DELETE that only one request can win, so a code cannot be used twice concurrently.
     Returns (is_valid, reason_code).
     """
     normalized_phone = normalize_phone_number(phone)
@@ -127,11 +144,11 @@ def verify_otp_code(phone: str, code: str) -> Tuple[bool, str]:
         if not stored_otp:
             return False, "EXPIRED_OR_NOT_FOUND"
 
-        # Check existing attempt count
-        current_attempts = redis_client.get(attempts_key)
-        attempts_num = int(current_attempts) if current_attempts else 0
+        attempt_no = int(redis_client.incr(attempts_key))
+        if attempt_no == 1:
+            redis_client.expire(attempts_key, OTP_TTL_SECONDS)
 
-        if attempts_num >= MAX_VERIFY_ATTEMPTS:
+        if attempt_no > MAX_VERIFY_ATTEMPTS:
             redis_client.delete(otp_key)
             redis_client.delete(attempts_key)
             return False, "MAX_ATTEMPTS_EXCEEDED"
@@ -141,20 +158,18 @@ def verify_otp_code(phone: str, code: str) -> Tuple[bool, str]:
         stored_otp_str = str(stored_otp).strip()
 
         if hmac.compare_digest(stored_otp_str.encode("utf-8"), user_code_str.encode("utf-8")):
-            redis_client.delete(otp_key)
+            # Only the request whose DELETE removes the key succeeds; a concurrent twin gets 0 and is refused.
+            if int(redis_client.delete(otp_key)) != 1:
+                return False, "EXPIRED_OR_NOT_FOUND"
             redis_client.delete(attempts_key)
             return True, "SUCCESS"
-        else:
-            # Increment failed attempts
-            new_attempts = redis_client.incr(attempts_key)
-            redis_client.expire(attempts_key, OTP_TTL_SECONDS)
 
-            if new_attempts >= MAX_VERIFY_ATTEMPTS:
-                redis_client.delete(otp_key)
-                redis_client.delete(attempts_key)
-                return False, "MAX_ATTEMPTS_EXCEEDED"
+        if attempt_no >= MAX_VERIFY_ATTEMPTS:
+            redis_client.delete(otp_key)
+            redis_client.delete(attempts_key)
+            return False, "MAX_ATTEMPTS_EXCEEDED"
 
-            return False, f"INVALID_CODE_{MAX_VERIFY_ATTEMPTS - new_attempts}_REMAINING"
+        return False, f"INVALID_CODE_{MAX_VERIFY_ATTEMPTS - attempt_no}_REMAINING"
 
     except Exception as e:
         logger.error(f"Error verifying OTP in Redis for {masked_phone}: {e}")

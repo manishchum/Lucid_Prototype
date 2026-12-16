@@ -193,10 +193,10 @@ async def supabase_auth_context_middleware(request: Request, call_next):
     if _upgrade:
         return JSONResponse(_upgrade, status_code=426)
 
-    token = None
-    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
+    # Same parser as the auth dependencies (case-insensitive scheme), so a header one layer accepts is never skipped by
+    # the other (a "bearer x" header used to authenticate in the dependency while this layer saw no token).
+    from utils.auth import _extract_bearer_token
+    token = _extract_bearer_token(request.headers.get("authorization") or request.headers.get("Authorization"))
 
     x_user_id = request.headers.get("x-user-id") or request.headers.get("X-User-ID")
     x_company_id = request.headers.get("x-company-id") or request.headers.get("X-Company-ID")

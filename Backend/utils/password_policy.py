@@ -181,6 +181,15 @@ def password_gate_response(user_id: Optional[str], path: str) -> Optional[dict]:
     }
 
 
+def assert_password_gate(user_id: Optional[str], path: str) -> None:
+    """Raise 403 with the gate body when a pending password change must stop this request (see password_gate_response).
+    Used by the shared auth builders so doors other than the HTTP middleware (dependencies, WebSockets) are covered."""
+    blocked = password_gate_response(user_id, path)
+    if blocked:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail=blocked)
+
+
 # ------------------------------------------------------------------ writes
 
 def _hash(plain: str) -> str:
@@ -197,6 +206,25 @@ def mark_password_change_required(user_id: str, plain_password: str) -> datetime
     }).eq("user_id", str(user_id)).execute()
     invalidate_password_state(user_id)
     return expires
+
+
+def store_password_hash(user_id: str, new_password: str) -> None:
+    """Keep users.password in step with a password the user just chose. Always done (switch on or off): password-login
+    still accepts the stored hash, so a stale one would keep an OLD password working and re-sync it into Firebase."""
+    _client().table("users").update({"password": _hash(new_password)}).eq("user_id", str(user_id)).execute()
+
+
+def matches_stored_hash(user_id: str, candidate: str) -> bool:
+    """True when `candidate` is the password currently stored for the user (used to refuse 'changing' a one-time
+    password to itself, whatever provider the user signed in with)."""
+    rows = _client().table("users").select("password").eq("user_id", str(user_id)).limit(1).execute().data or []
+    stored = (rows[0].get("password") if rows else None) or ""
+    if not stored:
+        return False
+    try:
+        return bcrypt.checkpw(candidate.encode("utf-8"), stored.encode("utf-8"))
+    except Exception:
+        return False
 
 
 def clear_password_change_required(user_id: str, new_password: Optional[str] = None) -> None:

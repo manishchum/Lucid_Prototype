@@ -187,7 +187,7 @@ def _is_valid_uuid(val: str) -> bool:
 		return False
 
 
-def _build_request_auth_from_verified_claims(claims: Dict[str, Any], device_id: Optional[str] = None,) -> RequestAuth:
+def _build_request_auth_from_verified_claims(claims: Dict[str, Any], device_id: Optional[str] = None, path: Optional[str] = None) -> RequestAuth:
 	token_user_id = claims.get("uid") or claims.get("user_id") or claims.get("sub")
 	email = claims.get("email")
 	# print("AUTH START",{"token_user_id": token_user_id, "email": email, "claims": claims})
@@ -219,6 +219,12 @@ def _build_request_auth_from_verified_claims(claims: Dict[str, Any], device_id: 
 		claims=claims,
 		company_id=str(company_id) if company_id else None,
 	)
+
+	# Phase 3a backstop: the HTTP middleware applies this too, but every verifying path ends up here (WebSockets
+	# included), so a request that reaches a route by another door is stopped the same way. `path` None = not an HTTP
+	# route (a WebSocket), where nothing is exempt.
+	from utils.password_policy import assert_password_gate
+	assert_password_gate(auth_result.user_id, path if path is not None else "/__websocket__")
 
 	from utils.supabase_client import set_current_user_context
 	set_current_user_context(
@@ -374,7 +380,7 @@ def get_request_auth_optional(
 	if token:
 		try:
 			claims = _verify_token(token)
-			auth_ctx = _build_request_auth_from_verified_claims(claims, x_device_id if isinstance(x_device_id, str) else None)
+			auth_ctx = _build_request_auth_from_verified_claims(claims, x_device_id if isinstance(x_device_id, str) else None, path=request.url.path if request is not None else None)
 			print(
 				f"[auth optional] Bearer verified successfully; "
 				f"uid={claims.get('uid') or claims.get('user_id') or claims.get('sub')}; "
@@ -511,7 +517,7 @@ def get_request_auth_required(
 		raise HTTPException(status_code=401, detail="Missing bearer token")
 
 	claims = _verify_token(token)
-	auth_ctx = _build_request_auth_from_verified_claims(claims, None)
+	auth_ctx = _build_request_auth_from_verified_claims(claims, None, path=request.url.path if request is not None else None)
 	_check_device(request, auth_ctx.user_id, x_device_id, x_register_session, platform)
 
 	return auth_ctx
@@ -721,6 +727,9 @@ def get_request_auth_jwt_required(
 		token_exp=claims.get("exp"),
 		source="firebase",
 	)
+
+	from utils.password_policy import assert_password_gate
+	assert_password_gate(str(user_id), request.url.path if request is not None else "/__websocket__")
 
 	_check_device(request, user_id, x_device_id, x_register_session, platform)
 

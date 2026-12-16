@@ -91,6 +91,8 @@ from utils.otp_service import (
     dispatch_sms_otp,
 )
 from utils.auth_bridge import BridgeUserContext, mint_supabase_access_token, get_service_supabase_client
+from utils.otp_binding import otp_hardening_enabled, phone_is_ambiguous, firebase_account_belongs_to
+from utils.otp_service import record_otp_request_without_code
 from utils.db.users_db import record_login_in_db
 
 
@@ -141,6 +143,14 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
             detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
         )
 
+    from utils.otp_binding import otp_hardening_enabled, phone_is_ambiguous, firebase_account_belongs_to
+    hardened = otp_hardening_enabled()
+
+    def _quiet_unregistered():
+        # AUTH_OTP_HARDENING: identical answer for a number that gets no code, and the same cooldown / hourly cost.
+        record_otp_request_without_code(normalized_phone)
+        return {"success": True, "message": "OTP sent successfully", "retry_after": 30}
+
     # Check user existence in DB & pre-fetch company features
     try:
         service_client = get_service_supabase_client()
@@ -149,12 +159,14 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
             .table("users")
             .select("user_id, name, email, phone, company_id, function_id, sub_function_id, manager_id, firebase_uid, is_active, company:companies(company_id, name, domain, company_logo, subscription_tier, subscription_addons, is_company_active, learning_style)")
             .eq("phone", normalized_phone)
-            .limit(1)
+            .limit(2 if hardened else 1)
             .execute()
         )
         rows = getattr(user_res, "data", None) or []
 
         user_data = rows[0] if rows else None
+        if hardened and (not user_data or phone_is_ambiguous(rows) or not user_data.get("is_active")):
+            return _quiet_unregistered()
         if not user_data:
             raise HTTPException(status_code=404, detail="Phone number is not registered with Lucid")
         if not user_data.get("is_active"):
@@ -163,6 +175,8 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
         if isinstance(company_info, list):
             company_info = company_info[0] if company_info else None
         if not user_data.get("company_id") or (isinstance(company_info, dict) and company_info.get("is_company_active") is False):
+            if hardened:
+                return _quiet_unregistered()
             raise HTTPException(status_code=403, detail="Company account is not registered or inactive")
 
         # Cache company feature metadata in Redis
@@ -242,13 +256,15 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
                 .table("users")
                 .select("user_id, name, email, phone, company_id, function_id, sub_function_id, manager_id, firebase_uid, is_active, company:companies(company_id, name, domain, company_logo, subscription_tier, subscription_addons, is_company_active, learning_style)")
                 .eq("phone", normalized_phone)
-                .limit(1)
+                .limit(2 if otp_hardening_enabled() else 1)
                 .execute()
             )
             rows = getattr(user_res, "data", None) or []
             user_data = rows[0] if rows else None
             if not user_data:
                 raise HTTPException(status_code=404, detail="User account not found or inactive")
+            if otp_hardening_enabled() and phone_is_ambiguous(rows):
+                raise HTTPException(status_code=409, detail="This phone number cannot be used to sign in. Contact your administrator.")
         except HTTPException:
             raise
         except Exception as exc:
@@ -273,6 +289,7 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
     _ensure_firebase_admin_initialized()
     from firebase_admin import auth as firebase_auth
 
+    hardened = otp_hardening_enabled()
     firebase_uid = user_data.get("firebase_uid")
     if not firebase_uid:
         # Atomic single attempt: provision Firebase Auth user using DB user_id as deterministic UID
@@ -292,6 +309,18 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
             try:
                 fb_user = firebase_auth.get_user_by_phone_number(normalized_phone)
                 firebase_uid = fb_user.uid
+                if hardened:
+                    # Only adopt this Firebase account if it is not already someone else's.
+                    try:
+                        belongs = firebase_account_belongs_to(service_client, firebase_uid, str(user_data["user_id"]))
+                    except Exception as lookup_err:
+                        print(f"[verify-otp] account-link check failed: {lookup_err}")
+                        raise HTTPException(status_code=503, detail="Could not verify the sign-in account")
+                    if not belongs:
+                        print("[verify-otp] refused: the Firebase account for this phone belongs to another user")
+                        raise HTTPException(status_code=409, detail="This phone number cannot be used to sign in. Contact your administrator.")
+            except HTTPException:
+                raise
             except Exception as err:
                 print(f"[verify-otp] Firebase user resolution failed: {err}")
                 raise HTTPException(
@@ -300,6 +329,16 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
                 )
 
         # Persist firebase_uid in users table and mapping table
+        if hardened:
+            # The mapping is upserted on firebase_uid, which would silently MOVE an account that is linked to
+            # another user. Refuse before writing anything.
+            try:
+                belongs = firebase_account_belongs_to(service_client, firebase_uid, str(user_data["user_id"]))
+            except Exception as lookup_err:
+                print(f"[verify-otp] account-link check failed: {lookup_err}")
+                raise HTTPException(status_code=503, detail="Could not verify the sign-in account")
+            if not belongs:
+                raise HTTPException(status_code=409, detail="This phone number cannot be used to sign in. Contact your administrator.")
         try:
             service_client.table("users").update({"firebase_uid": firebase_uid}).eq("user_id", user_data["user_id"]).execute()
             user_data["firebase_uid"] = firebase_uid
@@ -367,6 +406,10 @@ async def password_login(
     if not normalized_email or not body.password:
         raise HTTPException(status_code=400, detail="Email and password are required")
 
+    # Phase 3b: per-account lockout (AUTH_ACCOUNT_LOCKOUT), keyed by the typed address whether or not it exists.
+    from utils import login_lockout
+    login_lockout.enforce(normalized_email)
+
     # 1. Look up user in DB
     user_res = (
         supabase_admin
@@ -378,6 +421,7 @@ async def password_login(
     )
     user_list = getattr(user_res, "data", None) or []
     if not user_list:
+        login_lockout.register_failure(normalized_email)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     user = user_list[0]
@@ -389,7 +433,13 @@ async def password_login(
     # AUTH_DISABLE_DEFAULT_PASSWORD_LOGIN=true retires the shared default password: it no longer authenticates anyone
     # here (a user's own bcrypt-hashed password still does). Off by default until clients stop relying on it.
     from utils.password_policy import default_password_login_disabled
-    is_default_pwd = (not default_password_login_disabled()) and bool(default_pwd) and (body.password == default_pwd)
+    default_retired = default_password_login_disabled()
+    if default_retired and default_pwd and body.password == default_pwd:
+        # Refuse it outright. It is NOT enough to skip the "is it the default" branch: accounts created with the
+        # default also store its bcrypt hash, so the hash check below would still accept it.
+        login_lockout.register_failure(normalized_email)
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    is_default_pwd = (not default_retired) and bool(default_pwd) and (body.password == default_pwd)
 
     password_matches = False
     if is_default_pwd:
@@ -401,7 +451,9 @@ async def password_login(
             password_matches = False
 
     if not password_matches:
+        login_lockout.register_failure(normalized_email)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
+    login_lockout.register_success(normalized_email)
 
     # 3. Synchronize with Firebase
     _ensure_firebase_admin_initialized()

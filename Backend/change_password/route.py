@@ -116,10 +116,19 @@ async def POST(
 
         # Validate current password only for password-based sign-ins.
         if is_password_provider:
+            from utils import login_lockout
+            try:
+                login_lockout.enforce(email)
+            except Exception as locked:
+                return JSONResponse({"error": "Too many failed attempts. Please try again later."}, status_code=429,
+                                    headers=getattr(locked, "headers", None) or {})
             try:
                 req_referer = req.headers.get("referer") or req.headers.get("origin")
                 is_valid = await _verify_current_password_with_firebase(email, current_password, referer=req_referer)
+                if is_valid:
+                    login_lockout.register_success(email)
                 if not is_valid:
+                    login_lockout.register_failure(email)
                     await log_audit_event(
                         action="USER_PASSWORD_CHANGE_FAILED",
                         action_category="SECURITY",
@@ -155,6 +164,19 @@ async def POST(
         weak = password_policy.is_weak_or_default(new_password, current_password if is_password_provider else None)
         if weak:
             return JSONResponse({"error": weak}, status_code=400)
+        if password_policy.one_time_password_enabled():
+            # While a one-time password is outstanding, "changing" it to itself must not lift the restriction, whichever
+            # provider signed the user in (the current-password check above only exists for password sign-ins).
+            try:
+                same_as_issued = await asyncio.to_thread(
+                    lambda: password_policy.password_change_state(str(user_id)) is not None
+                    and password_policy.matches_stored_hash(str(user_id), new_password.strip())
+                )
+            except Exception as check_error:
+                print(f"Could not compare against the issued password for {user_id}: {check_error}")
+                same_as_issued = False
+            if same_as_issued:
+                return JSONResponse({"error": "Choose a password different from the one you were sent."}, status_code=400)
 
         # Update password in Firebase (source-of-truth).
         try:
@@ -190,11 +212,13 @@ async def POST(
 
         # The user now holds a password of their own: lift a one-time-password restriction and keep the stored hash in
         # step. Best effort: the Firebase password is already changed and is the credential that counts.
-        if password_policy.one_time_password_enabled():
-            try:
+        try:
+            if password_policy.one_time_password_enabled():
                 await asyncio.to_thread(password_policy.clear_password_change_required, str(user_id), new_password.strip())
-            except Exception as clear_error:
-                print(f"Could not clear must_change_password for {user_id}: {clear_error}")
+            else:
+                await asyncio.to_thread(password_policy.store_password_hash, str(user_id), new_password.strip())
+        except Exception as clear_error:
+            print(f"Could not record the new password hash / clear must_change_password for {user_id}: {clear_error}")
 
         # Audit log successful password change
         await log_audit_event(
