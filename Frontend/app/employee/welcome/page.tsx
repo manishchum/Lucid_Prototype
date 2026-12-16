@@ -5,12 +5,19 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { DemoRoleMode } from "@/lib/demo-role-switch";
 import TaskDashboard from "@/components/task-manager/TaskDashboard";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { useAuth } from "@/contexts/auth-context";
 import { useTenant } from "@/contexts/tenant-context";
-import CompanySelector from "@/components/company-selector";
 import { LeaderboardModal } from "@/components/leaderboard-modal";
 import { Cormorant_Garamond } from "next/font/google";
 
@@ -179,7 +186,7 @@ function mapBackendTasksToAssignedTasks(backendTasks: Task[]): AssignedTask[] {
 }
 
 export default function EmployeeWelcome() {
-  const { user, loading: authLoading, logout, employeeData, isAdmin, isSuperAdmin, isDeveloper, isManager } = useAuth();
+  const { user, loading: authLoading, logout, employeeData, isAdmin, isSuperAdmin, isDeveloper, isManager, canSwitchDemoRole, demoRoleMode, setDemoRoleMode } = useAuth();
   const { activeCompanyId, isDeveloperMode, hasFeature } = useTenant();
   const router = useRouter();
   const hasTaskManagementAccess = hasFeature(FEATURES.TASK_MANAGEMENT);
@@ -191,6 +198,7 @@ export default function EmployeeWelcome() {
   const [assignedModules, setAssignedModules] = useState<SprintItem[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
   const [learningStyle, setLearningStyle] = useState<string | null>(null);
+  const [mobileQuickMenuOpen, setMobileQuickMenuOpen] = useState(false);
   const [baselineScore, setBaselineScore] = useState<number | null>(null);
   const [baselineMaxScore, setBaselineMaxScore] = useState<number | null>(null);
   const [allAssignedCompleted, setAllAssignedCompleted] = useState<boolean>(false);
@@ -1147,32 +1155,119 @@ export default function EmployeeWelcome() {
         />
 
 
-        <div className="max-w-6xl mx-auto w-full">
+        <div className="max-w-6xl mx-auto w-full min-w-0 overflow-x-hidden">
           {/* Dashboard Header */}
-          <div className="mb-2 md:mb-4 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-            <div className="flex items-center gap-3 sm:gap-4 min-w-0 w-full sm:w-auto">
+          <div className="mb-2 md:mb-4 flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1 pl-12 md:pl-0">
               <div className="min-w-0 flex-1">
                 <h1 className={`text-3xl sm:text-4xl font-black text-[#0f172a] tracking-tight break-words ${cormorant.className}`}>
                   {employee?.name
                     ? `Welcome, ${employee.name.split(" ")[0]}`
                     : "Learner Dashboard"}
                 </h1>
+                {canSwitchDemoRole && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Role:
+                    </span>
+                    <Select
+                      value={demoRoleMode}
+                      onValueChange={(value) => setDemoRoleMode(value as DemoRoleMode)}
+                    >
+                      <SelectTrigger
+                        className="h-8 w-[150px] bg-white border-slate-200 text-xs font-medium text-slate-700 shadow-xs"
+                        aria-label="Switch demo role"
+                      >
+                        <SelectValue placeholder="Select role" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="user">User </SelectItem>
+                        <SelectItem value="admin">Admin </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
 
               </div>
             </div>
-            {/* <div className="w-full md:w-[320px]">
-              <CompanySelector showLabel />
-            </div> */}
 
-            <div className="flex items-end gap-3">
+            {/* Mobile Quick Menu (small screens only) */}
+            <div className="md:hidden relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileQuickMenuOpen((prev) => !prev)}
+                className="h-10 w-10 rounded-xl bg-[#EEF2FF] text-[#2F63FF] hover:bg-blue-100 flex items-center justify-center transition-colors shadow-xs"
+                aria-label="Quick actions"
+              >
+                <LayoutGrid className="h-5 w-5" />
+              </button>
+
+              {mobileQuickMenuOpen && (
+                <div className="absolute right-0 mt-2 w-52 bg-white rounded-2xl border border-slate-200 shadow-xl p-2 z-50 space-y-1">
+                  {hasFeature(FEATURES.AI_COACH) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileQuickMenuOpen(false);
+                        router.push("/coach");
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
+                    >
+                      <span className="h-7 w-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs font-bold">C</span>
+                      <span>Coach</span>
+                    </button>
+                  )}
+
+                  {hasFeature(FEATURES.VOICE_AGENT) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileQuickMenuOpen(false);
+                        router.push("/employee/voice-notes");
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                    >
+                      <span className="h-7 w-7 rounded-lg bg-[#2563eb] text-white flex items-center justify-center">
+                        <Mic className="h-4 w-4" />
+                      </span>
+                      <span>Voice Notes</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileQuickMenuOpen(false);
+                      setShowLeaderboard(true);
+                    }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-700 transition-colors"
+                  >
+                    <span className="h-7 w-7 rounded-lg bg-amber-50 border border-amber-200 text-amber-500 flex items-center justify-center">
+                      <Trophy className="h-4 w-4" />
+                    </span>
+                    <span>Leaderboard</span>
+                  </button>
+
+                  <div className="flex items-center justify-between px-3 py-1.5 rounded-xl hover:bg-slate-50">
+                    <span className="text-sm font-semibold text-slate-700">Notifications</span>
+                    <NotificationBell
+                      iconSize={18}
+                      className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white text-slate-600 flex items-center justify-center p-0"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Quick Actions (unchanged on md+ screens) */}
+            <div className="hidden md:flex items-end gap-3">
               {hasFeature(FEATURES.AI_COACH) && (
                 <Button
                   onClick={() => router.push("/coach")}
                   className="h-10 px-3 shrink-0 rounded-[8px] bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-xs transition-colors"
-                  title="Open AI Performance Coach"
+                  title="Open Coach"
                 >
-                  <Sparkles className="h-4 w-4 text-indigo-200" />
-                  <span className="text-xs font-semibold">AI Coach</span>
+                  <span className="text-xs font-semibold">Coach</span>
                 </Button>
               )}
 
@@ -1180,7 +1275,7 @@ export default function EmployeeWelcome() {
                 <Button
                   onClick={() => router.push("/employee/voice-notes")}
                   className="h-10 w-10 shrink-0 rounded-[8px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white flex items-center justify-center"
-                  title="Open Voice Agent"
+                  title="Open Voice Notes"
                   size="icon"
                 >
                   <Mic className="h-5 w-5" />
@@ -1204,7 +1299,7 @@ export default function EmployeeWelcome() {
             </div>
           </div>
 
-        <div className="grid gap-2 md:gap-4">
+        <div className="grid gap-2 md:gap-4 min-w-0">
           {/* AI Performance Coach Banner Card */}
           {/* <Card className="rounded-[8px] border-none shadow-sm bg-gradient-to-r from-indigo-50/70 via-white to-purple-50/50 overflow-hidden border border-indigo-100/70">
             <CardContent className="p-4 sm:p-5">

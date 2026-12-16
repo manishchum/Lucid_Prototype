@@ -330,7 +330,7 @@ Title: Your Personal Learning Style Insights
 
 1. Your Natural Learning Style:
   - "Your approach to learning is most like that of The [Organizer/Thinker/Connector/Innovator]."
-  - Provide a concise 2-3 paragraph description of the dominant style.
+  - Provide 4-6 concise bullet points (- ...) describing the dominant style (no prose paragraphs).
 
 2. How You Thrive:
   - Ideal Learning Environment: bullet 4-5 items

@@ -71,7 +71,7 @@ export interface AssignedTask {
   status: 'Active' | 'Draft' | 'Completed';
   completionCount: number;
   totalTargetUsersCount: number;
-  recurrence?: 'none' | 'every_2_days' | 'weekly' | 'monthly';
+  recurrence?: 'none' | 'daily' | 'every_2_days' | 'weekly' | 'monthly';
   // whether the current user has submitted for this assignment
   submitted?: boolean;
   // raw submission object attached from backend (if any)

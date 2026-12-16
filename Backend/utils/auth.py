@@ -299,6 +299,7 @@ def validate_device_session(
     # or was revoked/logged out. Do NOT re-create the key! Raise 401 Session_Expired so the client logs out.
     if existing_device is None:
         _DEVICE_SESSION_L1_CACHE.pop(session_key, None)
+        print(f"[AUTH 401] Session_Expired for {session_key} (device_id={device_id_str})")
         raise HTTPException(
             status_code=401,
             detail="Session_Expired",
@@ -320,6 +321,7 @@ def validate_device_session(
 
     # Different device
     _DEVICE_SESSION_L1_CACHE.pop(session_key, None)
+    print(f"[AUTH 401] Session_Replaced for {session_key}: expected={existing_device_str}, got={device_id_str}")
     raise HTTPException(
         status_code=401,
         detail="Session_Replaced",
@@ -631,12 +633,10 @@ async def get_effective_company_id(
 	from utils.db.permissions import check_user_permission
 	try:
 		is_developer = await check_user_permission(auth_ctx.user_id, "developer")
-		is_admin = await check_user_permission(auth_ctx.user_id, "super_admin")
 	except Exception:
 		is_developer = False
-		is_admin = False
 
-	if is_developer or is_admin:
+	if is_developer:
 		set_current_user_context(
 			user_id=auth_ctx.user_id,
 			company_id=str(requested_company_id),

@@ -17,7 +17,12 @@ import {
   X,
   Loader2,
   Trash2,
-  Download
+  Download,
+  Heart,
+  Share2,
+  Copy,
+  Check,
+  Mail
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
@@ -37,6 +42,9 @@ type ContentItem = {
   file_size: number;
   category_id: string;
   created_at: string;
+  like_count?: number;
+  liked_by_me?: boolean;
+  share_count?: number;
 };
 
 export default function AdminContentLibrary() {
@@ -55,6 +63,10 @@ export default function AdminContentLibrary() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
+  const [shareModalItem, setShareModalItem] = useState<ContentItem | null>(null);
+  const [shareNote, setShareNote] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [likingIds, setLikingIds] = useState<Record<string, boolean>>({});
 
   // Upload Mode State
   const [isUploadMode, setIsUploadMode] = useState(false);
@@ -91,7 +103,15 @@ export default function AdminContentLibrary() {
       const res = await fetchWithAuth(`${API_BASE}/api/content-library/items`);
       if (res.ok) {
         const data = await res.json();
-        setItems(data.data || []);
+        const fetchedItems: ContentItem[] = data.data || [];
+        setItems(fetchedItems);
+        if (typeof window !== "undefined") {
+          const targetId = new URLSearchParams(window.location.search).get("item");
+          if (targetId) {
+            const matched = fetchedItems.find((it) => it.id === targetId);
+            if (matched) setSelectedItem(matched);
+          }
+        }
       }
     } catch (e) {
       console.error("Failed to load items", e);
@@ -194,6 +214,100 @@ export default function AdminContentLibrary() {
       }
     } catch (e) {
       toast({ title: "Failed to delete file", variant: "destructive" });
+    }
+  };
+
+  const handleToggleLike = async (item: ContentItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (likingIds[item.id]) return;
+
+    const prevLiked = Boolean(item.liked_by_me);
+    const prevCount = item.like_count ?? 0;
+    const optimisticLiked = !prevLiked;
+    const optimisticCount = Math.max(0, prevCount + (optimisticLiked ? 1 : -1));
+
+    const applyUpdate = (liked: boolean, count: number) => {
+      setItems((curr) =>
+        curr.map((it) => (it.id === item.id ? { ...it, liked_by_me: liked, like_count: count } : it))
+      );
+      setSelectedItem((curr) =>
+        curr && curr.id === item.id ? { ...curr, liked_by_me: liked, like_count: count } : curr
+      );
+    };
+
+    applyUpdate(optimisticLiked, optimisticCount);
+    setLikingIds((curr) => ({ ...curr, [item.id]: true }));
+
+    try {
+      const res = await fetchWithAuth(`${API_BASE}/api/content-library/items/${item.id}/like`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyUpdate(Boolean(data.liked), Number(data.like_count ?? optimisticCount));
+      } else {
+        applyUpdate(prevLiked, prevCount);
+        toast({ title: "Failed to update like", variant: "destructive" });
+      }
+    } catch {
+      applyUpdate(prevLiked, prevCount);
+      toast({ title: "Error updating like", variant: "destructive" });
+    } finally {
+      setLikingIds((curr) => ({ ...curr, [item.id]: false }));
+    }
+  };
+
+  const getItemShareUrl = (item: ContentItem) => {
+    if (typeof window === "undefined") return "";
+    return `${window.location.origin}/content-library?item=${encodeURIComponent(item.id)}`;
+  };
+
+  const handleShareAction = async (channel: "copy_link" | "email", item: ContentItem) => {
+    const shareUrl = getItemShareUrl(item);
+    const noteText = shareNote.trim();
+    const messageBody = noteText
+      ? `${noteText}\n\n${item.title}: ${shareUrl}`
+      : `Check out "${item.title}" in the Content Library: ${shareUrl}`;
+
+    if (channel === "copy_link") {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2000);
+        toast({ title: "Link copied to clipboard" });
+      } catch {
+        toast({ title: "Could not copy link", variant: "destructive" });
+      }
+    } else if (channel === "email") {
+      const subject = encodeURIComponent(`Shared from Content Library: ${item.title}`);
+      const body = encodeURIComponent(messageBody);
+      window.open(`mailto:?subject=${subject}&body=${body}`, "_self");
+    }
+
+    try {
+      const res = await fetchWithAuth(`${API_BASE}/api/content-library/items/${item.id}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          share_channel: channel,
+          note: noteText || null,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const nextCount = Number(data.share_count ?? (item.share_count ?? 0) + 1);
+        setItems((curr) =>
+          curr.map((it) => (it.id === item.id ? { ...it, share_count: nextCount } : it))
+        );
+        setSelectedItem((curr) =>
+          curr && curr.id === item.id ? { ...curr, share_count: nextCount } : curr
+        );
+        setShareModalItem((curr) =>
+          curr && curr.id === item.id ? { ...curr, share_count: nextCount } : curr
+        );
+      }
+    } catch {
+      // non-blocking telemetry
     }
   };
 
@@ -542,6 +656,35 @@ export default function AdminContentLibrary() {
                           <p className="text-slate-400 text-sm mt-1 truncate">Uploaded on {new Date(item.created_at).toLocaleDateString()}</p>
                         )}
                       </div>
+                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleLike(item, e)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                            item.liked_by_me
+                              ? "bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-100"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                          title={item.liked_by_me ? "Unlike" : "Like"}
+                        >
+                          <Heart className={`w-3.5 h-3.5 ${item.liked_by_me ? "fill-rose-500 text-rose-500" : ""}`} />
+                          <span>{item.like_count ?? 0}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShareNote("");
+                            setCopiedLink(false);
+                            setShareModalItem(item);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-50 text-slate-600 border border-slate-200 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition-colors"
+                          title="Share file"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>{item.share_count ?? 0}</span>
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -648,6 +791,93 @@ export default function AdminContentLibrary() {
                   Delete Asset
                 </button>
               )}
+              <button
+                type="button"
+                onClick={(e) => handleToggleLike(selectedItem, e)}
+                className={`px-4 py-2.5 rounded-xl font-bold border transition-colors flex items-center gap-2 ${
+                  selectedItem.liked_by_me
+                    ? "bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-100"
+                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${selectedItem.liked_by_me ? "fill-rose-500 text-rose-500" : ""}`} />
+                <span>{selectedItem.liked_by_me ? "Liked" : "Like"} ({selectedItem.like_count ?? 0})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareNote("");
+                  setCopiedLink(false);
+                  setShareModalItem(selectedItem);
+                }}
+                className="px-4 py-2.5 rounded-xl font-bold text-blue-600 bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center gap-2"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Share ({selectedItem.share_count ?? 0})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share Modal */}
+      {shareModalItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          onClick={() => setShareModalItem(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Share File</h3>
+                <p className="text-xs text-slate-500 mt-0.5 truncate max-w-[320px]">{shareModalItem.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalItem(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Optional Note
+              </label>
+              <textarea
+                rows={2}
+                value={shareNote}
+                onChange={(e) => setShareNote(e.target.value)}
+                placeholder="Add a quick note (e.g., Check slide 4 for objection handling)..."
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => handleShareAction("copy_link", shareModalItem)}
+                className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-sm font-semibold text-slate-700 transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  {copiedLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-slate-500" />}
+                  {copiedLink ? "Link Copied!" : "Copy Direct Link"}
+                </span>
+                <span className="text-xs text-slate-400">Deep link</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleShareAction("email", shareModalItem)}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-sm font-semibold text-blue-700 transition-colors"
+              >
+                <Mail className="w-4 h-4" />
+                Share via Email
+              </button>
             </div>
           </div>
         </div>

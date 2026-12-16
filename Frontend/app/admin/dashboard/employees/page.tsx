@@ -112,10 +112,13 @@ interface TrainingModule {
 const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL; 
 export default function EmployeesPage() {
   const router  = useRouter();
-  const { user, loading: authLoading, isAdmin, isSuperAdmin, userRoles } = useAuth();
-  const { hasFeature } = useTenant();
-  const isDeveloper = (userRoles || []).some((r: string) => (r || '').toUpperCase() === 'DEVELOPER');
+  const { user, loading: authLoading, rolesLoaded, isAdmin, isSuperAdmin, userRoles, refreshProfile, canSwitchDemoRole, demoRoleMode } = useAuth();
+  const { hasFeature, activeCompanyId, activeCompany, isDeveloperMode, addCompanyToContext, refreshCompanies } = useTenant();
+  const isDeveloper = isDeveloperMode || (userRoles || []).some((r: string) => (r || '').toUpperCase() === 'DEVELOPER');
   const [admin, setAdmin] = useState<Admin | null>(null);
+
+  const effectiveCompanyId = (isDeveloper && activeCompanyId) ? activeCompanyId : (admin?.company_id || '');
+  const effectiveCompanyName = (isDeveloper && activeCompany?.name) ? activeCompany.name : (admin?.company_name || '');
   const [users, setUsers] = useState<User[]>([]);
   const [filteredUsers, setFilteredUsers] = useState<User[]>([]);
   const [functions, setFunctions] = useState<OrgFunction[]>([]);
@@ -140,6 +143,8 @@ export default function EmployeesPage() {
   // Filter states
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFunction, setSelectedFunction] = useState<string>('all');
+  const [selectedCostCenter, setSelectedCostCenter] = useState<string>('all');
+  const [selectedSubUnit, setSelectedSubUnit] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedRole, setSelectedRole] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('name-asc');
@@ -159,9 +164,13 @@ export default function EmployeesPage() {
   const bootstrapStarted = useRef(false);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !rolesLoaded) return;
     if (!user) {
       router.push("/login");
+      return;
+    }
+    if (canSwitchDemoRole && demoRoleMode === "user") {
+      router.push("/employee/welcome");
       return;
     }
 
@@ -169,13 +178,25 @@ export default function EmployeesPage() {
     bootstrapStarted.current = true;
 
     checkAdminAccess();
-  }, [authLoading, user?.email]);
+  }, [authLoading, rolesLoaded, user?.email, canSwitchDemoRole, demoRoleMode]);
 
   useEffect(() => {
-    if (!admin?.company_id) return;
+    if (!effectiveCompanyId) return;
 
-    loadBootstrap(admin.company_id);
-  }, [admin?.company_id]);
+    // Reset selection and filter state on company switch to avoid cross-tenant contamination
+    setSelectedUsers([]);
+    setSelectedFunctions([]);
+    setSelectedSubFunctions([]);
+    setSelectedFunction('all');
+    setSelectedRole('all');
+    setSelectedCostCenter('all');
+    setSelectedSubUnit('all');
+    setSelectedStatus('all');
+    setSearchTerm('');
+    setCurrentPage(1);
+
+    loadBootstrap(effectiveCompanyId);
+  }, [effectiveCompanyId]);
 
   // Filter users when filters change
   useEffect(() => {
@@ -237,12 +258,12 @@ export default function EmployeesPage() {
         throw new Error('No active roles found');
       }
 
-      const hasAdminRole = assignments.some(
+      const hasAdminRole = isDeveloper || assignments.some(
         (assignment: any) =>
           assignment.role &&
           (
             assignment.role.level >= 3 ||
-            ['admin', 'super_admin', 'ceo']
+            ['admin', 'super_admin', 'superadmin', 'ceo', 'developer']
               .includes(
                 assignment.role.name?.toLowerCase()
               )
@@ -464,6 +485,12 @@ export default function EmployeesPage() {
     if (selectedRole && selectedRole !== 'all') {
       filtered = filtered.filter(user => user.role?.name === selectedRole);
     }
+    if (selectedCostCenter && selectedCostCenter !== 'all') {
+      filtered = filtered.filter(user => (user as any).cost_center === selectedCostCenter);
+    }
+    if (selectedSubUnit && selectedSubUnit !== 'all') {
+      filtered = filtered.filter(user => (user as any).sub_unit === selectedSubUnit);
+    }
 
     let sorted = [...filtered];
     if (sortBy === 'name-asc') {
@@ -576,6 +603,8 @@ export default function EmployeesPage() {
     setSelectedFunction('all');
     setSelectedStatus('all');
     setSelectedRole('all');
+    setSelectedCostCenter('all');
+    setSelectedSubUnit('all');
     setSelectedFunctions([]);
     setSelectedSubFunctions([]);
     setSortBy('name-asc');
@@ -621,8 +650,8 @@ export default function EmployeesPage() {
       setUserToDelete(null);
       
       // Reload users from backend with forceRefresh to sync state
-      if (admin?.company_id) {
-        await loadBootstrap(admin.company_id, true, false);
+      if (effectiveCompanyId) {
+        await loadBootstrap(effectiveCompanyId, true, false);
       }
       
       // Scroll to top to see updated list
@@ -694,7 +723,7 @@ export default function EmployeesPage() {
     return await res.json();
   };
 
-  if (loading) {
+  if (loading || authLoading || (!admin && !error)) {
     return (
       showLoadingProgress
         ? <LoadingProgress label="Loading employees..." progress={loadingProgress} />
@@ -807,12 +836,12 @@ export default function EmployeesPage() {
               </CardHeader>
               <CardContent>
                 <UserBulkAdd
-                  companyId={admin.company_id}
-                  adminId={admin.user_id}
+                  companyId={effectiveCompanyId}
+                  adminId={admin?.user_id || ''}
                   functions={functions}
                   roles={roles}
                   onSuccess={() => {
-                    loadBootstrap(admin.company_id, true);
+                    loadBootstrap(effectiveCompanyId, true);
                     setSuccess("Users uploaded successfully!");
                     // Scroll to top to see the new users
                     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -827,9 +856,9 @@ export default function EmployeesPage() {
           <Card>
           <Card className="bg-blue-50 border-blue-200">
             <CardContent className="py-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  <span className="text-blue-800 font-medium">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3">
+                  <span className="text-blue-800 font-medium text-sm sm:text-base">
                     {selectedUsers.length} user{selectedUsers.length !== 1 ? 's' : ''} selected
                   </span>
                   <Button
@@ -841,11 +870,11 @@ export default function EmployeesPage() {
                     Clear Selection
                   </Button>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     onClick={handleBulkAssignModules}
                     disabled={selectedUsers.length === 0}
-                    className="bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:pointer-events-none"
+                    className="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:pointer-events-none"
                   >
                     <BookOpen className="w-4 h-4 mr-2" />
                     Assign Sprints
@@ -1046,6 +1075,42 @@ export default function EmployeesPage() {
                           {roles.map((role) => (
                             <SelectItem key={role.role_id} value={role.name}>
                               {role.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Cost Center Filter */}
+                    <div>
+                      <Label htmlFor="cost-center-filter">Cost Center</Label>
+                      <Select value={selectedCostCenter} onValueChange={setSelectedCostCenter}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="All Cost Centers" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Cost Centers</SelectItem>
+                          {Array.from(new Set(users.map((u: any) => u.cost_center).filter(Boolean))).map((cc: any) => (
+                            <SelectItem key={cc} value={cc}>
+                              {cc}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Sub Unit Filter */}
+                    <div>
+                      <Label htmlFor="sub-unit-filter">Sub Unit</Label>
+                      <Select value={selectedSubUnit} onValueChange={setSelectedSubUnit}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="All Sub Units" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Sub Units</SelectItem>
+                          {Array.from(new Set(users.map((u: any) => u.sub_unit).filter(Boolean))).map((su: any) => (
+                            <SelectItem key={su} value={su}>
+                              {su}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1399,8 +1464,8 @@ export default function EmployeesPage() {
           learningPlans={learningPlans}
           users={users}
           trainingModules={trainingModules}
-          companyId={admin.company_id}
-          onAssignmentChange={() => loadLearningPlans(admin.company_id)}
+          companyId={effectiveCompanyId}
+          onAssignmentChange={() => loadLearningPlans(effectiveCompanyId)}
           onSuccess={setSuccess}
           onError={setError}
         />
@@ -1410,16 +1475,21 @@ export default function EmployeesPage() {
       <AddUserModal
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
-        companyId={admin.company_id}
-        companyName={admin.company_name || ''}
-        adminId={admin.user_id}
+        companyId={effectiveCompanyId}
+        companyName={effectiveCompanyName}
+        adminId={admin?.user_id || ''}
         functions={functions}
         roles={roles}
         isAdmin={isAdmin}
         isSuperAdmin={isSuperAdmin}
         isDeveloper={isDeveloper}
+        onCompanyCreated={(comp: any) => {
+          addCompanyToContext?.(comp);
+          refreshCompanies?.();
+          refreshProfile?.();
+        }}
         onSuccess={() => {
-          loadBootstrap(admin.company_id, true);
+          loadBootstrap(effectiveCompanyId, true);
           setSuccess("User added successfully!");
           setShowAddModal(false);
           // Scroll to top to see the new user
@@ -1433,8 +1503,8 @@ export default function EmployeesPage() {
           isOpen={showUpdateModal}
           onClose={() => setShowUpdateModal(false)}
           employee={selectedEmployee}
-          adminId={admin.user_id}
-          companyName={admin.company_name || ''}
+          adminId={admin?.user_id || ''}
+          companyName={effectiveCompanyName}
           isAdmin={isAdmin}
           isSuperAdmin={isSuperAdmin}
           isDeveloper={isDeveloper}
@@ -1442,7 +1512,7 @@ export default function EmployeesPage() {
           functions={functions}
           roles={roles}
           onSuccess={() => {
-            loadBootstrap(admin.company_id, true);
+            loadBootstrap(effectiveCompanyId, true);
             setSuccess("Employee updated successfully!");
             setShowUpdateModal(false);
             // Scroll to top to see the updated employee
@@ -1494,10 +1564,10 @@ export default function EmployeesPage() {
         selectedUsers={selectedUsers}
         users={users}
         trainingModules={trainingModules}
-        companyId={admin.company_id}
-        adminId={admin.user_id}
+        companyId={effectiveCompanyId}
+        adminId={admin?.user_id || ''}
         onSuccess={() => {
-          loadLearningPlans(admin.company_id);
+          loadLearningPlans(effectiveCompanyId);
           setSuccess("Modules assigned successfully!");
           setShowBulkAssignModal(false);
           setSelectedUsers([]);
@@ -1747,7 +1817,7 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       // Create headers for the upload template
       const headers = [
-        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number"
+        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number", "Cost Center", "Sub Unit"
       ];
       
       // Create valid functions dictionary sheet
@@ -1894,9 +1964,9 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       for (const row of dataRows) {
         setUploadProgress(prev => ({ ...prev, current: prev.current + 1 }));
-        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number
+        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number, Cost Center, Sub Unit
         if (row.length < 2 || !row[0]) continue; // Need at least Email and Name
-        const [email, name, department, subDepartment, position, phone] = row.map(cell => cell ? String(cell).trim() : '');
+        const [email, name, department, subDepartment, position, phone, costCenter, subUnit] = row.map(cell => cell ? String(cell).trim() : '');
         
         console.log(`[Bulk Upload] Processing row for: ${email}`);
         
@@ -1948,6 +2018,8 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
                 sub_function_id: subFunctionId,
                 position: position || null,
                 phone: phone ? String(phone) : null,
+                cost_center: costCenter || null,
+                sub_unit: subUnit || null,
                 hire_date: new Date().toISOString().split('T')[0]
               })
             });
@@ -2149,7 +2221,7 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
   );
 }
 
-function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functions, roles, isAdmin, isSuperAdmin, isDeveloper, onSuccess }: any) {
+function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functions, roles, isAdmin, isSuperAdmin, isDeveloper, onCompanyCreated, onSuccess }: any) {
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -2161,6 +2233,8 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
     employment_status: 'ACTIVE',
     phone: '',
     position: '',
+    cost_center: '',
+    sub_unit: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -2567,6 +2641,7 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
         return next;
       });
       setSelectedCompanyId(createdCompany.company_id);
+      onCompanyCreated?.(createdCompany);
       setFormData(prev => ({ ...prev, company_name: createdCompany.name || prev.company_name }));
       setNewCompanyName('');
       setNewCompanyDomain('');
@@ -2630,6 +2705,8 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
           function_id: formData.function_id || null,
           sub_function_id: formData.sub_function_id || null,
           position: formData.position || null,
+          cost_center: formData.cost_center?.trim() || null,
+          sub_unit: formData.sub_unit?.trim() || null,
           phone: formData.phone || null,
           hire_date: new Date().toISOString().split('T')[0]
         })
@@ -3055,6 +3132,28 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
                 />
               </div>
               <div>
+                <Label htmlFor="cost_center">Cost Center</Label>
+                <Input
+                  id="cost_center"
+                  name="cost_center"
+                  type="text"
+                  value={formData.cost_center || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., CCC101"
+                />
+              </div>
+              <div>
+                <Label htmlFor="sub_unit">Sub Unit</Label>
+                <Input
+                  id="sub_unit"
+                  name="sub_unit"
+                  type="text"
+                  value={formData.sub_unit || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., Unit A"
+                />
+              </div>
+              <div>
                 <Label htmlFor="phone">Phone Number</Label>
                 <Input
                   id="phone"
@@ -3295,6 +3394,7 @@ function BulkModuleAssignmentModal({ isOpen, onClose, selectedUsers, users, trai
         body: JSON.stringify({
           user_ids: assignableUsers,
           module_ids: selectedModules,
+          company_id: companyId,
           due_date: dueDate || null,
           baseline_settings: moduleBaselineSettings,
           
@@ -3597,6 +3697,7 @@ function BulkModuleAssignmentModal({ isOpen, onClose, selectedUsers, users, trai
           body: JSON.stringify({
             user_ids: selectedUsers,
             module_ids: selectedModules,
+            company_id: companyId,
             due_date: dueDate || null,
             baseline_settings: moduleBaselineSettings,
             status: "ASSIGNED",
@@ -3911,7 +4012,7 @@ function BulkModuleAssignmentModal({ isOpen, onClose, selectedUsers, users, trai
               <div className="mb-6 p-4 bg-gray-50 border border-gray-200 rounded-lg">
                 <h3 className="font-medium text-gray-900 mb-2">Assignment Summary</h3>
                 <p className="text-sm text-gray-600">
-                  You are about to assign <strong>{selectedModules.length}</strong> module{selectedModules.length === 1 ? '' : 's'} 
+                  You are about to assign <strong>{selectedModules.length}</strong> module {selectedModules.length === 1 ? '' : 's'} 
                   to <strong>{selectedUsers.length}</strong> user{selectedUsers.length === 1 ? '' : 's'}.
                 </p>
                 <p className="text-sm text-gray-600 mt-1">
@@ -4151,6 +4252,8 @@ function UpdateEmployeeModal({
     employment_status: 'ACTIVE',
     phone: '',
     position: '',
+    cost_center: '',
+    sub_unit: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -4208,6 +4311,8 @@ function UpdateEmployeeModal({
         employment_status: employee.employment_status || 'ACTIVE',
         phone: employee.phone || '',
         position: employee.position || '',
+        cost_center: (employee as any).cost_center || '',
+        sub_unit: (employee as any).sub_unit || '',
         selected_roles: []
       });
     }
@@ -4377,6 +4482,8 @@ function UpdateEmployeeModal({
           function_id: formData.function_id || null,
           sub_function_id: formData.sub_function_id || null,
           position: formData.position || null,
+          cost_center: formData.cost_center?.trim() || null,
+          sub_unit: formData.sub_unit?.trim() || null,
           phone: formData.phone || null,
           employment_status: formData.employment_status || 'ACTIVE'
         })
@@ -4689,6 +4796,28 @@ function UpdateEmployeeModal({
                   value={formData.position}
                   onChange={handleInputChange}
                   placeholder="e.g., Software Engineer, Manager"
+                />
+              </div>
+              <div>
+                <Label htmlFor="cost_center">Cost Center</Label>
+                <Input
+                  id="cost_center"
+                  name="cost_center"
+                  type="text"
+                  value={formData.cost_center || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., CCC101"
+                />
+              </div>
+              <div>
+                <Label htmlFor="sub_unit">Sub Unit</Label>
+                <Input
+                  id="sub_unit"
+                  name="sub_unit"
+                  type="text"
+                  value={formData.sub_unit || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., Unit A"
                 />
               </div>
               <div>

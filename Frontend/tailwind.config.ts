@@ -30,8 +30,16 @@ const config: Config = {
   				DEFAULT: 'hsl(var(--popover))',
   				foreground: 'hsl(var(--popover-foreground))'
   			},
+
+			// Lucid brand blue (navigation, avatars, selected and hover states)
+			lucid: {
+				DEFAULT: '#3B66F5',
+				soft: '#EEF3FF',
+				softer: '#E0E9FF',
+				pressed: '#E3EBFF'
+			},
 			primary: {
-				DEFAULT: 'oklch(var(--primary))',
+				DEFAULT: 'var(--primary)',
 				foreground: 'hsl(var(--primary-foreground))'
 			},
   			secondary: {
@@ -52,7 +60,7 @@ const config: Config = {
   			},
   			border: 'hsl(var(--border))',
   			input: 'hsl(var(--input))',
-			ring: 'oklch(var(--ring))',
+			ring: 'var(--ring)',
   			chart: {
   				'1': 'hsl(var(--chart-1))',
   				'2': 'hsl(var(--chart-2))',

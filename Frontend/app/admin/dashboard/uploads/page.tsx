@@ -1577,19 +1577,20 @@ const fetchAssignmentCount = async (moduleId: string) => {
 }
 
 export default function UploadsPage() {
-  const { user,loading:authLoading } = useAuth();
+  const { user, loading: authLoading, rolesLoaded, canSwitchDemoRole, demoRoleMode } = useAuth();
   const router = useRouter();
   const [admin, setAdmin] = useState<Admin | null>(null);
   const [loading, setLoading] = useState(true);
   const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || loading);
 
   useEffect(() => {
-        if (!authLoading) {
+        if (!authLoading && rolesLoaded) {
           if (!user) router.push("/login");
+          else if (canSwitchDemoRole && demoRoleMode === "user") router.push("/employee/welcome");
           else checkAdminAccess();
           
         }
-      }, [user, authLoading, router]);
+      }, [user, authLoading, rolesLoaded, canSwitchDemoRole, demoRoleMode, router]);
 
   const checkAdminAccess = async () => {
     if (!user?.email) return;

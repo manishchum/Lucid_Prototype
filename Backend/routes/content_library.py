@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from pydantic import BaseModel
 from typing import List, Optional
 import re
 import uuid
@@ -59,9 +60,10 @@ async def get_content_items(
     effective_company_id: str = Depends(get_effective_company_id)
 ):
     """
-    Get uploaded content items for the company, optionally filtered by category.
+    Get uploaded content items for the company, optionally filtered by category,
+    enriched with like_count, liked_by_me, and share_count.
     """
-    cache_key = f"content_library:{effective_company_id}:items:{category_id or 'all'}"
+    cache_key = f"content_library:{effective_company_id}:items:{category_id or 'all'}:{auth_ctx.user_id}"
     cached = get_cache(cache_key)
     if cached:
         return cached
@@ -72,7 +74,53 @@ async def get_content_items(
             query = query.eq("category_id", category_id)
             
         result = query.order("created_at", desc=True).execute()
-        response_payload = {"success": True, "data": result.data or []}
+        items = result.data or []
+
+        if items:
+            item_ids = [str(item["id"]) for item in items if item.get("id")]
+            like_counts = {}
+            liked_by_me_set = set()
+            share_counts = {}
+
+            try:
+                admin_db = get_supabase_admin()
+                likes_res = (
+                    admin_db.table("content_library_likes")
+                    .select("item_id,user_id")
+                    .eq("company_id", effective_company_id)
+                    .in_("item_id", item_ids)
+                    .execute()
+                )
+                for row in (likes_res.data or []):
+                    iid = str(row.get("item_id"))
+                    like_counts[iid] = like_counts.get(iid, 0) + 1
+                    if str(row.get("user_id")) == str(auth_ctx.user_id):
+                        liked_by_me_set.add(iid)
+            except Exception as like_err:
+                print(f"[content_library] Likes enrichment skipped: {like_err}")
+
+            try:
+                admin_db = get_supabase_admin()
+                shares_res = (
+                    admin_db.table("content_library_shares")
+                    .select("item_id")
+                    .eq("company_id", effective_company_id)
+                    .in_("item_id", item_ids)
+                    .execute()
+                )
+                for row in (shares_res.data or []):
+                    iid = str(row.get("item_id"))
+                    share_counts[iid] = share_counts.get(iid, 0) + 1
+            except Exception as share_err:
+                print(f"[content_library] Shares enrichment skipped: {share_err}")
+
+            for item in items:
+                iid = str(item["id"])
+                item["like_count"] = like_counts.get(iid, 0)
+                item["liked_by_me"] = iid in liked_by_me_set
+                item["share_count"] = share_counts.get(iid, 0)
+
+        response_payload = {"success": True, "data": items}
         set_cache(cache_key, response_payload, ttl=300)
         return response_payload
     except Exception as e:
@@ -192,3 +240,123 @@ async def delete_content(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class ShareContentRequest(BaseModel):
+    share_channel: str = "copy_link"
+    shared_with_user_id: Optional[str] = None
+    note: Optional[str] = None
+
+
+@router.post("/items/{item_id}/like")
+async def toggle_content_like(
+    item_id: str,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    effective_company_id: str = Depends(get_effective_company_id)
+):
+    """
+    Toggle like/unlike on a content library item for the authenticated user.
+    """
+    if not auth_ctx.user_id:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    try:
+        admin_db = get_supabase_admin()
+        item_res = (
+            admin_db.table("content_library_items")
+            .select("id")
+            .eq("id", item_id)
+            .eq("company_id", effective_company_id)
+            .limit(1)
+            .execute()
+        )
+        if not item_res.data:
+            raise HTTPException(status_code=404, detail="Content item not found")
+
+        existing = (
+            admin_db.table("content_library_likes")
+            .select("id")
+            .eq("item_id", item_id)
+            .eq("user_id", auth_ctx.user_id)
+            .limit(1)
+            .execute()
+        )
+
+        if existing.data:
+            admin_db.table("content_library_likes").delete().eq("id", existing.data[0]["id"]).execute()
+            liked = False
+        else:
+            admin_db.table("content_library_likes").insert({
+                "item_id": item_id,
+                "user_id": auth_ctx.user_id,
+                "company_id": effective_company_id
+            }).execute()
+            liked = True
+
+        count_res = (
+            admin_db.table("content_library_likes")
+            .select("id", count="exact")
+            .eq("item_id", item_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        like_count = count_res.count if count_res.count is not None else len(count_res.data or [])
+
+        delete_cache_pattern(f"content_library:{effective_company_id}:*")
+        return {"success": True, "liked": liked, "like_count": like_count}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to toggle like: {str(e)}")
+
+
+@router.post("/items/{item_id}/share")
+async def share_content_item(
+    item_id: str,
+    payload: ShareContentRequest,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    effective_company_id: str = Depends(get_effective_company_id)
+):
+    """
+    Record a share event for a content library item.
+    """
+    if not auth_ctx.user_id:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    try:
+        admin_db = get_supabase_admin()
+        item_res = (
+            admin_db.table("content_library_items")
+            .select("id")
+            .eq("id", item_id)
+            .eq("company_id", effective_company_id)
+            .limit(1)
+            .execute()
+        )
+        if not item_res.data:
+            raise HTTPException(status_code=404, detail="Content item not found")
+
+        admin_db.table("content_library_shares").insert({
+            "item_id": item_id,
+            "shared_by": auth_ctx.user_id,
+            "shared_with_user_id": payload.shared_with_user_id or None,
+            "share_channel": (payload.share_channel or "copy_link").strip().lower(),
+            "note": (payload.note or "").strip() or None,
+            "company_id": effective_company_id
+        }).execute()
+
+        count_res = (
+            admin_db.table("content_library_shares")
+            .select("id", count="exact")
+            .eq("item_id", item_id)
+            .eq("company_id", effective_company_id)
+            .execute()
+        )
+        share_count = count_res.count if count_res.count is not None else len(count_res.data or [])
+
+        delete_cache_pattern(f"content_library:{effective_company_id}:*")
+        return {"success": True, "share_count": share_count}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to record share: {str(e)}")

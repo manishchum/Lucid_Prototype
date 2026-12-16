@@ -2155,19 +2155,20 @@ function ProgressAnalytics({ companyId, adminUserId }: { companyId: string, admi
 
 export default function AnalyticsPage() {
   const router = useRouter();
-  const { user,loading:authLoading, isManager } = useAuth();
+  const { user, loading: authLoading, rolesLoaded, isManager, canSwitchDemoRole, demoRoleMode } = useAuth();
   const [admin, setAdmin] = useState<Admin|null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   // const currentUserId = admin?.user_id || null;
   const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading || loading);
   useEffect(() => {
-      if (!authLoading) {
+      if (!authLoading && rolesLoaded) {
         if (!user) router.push("/login");
+        else if (canSwitchDemoRole && demoRoleMode === "user") router.push("/employee/welcome");
         else checkAdminAccess();
         
       }
-    }, [user, authLoading, router]);
+    }, [user, authLoading, rolesLoaded, canSwitchDemoRole, demoRoleMode, router]);
 
   const checkAdminAccess = async () => {
     if (!user?.email) return;

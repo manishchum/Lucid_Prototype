@@ -13,9 +13,10 @@ export type FlashcardSection = {
 type Props = {
   sections?: FlashcardSection[] | null
   onExportReady?: (fn: () => Promise<void>) => void
+  companyLogo?: string | null
 }
 
-export default function FlashcardCards({ sections, onExportReady }: Props) {
+export default function FlashcardCards({ sections, onExportReady, companyLogo }: Props) {
   const items = (sections && Array.isArray(sections) ? sections.slice(0, 6) : [])
 
   if (!items || items.length === 0) return (
@@ -244,9 +245,16 @@ export default function FlashcardCards({ sections, onExportReady }: Props) {
               key={idx}
               role="group"
               tabIndex={0}
-              className={`flex-shrink-0 w-64 p-3 ${colorClass} rounded-lg shadow-sm hover:shadow-lg transition-transform transform hover:-translate-y-1 focus-within:shadow-lg focus-within:-translate-y-1 outline-none`}
+              className={`relative flex-shrink-0 w-64 p-3 ${colorClass} rounded-lg shadow-sm hover:shadow-lg transition-transform transform hover:-translate-y-1 focus-within:shadow-lg focus-within:-translate-y-1 outline-none`}
             >
-              <h3 className="font-semibold text-lg text-slate-900 leading-snug mb-1 text-left" title={heading}>
+              {companyLogo && (
+                <img
+                  src={companyLogo}
+                  alt="Company logo"
+                  className="absolute top-3 right-3 h-8 w-auto max-w-[96px] object-contain opacity-100 pointer-events-none select-none"
+                />
+              )}
+              <h3 className={`font-semibold text-lg text-slate-900 leading-snug mb-1 text-left ${companyLogo ? 'pr-24' : ''}`} title={heading}>
                 {heading}
               </h3>
 
