@@ -385,8 +385,11 @@ async def password_login(
         raise HTTPException(status_code=403, detail="Account is disabled. Please contact your administrator.")
 
     # 2. Check if entered password matches DEFAULT_PASSWORD or bcrypt hash
-    default_pwd = DEFAULT_PASSWORD 
-    is_default_pwd = (body.password == default_pwd)
+    default_pwd = DEFAULT_PASSWORD
+    # AUTH_DISABLE_DEFAULT_PASSWORD_LOGIN=true retires the shared default password: it no longer authenticates anyone
+    # here (a user's own bcrypt-hashed password still does). Off by default until clients stop relying on it.
+    from utils.password_policy import default_password_login_disabled
+    is_default_pwd = (not default_password_login_disabled()) and bool(default_pwd) and (body.password == default_pwd)
 
     password_matches = False
     if is_default_pwd:

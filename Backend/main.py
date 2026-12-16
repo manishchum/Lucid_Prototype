@@ -271,6 +271,14 @@ async def supabase_auth_context_middleware(request: Request, call_next):
                 method=request.method,
             )
 
+        # Phase 3a: a user still holding a one-time password may only change it (off unless AUTH_ONE_TIME_PASSWORD).
+        _ctx = getattr(request.state, "auth_ctx", None)
+        if _ctx is not None and request.method != "OPTIONS":
+            from utils.password_policy import password_gate_response
+            _blocked = password_gate_response(_ctx.user_id, request.url.path)
+            if _blocked:
+                return JSONResponse(_blocked, status_code=403)
+
         response = await call_next(request)
         if getattr(request.state, "claims_stale", False):
             # Hint for clients: re-fetch the ID token (getIdToken(true)) to pick up the current claims.

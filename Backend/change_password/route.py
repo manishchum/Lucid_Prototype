@@ -151,6 +151,11 @@ async def POST(
                 "provider": sign_in_provider or "unknown"
             })
 
+        from utils import password_policy
+        weak = password_policy.is_weak_or_default(new_password, current_password if is_password_provider else None)
+        if weak:
+            return JSONResponse({"error": weak}, status_code=400)
+
         # Update password in Firebase (source-of-truth).
         try:
             _ensure_firebase_admin_initialized()
@@ -182,6 +187,14 @@ async def POST(
                 {"error": "Failed to update password"},
                 status_code=500
             )
+
+        # The user now holds a password of their own: lift a one-time-password restriction and keep the stored hash in
+        # step. Best effort: the Firebase password is already changed and is the credential that counts.
+        if password_policy.one_time_password_enabled():
+            try:
+                await asyncio.to_thread(password_policy.clear_password_change_required, str(user_id), new_password.strip())
+            except Exception as clear_error:
+                print(f"Could not clear must_change_password for {user_id}: {clear_error}")
 
         # Audit log successful password change
         await log_audit_event(

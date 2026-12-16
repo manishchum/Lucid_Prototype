@@ -38,10 +38,27 @@ def _build_welcome_email(
     company_name: str,
     frontend_url: str,
     login_email: str,
-    default_password: str,
+    default_password: Optional[str],
     phone: Optional[str] = None,
     platform_type: str = "web",
+    one_time_expires_at=None,
+    existing_account: bool = False,
 ) -> Dict[str, str]:
+    # Credential wording. Legacy: the shared "Default Password". One-time: a random password that expires and must be
+    # changed at first sign-in. Existing account: no password is sent (the person already has one).
+    if existing_account:
+        pwd_label, pwd_value = "Password:", "Use your existing Lucid password"
+        pwd_note = "You already have a Lucid account, so your current password still applies."
+    elif one_time_expires_at is not None:
+        pwd_label, pwd_value = "One-time Password:", default_password
+        pwd_note = (
+            "This is a temporary password and it expires on "
+            f"{one_time_expires_at.strftime('%d %b %Y, %H:%M UTC')}. You will be asked to choose your own password "
+            "when you first sign in."
+        )
+    else:
+        pwd_label, pwd_value = "Default Password:", default_password
+        pwd_note = "Please log in using the above credentials. We recommend changing your password after your first login to ensure the security of your account."
     display_name = recipient_name.strip() if recipient_name else "there"
     safe_company_name = company_name.strip() if company_name else "your organization"
     subject = f"Welcome to {safe_company_name}"
@@ -84,9 +101,9 @@ def _build_welcome_email(
           <div class="cred-row"><span class="cred-label">Platform:</span> Lucid</div>
           <div class="cred-row"><span class="cred-label">Web Portal:</span> <a href="{web_portal_url}" style="color: #2563eb; text-decoration: none;">{portal_domain}</a></div>
           <div class="cred-row"><span class="cred-label">Username:</span> <a href="mailto:{login_email}" style="color: #2563eb; text-decoration: none;">{login_email}</a></div>
-          <div class="cred-row"><span class="cred-label">Default Password:</span> <span style="font-family: monospace; font-weight: 600; color: #0f172a;">{default_password}</span></div>
+          <div class="cred-row"><span class="cred-label">{pwd_label}</span> <span style="font-family: monospace; font-weight: 600; color: #0f172a;">{pwd_value}</span></div>
           <div style="margin-top: 14px; font-size: 13px; line-height: 1.5; color: #64748b;">
-            Please log in using the above credentials. We recommend changing your password after your first login to ensure the security of your account.
+            {pwd_note}
           </div>
         </div>
 
@@ -101,8 +118,8 @@ def _build_welcome_email(
             f"Platform: Lucid\n"
             f"Web Portal: {portal_domain}\n"
             f"Username: {login_email}\n"
-            f"Default Password: {default_password}\n\n"
-            f"Please log in using the above credentials. We recommend changing your password after your first login to ensure the security of your account.\n\n"
+            f"{pwd_label} {pwd_value}\n\n"
+            f"{pwd_note}\n\n"
             f"Access your account here: {cta_url}\n\n"
             f"This is an automated message from Lucid Platform."
         )
@@ -149,9 +166,9 @@ def _build_welcome_email(
           <div class="cred-row"><span class="cred-label">Platform:</span> Lucid Web</div>
           <div class="cred-row"><span class="cred-label">Web Portal:</span> <a href="{web_portal_url}" style="color: #2563eb; text-decoration: none;">{portal_domain}</a></div>
           <div class="cred-row"><span class="cred-label">Username:</span> <a href="mailto:{login_email}" style="color: #2563eb; text-decoration: none;">{login_email}</a></div>
-          <div class="cred-row"><span class="cred-label">Default Password:</span> <span style="font-family: monospace; font-weight: 600; color: #0f172a;">{default_password}</span></div>
+          <div class="cred-row"><span class="cred-label">{pwd_label}</span> <span style="font-family: monospace; font-weight: 600; color: #0f172a;">{pwd_value}</span></div>
           <div style="margin-top: 14px; font-size: 13px; line-height: 1.5; color: #64748b;">
-            Please log in using the above credentials. We recommend changing your password after your first login to ensure the security of your account.
+            {pwd_note}
           </div>
           <div style="margin-top: 18px;">
             <a href="{cta_url}" class="button">Go to Login</a>
@@ -178,7 +195,8 @@ def _build_welcome_email(
             f"Platform: Lucid Web\n"
             f"Web Portal: {portal_domain}\n"
             f"Username: {login_email}\n"
-            f"Default Password: {default_password}\n"
+            f"{pwd_label} {pwd_value}\n"
+            f"{pwd_note}\n"
             f"Go to login: {cta_url}\n\n"
             f"--- MOBILE APP ACCESS ---\n"
             f"Platform: Lucid Mobile\n"
@@ -258,10 +276,13 @@ async def send_welcome_email(
     phone: Optional[str] = None,
     platform_type: str = "web",
     default_password: Optional[str] = None,
+    one_time_expires_at=None,
+    existing_account: bool = False,
 ) -> Dict[str, Any]:
     settings = _smtp_settings()
     app_frontend_url = frontend_url or settings["frontend_url"]
-    pwd = default_password or os.getenv("DEFAULT_PASSWORD")
+    # A one-time / existing-account email must never fall back to the shared default password.
+    pwd = default_password if (one_time_expires_at is not None or existing_account) else (default_password or os.getenv("DEFAULT_PASSWORD"))
     email_payload = _build_welcome_email(
         recipient_name=recipient_name,
         company_name=company_name,
@@ -270,6 +291,8 @@ async def send_welcome_email(
         default_password=pwd,
         phone=phone,
         platform_type=platform_type,
+        one_time_expires_at=one_time_expires_at,
+        existing_account=existing_account,
     )
 
     try:

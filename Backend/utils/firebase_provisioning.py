@@ -22,6 +22,18 @@ def get_existing_firebase_account(email: str):
 
 
 def ensure_firebase_user(email: str, display_name: Optional[str], plain_password_or_none: Optional[str]) -> str:
+    """uid only; see ensure_firebase_user_with_status."""
+    return ensure_firebase_user_with_status(email, display_name, plain_password_or_none)[0]
+
+
+def ensure_firebase_user_with_status(email: str, display_name: Optional[str], plain_password_or_none: Optional[str]):
+    """(uid, created). `created` is False when the account already existed (its password is left untouched), so the
+    caller knows whether the password it supplied is the one in force.
+    """
+    return _ensure_firebase_user(email, display_name, plain_password_or_none)
+
+
+def _ensure_firebase_user(email: str, display_name: Optional[str], plain_password_or_none: Optional[str]):
     """
     Ensure a Firebase Auth user exists for the given email.
 
@@ -44,7 +56,7 @@ def ensure_firebase_user(email: str, display_name: Optional[str], plain_password
         # accounts are global (not per company), so resetting it to the supplied/default password let whoever
         # provisioned a user take over an existing account (the previous code did exactly that). A user who needs
         # a new password gets it through the password-reset flow, not through user creation.
-        return existing_user.uid
+        return existing_user.uid, False
     except firebase_auth.UserNotFoundError:
         password = plain_password_or_none or DEFAULT_PASSWORD 
         try:
@@ -53,7 +65,7 @@ def ensure_firebase_user(email: str, display_name: Optional[str], plain_password
                 display_name=display_name,
                 password=password,
             )
-            return created_user.uid
+            return created_user.uid, True
         except Exception as exc:
             raise HTTPException(status_code=500, detail="Failed to create Firebase user") from exc
     except Exception as exc:

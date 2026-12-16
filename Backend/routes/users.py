@@ -32,7 +32,8 @@ from utils.auth import (
     get_request_auth_required,
     get_effective_company_id,
 )
-from utils.firebase_provisioning import ensure_firebase_user
+from utils.firebase_provisioning import ensure_firebase_user, ensure_firebase_user_with_status
+from utils import password_policy
 from utils.welcome_notifications import send_welcome_email
 from utils.act_as import forbid_credentials_under_act_as
 from utils.supabase_client import supabase
@@ -49,7 +50,7 @@ def _extract_created_user_row(created_payload):
     return None
 
 
-def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional[str]):
+def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional[str], status_out: Optional[dict] = None):
     created_user = _extract_created_user_row(created_payload)
     if not created_user:
         raise HTTPException(status_code=500, detail="User row not returned from create flow")
@@ -85,7 +86,10 @@ def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional
             )
 
     plain_password = request_password or DEFAULT_PASSWORD
-    firebase_uid = ensure_firebase_user(email, name, plain_password)
+    firebase_uid, firebase_created = ensure_firebase_user_with_status(email, name, plain_password)
+    if status_out is not None:
+        status_out["firebase_created"] = firebase_created
+        status_out["firebase_uid"] = firebase_uid
 
     # Never move an existing Firebase identity onto a different app user: if this Firebase account is already
     # linked to someone else, stop (the old upsert on firebase_uid silently rebound it).
@@ -134,7 +138,12 @@ def _ensure_firebase_and_persist_uid(created_payload, request_password: Optional
     return [created_user]
 
 
-async def _send_welcome_email(created_payload, custom_password: Optional[str] = None) -> None:
+async def _send_welcome_email(
+    created_payload,
+    custom_password: Optional[str] = None,
+    one_time_expires_at=None,
+    existing_account: bool = False,
+) -> None:
     try:
         created_user = _extract_created_user_row(created_payload)
         if not created_user:
@@ -159,7 +168,9 @@ async def _send_welcome_email(created_payload, custom_password: Optional[str] = 
             company_name=company_name,
             phone=created_user.get("phone"),
             platform_type=platform_type,
-            default_password=custom_password or DEFAULT_PASSWORD,
+            default_password=custom_password or (None if (one_time_expires_at or existing_account) else DEFAULT_PASSWORD),
+            one_time_expires_at=one_time_expires_at,
+            existing_account=existing_account,
         )
         if not send_result.get("success"):
             print(f"[users] Welcome email failed for {mask_email(email)}: {send_result.get('error')}")
@@ -316,6 +327,12 @@ async def create_user_endpoint(
 ):
     """Create a new user (requires authentication and authorization)."""
     user_data = request.dict()
+    one_time = password_policy.one_time_password_enabled()
+    one_time_plain = None
+    if one_time:
+        # An administrator can no longer choose a user's password: the server issues a random one-time password.
+        one_time_plain = password_policy.generate_one_time_password()
+        user_data["password"] = one_time_plain
     # NOTE: hash password before storing in production
     if user_data.get("phone"):
         from utils.db.users_db import normalize_phone
@@ -330,10 +347,28 @@ async def create_user_endpoint(
         if "permission" in err_msg.lower():
             raise HTTPException(status_code=403, detail=err_msg)
         raise HTTPException(status_code=400, detail=err_msg)
-    result["data"] = _ensure_firebase_and_persist_uid(result.get("data"), request.password)
+    fb_status: dict = {}
     reactivated = result.get("reactivated", False)
+    result["data"] = _ensure_firebase_and_persist_uid(
+        result.get("data"), one_time_plain if one_time else request.password, status_out=fb_status
+    )
     created_user_row = _extract_created_user_row(result.get("data"))
     created_id = created_user_row.get("user_id") if created_user_row else None
+
+    one_time_expires_at = None
+    existing_account = False
+    if one_time and not reactivated and created_id:
+        if fb_status.get("firebase_created"):
+            # The generated password is the one now in force in Firebase: flag the account so it must be changed.
+            try:
+                one_time_expires_at = password_policy.mark_password_change_required(str(created_id), one_time_plain)
+            except Exception as exc:
+                # The account would otherwise keep a mailed password with no forced change; do not send it.
+                print(f"[users create] could not flag one-time password for {created_id}: {exc}")
+                raise HTTPException(status_code=500, detail="User was created but the one-time password could not be recorded")
+        else:
+            # A Firebase account for this email already existed: its own password stays, nothing to flag or mail.
+            existing_account = True
     
     # Audit log user creation / reactivation
     await log_audit_event(
@@ -353,7 +388,12 @@ async def create_user_endpoint(
 
     if not reactivated:
         try:
-            await _send_welcome_email(result.get("data"), request.password)
+            await _send_welcome_email(
+                result.get("data"),
+                one_time_plain if one_time_expires_at else (None if one_time else request.password),
+                one_time_expires_at=one_time_expires_at,
+                existing_account=existing_account,
+            )
         except Exception as exc:
             print(f"[users create] Warning: Failed to send welcome email: {exc}")
 
@@ -702,5 +742,27 @@ async def resend_welcome_email_endpoint(
     user_data = user_res.get("data")
     if not user_data:
         raise HTTPException(status_code=404, detail="User not found")
+    if password_policy.one_time_password_enabled():
+        # New one-time password; the old one stops working. Only for an account that has not set its own password:
+        # otherwise this would let an administrator reset a working user's password.
+        if password_policy.password_change_state(str(target_user_id)) is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This user has already set their own password. They can use the password-reset flow instead.",
+            )
+        fb_rows = (
+            get_service_supabase_client().table("users").select("firebase_uid")
+            .eq("user_id", str(target_user_id)).limit(1).execute().data or []
+        )
+        firebase_uid = fb_rows[0].get("firebase_uid") if fb_rows else None
+        if not firebase_uid:
+            raise HTTPException(status_code=409, detail="This user has no sign-in account to issue a password for")
+        try:
+            plain, expires_at = await password_policy.issue_one_time_password_async(str(target_user_id), str(firebase_uid))
+        except Exception as exc:
+            print(f"[users resend] could not issue one-time password for {target_user_id}: {exc}")
+            raise HTTPException(status_code=500, detail="Could not issue a new one-time password")
+        await _send_welcome_email(user_data, plain, one_time_expires_at=expires_at)
+        return {"success": True, "message": "A new one-time password was emailed"}
     await _send_welcome_email(user_data)
     return {"success": True, "message": "Welcome email sent successfully"}
