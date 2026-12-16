@@ -5,7 +5,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
-from utils.supabase_client import supabase
+from utils.supabase_client import supabase, supabase_admin
 from .sanitizer import sanitize_provider_payload
 from .sarvam_service import SarvamAPIError, SarvamService
 from .schemas import (
@@ -946,6 +946,36 @@ class VoiceService:
             }
 
             try:
+                # Check if a global/canonical record already exists for this sarvam_campaign_id
+                # so syncing from another sidebar company updates it instead of creating duplicates.
+                global_match = None
+                try:
+                    gm_resp = (
+                        supabase_admin.table("outbound_campaigns")
+                        .select("id, company_id, is_global")
+                        .eq("provider", "sarvam")
+                        .eq("sarvam_campaign_id", ext_id)
+                        .order("is_global", desc=True)
+                        .limit(1)
+                        .execute()
+                    )
+                    if gm_resp.data:
+                        global_match = gm_resp.data[0]
+                except Exception:
+                    global_match = None
+
+                if global_match and (
+                    global_match.get("is_global")
+                    or global_match.get("company_id") is None
+                    or str(global_match.get("company_id")) != str(company_id)
+                ):
+                    update_payload = {k: v for k, v in upsert_camp.items() if k not in ("company_id", "created_by")}
+                    supabase_admin.table("outbound_campaigns").update(update_payload).eq(
+                        "id", global_match["id"]
+                    ).execute()
+                    camp_counts.updated += 1
+                    continue
+
                 table = supabase.table("outbound_campaigns")
                 if hasattr(table, "upsert"):
                     table.upsert(

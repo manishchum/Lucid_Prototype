@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Building2,
   FileText,
   PhoneOutgoing,
   RefreshCw,
@@ -9,6 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
+import {
+  fetchAvailableCompanies,
+  type CompanyOption,
+} from '@/lib/voice/access-api';
+import {
+  fetchExperienceCallLogs,
+  type ExperienceCallLogItem,
+} from '@/lib/voice/experience-api';
 import {
   fetchOutboundCampaigns,
   getAgentTranscript,
@@ -217,6 +226,8 @@ function normalizeLiveInteraction(
 }
 
 export const VoiceCallLogsView: React.FC = () => {
+  const [companies, setCompanies] = useState<CompanyOption[]>([]);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('all');
   const [campaigns, setCampaigns] = useState<OutboundCampaignSummary[]>([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
   const [connectivityFilter, setConnectivityFilter] = useState<'all' | 'connected'>('all');
@@ -234,9 +245,13 @@ export const VoiceCallLogsView: React.FC = () => {
 
   const loadCampaigns = useCallback(async () => {
     try {
-      const res = await fetchOutboundCampaigns({ limit: 100 });
+      const [res, companiesRes] = await Promise.all([
+        fetchOutboundCampaigns({ limit: 100 }),
+        fetchAvailableCompanies().catch(() => [] as CompanyOption[]),
+      ]);
       const list = (res.items || []).filter((c) => Boolean(c.linked_agent?.id));
       setCampaigns(list);
+      setCompanies(companiesRes);
       if (list.length > 0 && !selectedCampaignId) {
         setSelectedCampaignId(list[0].campaign_id);
       }
@@ -250,19 +265,50 @@ export const VoiceCallLogsView: React.FC = () => {
   }, [loadCampaigns]);
 
   const loadLogs = useCallback(async () => {
-    if (!selectedCampaignId) {
-      setRows([]);
-      return;
-    }
-    const campaign = campaigns.find((c) => c.campaign_id === selectedCampaignId);
-    const agentId = campaign?.linked_agent?.id;
-    if (!campaign || !agentId) {
-      setRows([]);
-      return;
-    }
     setLoading(true);
     setError(null);
     try {
+      const companyLogs = await fetchExperienceCallLogs(selectedCompanyId);
+      if (companyLogs.items && companyLogs.items.length > 0) {
+        const mapped: NormalizedCallLogRow[] = companyLogs.items.map((lg: ExperienceCallLogItem, idx: number) => {
+          const st = String(lg.status || 'completed').toLowerCase();
+          return {
+            id: lg.id || `log-${idx}`,
+            campaignId: lg.campaign_id || '',
+            campaignName: lg.campaign_name || lg.company_name || 'Outbound Campaign',
+            agentId: lg.agent_id || '',
+            interactionId: lg.interaction_id,
+            attemptedAt: lg.attempted_at,
+            endTime: lg.end_time,
+            language: lg.language || '—',
+            messageCount: lg.message_count ?? '—',
+            avgAgentLatency: formatLatency(lg.avg_agent_latency),
+            avgUserLatency: formatLatency(lg.avg_user_latency),
+            userContact: lg.user_contact || '—',
+            status: st,
+            connected: ['completed', 'connected', 'answered', 'success'].includes(st),
+            raw: lg.raw || {},
+          };
+        });
+        mapped.sort((a, b) => {
+          const ta = toTimestampMs(a.attemptedAt) || toTimestampMs(a.endTime);
+          const tb = toTimestampMs(b.attemptedAt) || toTimestampMs(b.endTime);
+          return tb - ta;
+        });
+        setRows(mapped);
+        return;
+      }
+
+      if (!selectedCampaignId || selectedCompanyId !== 'all') {
+        setRows([]);
+        return;
+      }
+      const campaign = campaigns.find((c) => c.campaign_id === selectedCampaignId);
+      const agentId = campaign?.linked_agent?.id;
+      if (!campaign || !agentId) {
+        setRows([]);
+        return;
+      }
       const res = await listAgentInteractions(agentId);
       const items = (res.items || res.interactions || []) as Array<Record<string, unknown>>;
       const normalized = items.map((item, idx) =>
@@ -280,7 +326,7 @@ export const VoiceCallLogsView: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [campaigns, selectedCampaignId]);
+  }, [campaigns, selectedCampaignId, selectedCompanyId]);
 
   useEffect(() => {
     void loadLogs();
@@ -363,6 +409,23 @@ export const VoiceCallLogsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+            <Building2 className="w-4 h-4 text-blue-600" />
+            <select
+              value={selectedCompanyId}
+              onChange={(e) => setSelectedCompanyId(e.target.value)}
+              aria-label="Filter call logs by company"
+              className="text-sm text-slate-800 bg-transparent focus:outline-none"
+            >
+              <option value="all">All Companies</option>
+              {companies.map((co) => (
+                <option key={co.company_id} value={co.company_id}>
+                  {co.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
             <PhoneOutgoing className="w-4 h-4 text-blue-600" />
             <select

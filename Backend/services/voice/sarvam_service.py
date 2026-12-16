@@ -4,11 +4,14 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 import httpx
 
 logger = logging.getLogger(__name__)
+
+_E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 
 from .sanitizer import mask_phone_number, sanitize_provider_payload
 from .schemas import (
@@ -30,22 +33,22 @@ class SarvamAPIError(Exception):
 
 
 class SarvamConfigError(SarvamAPIError):
-    def __init__(self, message: str = "Sarvam API configuration is incomplete."):
+    def __init__(self, message: str = "Voice provider configuration is incomplete."):
         super().__init__(message, status_code=503)
 
 
 class SarvamAuthError(SarvamAPIError):
-    def __init__(self, message: str = "Sarvam API authentication failed."):
+    def __init__(self, message: str = "Voice provider authentication failed."):
         super().__init__(message, status_code=502)
 
 
 class SarvamRateLimitError(SarvamAPIError):
-    def __init__(self, message: str = "Sarvam API rate limit exceeded."):
+    def __init__(self, message: str = "Voice provider rate limit exceeded."):
         super().__init__(message, status_code=429)
 
 
 class SarvamTimeoutError(SarvamAPIError):
-    def __init__(self, message: str = "Sarvam API request timed out."):
+    def __init__(self, message: str = "Voice provider request timed out."):
         super().__init__(message, status_code=504)
 
 
@@ -116,7 +119,7 @@ class SarvamService:
         ]
         if missing:
             raise SarvamConfigError(
-                f"Sarvam integration is not configured on the server (missing: {', '.join(missing)})."
+                f"Voice provider integration is not configured on the server (missing: {', '.join(missing)})."
             )
 
     def _headers(self) -> Dict[str, str]:
@@ -149,9 +152,9 @@ class SarvamService:
                     )
 
                 if response.status_code in (401, 403):
-                    raise SarvamAuthError("Sarvam API rejected the configured credentials.")
+                    raise SarvamAuthError("Voice provider rejected the configured credentials.")
                 if response.status_code == 404:
-                    raise SarvamAPIError("Requested Sarvam resource was not found.", status_code=404)
+                    raise SarvamAPIError("Requested voice resource was not found.", status_code=404)
                 if response.status_code == 429:
                     if attempt < self.max_retries:
                         await asyncio.sleep(0.5 * (2**attempt))
@@ -162,20 +165,20 @@ class SarvamService:
                         await asyncio.sleep(0.5 * (2**attempt))
                         continue
                     raise SarvamAPIError(
-                        f"Sarvam upstream error ({response.status_code}).",
+                        f"Voice provider upstream error ({response.status_code}).",
                         status_code=502,
                     )
                 if response.status_code >= 400:
-                    detail_msg = f"Sarvam request failed with status {response.status_code}."
+                    detail_msg = f"Voice provider request failed with status {response.status_code}."
                     try:
                         err_json = response.json()
                         if isinstance(err_json, dict):
                             raw_detail = err_json.get("detail") or err_json.get("message") or err_json.get("error")
                             if raw_detail:
-                                detail_msg = f"Sarvam ({response.status_code}): {str(raw_detail)[:300]}"
+                                detail_msg = f"Voice provider ({response.status_code}): {str(raw_detail)[:300]}"
                     except Exception:
                         if response.text:
-                            detail_msg = f"Sarvam ({response.status_code}): {response.text[:300]}"
+                            detail_msg = f"Voice provider ({response.status_code}): {response.text[:300]}"
                     raise SarvamAPIError(
                         detail_msg,
                         status_code=response.status_code if response.status_code in (400, 409, 422) else 502,
@@ -197,9 +200,9 @@ class SarvamService:
                 if attempt < self.max_retries:
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
-                raise SarvamAPIError("Failed to communicate with Sarvam API.", status_code=502) from exc
+                raise SarvamAPIError("Failed to communicate with voice provider.", status_code=502) from exc
 
-        raise SarvamAPIError(f"Sarvam request failed: {last_exc}", status_code=502)
+        raise SarvamAPIError(f"Voice provider request failed: {last_exc}", status_code=502)
 
     async def _request_bytes(self, path: str) -> Optional[bytes]:
         self._validate_config()
@@ -210,19 +213,19 @@ class SarvamService:
             if response.status_code == 404:
                 return None
             if response.status_code in (401, 403):
-                raise SarvamAuthError("Sarvam API rejected the configured credentials.")
+                raise SarvamAuthError("Voice provider rejected the configured credentials.")
             if response.status_code == 429:
                 raise SarvamRateLimitError()
             if response.status_code >= 400:
                 raise SarvamAPIError(
-                    f"Sarvam binary fetch failed with status {response.status_code}.",
+                    f"Voice provider binary fetch failed with status {response.status_code}.",
                     status_code=502,
                 )
             return response.content
         except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise SarvamTimeoutError() from exc
         except httpx.HTTPError as exc:
-            raise SarvamAPIError("Failed to fetch binary resource from Sarvam API.", status_code=502) from exc
+            raise SarvamAPIError("Failed to fetch binary resource from voice provider.", status_code=502) from exc
 
     @staticmethod
     def _normalize_schedule(raw: Optional[Dict[str, Any]]) -> Optional[SarvamScheduleConfig]:
@@ -391,6 +394,15 @@ class SarvamService:
             return [i for i in items if isinstance(i, dict)]
         except SarvamAPIError:
             return []
+
+    async def get_campaign_cohort(self, campaign_id: str, cohort_id: str) -> Dict[str, Any]:
+        """GET /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/campaigns/{campaign_id}/cohorts/{cohort_id}"""
+        path = (
+            f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}"
+            f"/campaigns/{campaign_id}/cohorts/{quote(cohort_id, safe='')}"
+        )
+        data = await self._request_json("GET", path)
+        return sanitize_provider_payload(data)
 
     async def list_deployments(self) -> List[Dict[str, Any]]:
         """List Sarvam telephony deployments (GET /app-authoring/v1/.../deployments)."""
@@ -600,12 +612,15 @@ class SarvamService:
         """POST /outbounds/v1/orgs/{org_id}/workspaces/{workspace_id}/outbounds"""
         path = f"/outbounds/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}/outbounds"
         conn_cfg = connection_config or await self._resolve_default_connection_config()
+        if not conn_cfg:
+            raise SarvamConfigError(
+                "No active telephony connection/endpoint found in the Sarvam workspace for instant outbound calls. "
+                "Use campaign cohort streaming or configure a telephony connection in Sarvam."
+            )
 
-        app_cfg: Dict[str, Any] = {"app_id": app_id}
+        app_cfg: Dict[str, Any] = {"app_id": app_id, "connection_config": conn_cfg}
         if app_version is not None:
             app_cfg["app_version"] = app_version
-        if conn_cfg:
-            app_cfg["connection_config"] = conn_cfg
 
         results: List[Dict[str, Any]] = []
         for phone in phone_numbers:
@@ -677,9 +692,134 @@ class SarvamService:
         users: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """POST /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/campaigns/{campaign_id}/cohorts/stream"""
+        if not users:
+            raise SarvamAPIError("At least one user is required for cohort streaming.", status_code=400)
+        if len(users) > 1000:
+            raise SarvamAPIError(
+                f"Sarvam cohorts/stream accepts at most 1000 users per request (received {len(users)}).",
+                status_code=400,
+            )
+
+        normalized_users: List[Dict[str, Any]] = []
+        for idx, u in enumerate(users):
+            phone = str(u.get("user_phone_number") or u.get("phone_number") or "").strip()
+            if not phone:
+                raise SarvamAPIError(f"Cohort user at index {idx} is missing user_phone_number.", status_code=400)
+            if not _E164_RE.match(phone):
+                raise SarvamAPIError(
+                    f"Cohort user at index {idx} has invalid E.164 phone number '{_mask_phone_number(phone)}'.",
+                    status_code=400,
+                )
+            entry: Dict[str, Any] = {"user_phone_number": phone}
+            if u.get("user_identifier"):
+                entry["user_identifier"] = str(u["user_identifier"]).strip()
+            if isinstance(u.get("app_variables"), dict) and u["app_variables"]:
+                entry["app_variables"] = {str(k): str(v) for k, v in u["app_variables"].items() if v is not None}
+            if isinstance(u.get("app_overrides"), dict) and u["app_overrides"]:
+                entry["app_overrides"] = {str(k): str(v) for k, v in u["app_overrides"].items() if v is not None}
+            normalized_users.append(entry)
+
         path = f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}/campaigns/{campaign_id}/cohorts/stream"
-        data = await self._request_json("POST", path, json_body={"name": name, "users": users})
-        return sanitize_provider_payload(data)
+        masked_request_users = [
+            {
+                "user_phone_number": _mask_phone_number(u["user_phone_number"]),
+                **({"user_identifier": u["user_identifier"]} if u.get("user_identifier") else {}),
+            }
+            for u in normalized_users
+        ]
+        logger.info(
+            "Sarvam cohorts/stream request: org=%s workspace=%s campaign_id=%s cohort_name=%s user_count=%d payload=%s",
+            self.org_id,
+            self.workspace_id,
+            campaign_id,
+            name,
+            len(normalized_users),
+            {"name": name, "users": masked_request_users},
+        )
+        data = await self._request_json("POST", path, json_body={"name": name, "users": normalized_users})
+        sanitized_resp = sanitize_provider_payload(data)
+        logger.info(
+            "Sarvam cohorts/stream response: campaign_id=%s cohort_id=%s status=%s response=%s",
+            campaign_id,
+            sanitized_resp.get("cohort_id") or sanitized_resp.get("id"),
+            sanitized_resp.get("status"),
+            sanitized_resp,
+        )
+        return sanitized_resp
+
+    @staticmethod
+    def _build_cohort_user_results(
+        submitted_users: List[Dict[str, Any]],
+        provider_response: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        """Derive per-user accept/reject statuses from Sarvam's cohort stream response."""
+        rejected_by_key: Dict[str, str] = {}
+        for err_key in ("rejected_users", "failed_users", "errors", "invalid_users"):
+            raw_list = provider_response.get(err_key)
+            if not isinstance(raw_list, list):
+                continue
+            for item in raw_list:
+                if isinstance(item, dict):
+                    phone = str(item.get("user_phone_number") or item.get("phone_number") or "").strip()
+                    ident = str(item.get("user_identifier") or "").strip()
+                    reason = str(item.get("reason") or item.get("error") or item.get("message") or "Rejected by provider")
+                    if phone:
+                        rejected_by_key[phone] = reason
+                    if ident:
+                        rejected_by_key[ident] = reason
+
+        results: List[Dict[str, Any]] = []
+        for u in submitted_users:
+            raw_phone = str(u.get("user_phone_number") or u.get("phone_number") or "").strip()
+            ident = str(u.get("user_identifier") or "").strip() or None
+            reason = rejected_by_key.get(raw_phone) or (rejected_by_key.get(ident) if ident else None)
+            results.append(
+                {
+                    "user_phone_number": _mask_phone_number(raw_phone),
+                    "user_identifier": ident,
+                    "status": "rejected" if reason else "accepted",
+                    "reason": reason,
+                }
+            )
+        return results
+
+    async def add_user_to_campaign_cohort(
+        self,
+        campaign_id: str,
+        user: Optional[Dict[str, Any]] = None,
+        *,
+        users: Optional[List[Dict[str, Any]]] = None,
+        cohort_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Add one or more users to an active Sarvam campaign cohort via cohorts/stream."""
+        clean_campaign_id = str(campaign_id or "").strip()
+        if not clean_campaign_id:
+            raise SarvamAPIError("campaign_id is required to add users to a campaign cohort.", status_code=400)
+
+        target_users: List[Dict[str, Any]] = []
+        if user is not None:
+            target_users.append(user)
+        if users:
+            target_users.extend(users)
+        if not target_users:
+            raise SarvamAPIError("At least one user record is required for campaign cohort streaming.", status_code=400)
+
+        resolved_name = (cohort_name or "").strip() or (
+            f"Campaign Call {datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        )
+        resp = await self.stream_cohort_users(
+            campaign_id=clean_campaign_id,
+            name=resolved_name,
+            users=target_users,
+        )
+        user_results = self._build_cohort_user_results(target_users, resp)
+        return {
+            **resp,
+            "cohort_id": resp.get("cohort_id") or resp.get("id"),
+            "cohort_name": resolved_name,
+            "status": str(resp.get("status") or "queued"),
+            "user_results": user_results,
+        }
 
     @staticmethod
     def _default_analytics_window(

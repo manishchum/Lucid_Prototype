@@ -17,19 +17,12 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services.voice.sarvam_service import SarvamService
+from services.voice.schemas import OutboundCampaignDetail
 from services.voice.voice_operations_service import (
-    CreateDeploymentRequest,
     CreateOutboundCampaignRequest,
-    PhoneTestCallRequest,
-    SimulatedTestRequest,
     StreamCohortRequest,
     VoiceOperationsService,
 )
-
-
-# ---------------------------------------------------------------------------
-# Lightweight in-memory Supabase fake for VoiceOperationsService tests
-# ---------------------------------------------------------------------------
 
 
 class _FakeResult:
@@ -93,7 +86,7 @@ class _FakeQuery:
         rows = self.db.tables.setdefault(self.table_name, [])
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        if self._op == "insert":
+        if self._op in ("insert", "upsert"):
             items = self._payload if isinstance(self._payload, list) else [self._payload]
             inserted = []
             for item in items:
@@ -104,18 +97,6 @@ class _FakeQuery:
                 rows.append(row)
                 inserted.append(dict(row))
             return _FakeResult(inserted)
-
-        if self._op == "upsert":
-            items = self._payload if isinstance(self._payload, list) else [self._payload]
-            upserted = []
-            for item in items:
-                row = dict(item)
-                row.setdefault("id", str(uuid.uuid4()))
-                row.setdefault("created_at", now_iso)
-                row.setdefault("updated_at", now_iso)
-                rows.append(row)
-                upserted.append(dict(row))
-            return _FakeResult(upserted)
 
         if self._op == "update":
             updated = []
@@ -141,8 +122,6 @@ class _FakeOpsDB:
         self.tables: Dict[str, List[Dict[str, Any]]] = initial or {
             "outbound_agents": [],
             "outbound_campaigns": [],
-            "voice_agent_deployments": [],
-            "voice_agent_test_calls": [],
             "voice_agent_sync_logs": [],
         }
 
@@ -160,68 +139,23 @@ def _seed_db() -> _FakeOpsDB:
                     "provider": "sarvam",
                     "external_agent_id": "sarvam-app-123",
                     "external_agent_name": "Onboarding Coach",
-                    "agent_status": "production_ready",
-                    "is_testing_only": False,
+                    "agent_status": "active",
                     "is_active": True,
                     "agent_config": {"app_version": 2},
                     "created_by": "user-1",
-                },
-                {
-                    "id": "agent-draft-1",
-                    "company_id": "comp-1",
-                    "provider": "sarvam",
-                    "external_agent_id": "lucid-draft-abc",
-                    "external_agent_name": "Local Draft",
-                    "agent_status": "draft",
-                    "is_testing_only": True,
-                    "is_active": True,
-                    "agent_config": {},
-                    "created_by": "user-1",
-                },
+                }
             ],
             "outbound_campaigns": [],
-            "voice_agent_deployments": [],
-            "voice_agent_test_calls": [],
             "voice_agent_sync_logs": [],
         }
     )
 
 
-# ---------------------------------------------------------------------------
-# Phase 5 SarvamService REST Tests (Mocked httpx)
-# ---------------------------------------------------------------------------
-
-
-def test_sarvam_service_phase5_rest_methods():
+def test_sarvam_service_outbound_and_analytics_rest_methods():
     async def _run():
         sarvam = SarvamService(api_key="test-key", base_url="https://api.sarvam.ai")
 
         with patch.object(sarvam, "_request_json", new_callable=AsyncMock) as mock_json:
-            mock_json.return_value = {"items": [{"id": "suite-1", "name": "Smoke"}]}
-            suites = await sarvam.list_test_suites(app_id="app-1")
-            assert len(suites) == 1
-            assert suites[0]["id"] == "suite-1"
-
-            mock_json.return_value = {"run_id": "run-1", "status": "running"}
-            run_res = await sarvam.run_simulated_eval(test_suite_id="suite-1", app_id="app-1", app_version=2)
-            assert run_res["run_id"] == "run-1"
-
-            mock_json.return_value = {"attempt_id": "att-1", "status": "initiated"}
-            call_res = await sarvam.place_phone_test_call(
-                app_id="app-1",
-                phone_numbers=["+919876543210"],
-                app_version=2,
-            )
-            assert call_res["attempt_id"] == "att-1"
-
-            mock_json.return_value = {"deployment_id": "dep-1", "status": "active"}
-            dep_res = await sarvam.create_deployment({"name": "Inbound Main", "app_id": "app-1"})
-            assert dep_res["deployment_id"] == "dep-1"
-
-            mock_json.return_value = {"status": "paused"}
-            st_res = await sarvam.update_deployment_status("dep-1", "paused")
-            assert st_res["status"] == "paused"
-
             mock_json.return_value = {
                 "campaign_id": "camp-99",
                 "name": "Q1 Checkin",
@@ -250,10 +184,8 @@ def test_sarvam_service_phase5_rest_methods():
             tr = await sarvam.get_interaction_transcript(app_id="app-1", interaction_id="int-1")
             assert tr["transcript"][0]["text"] == "Hello"
 
-        # Recording bytes + 404 None
         mock_resp_ok = MagicMock(status_code=200, content=b"RIFF....WAVE", text="")
         mock_resp_404 = MagicMock(status_code=404, content=b"", text="Not found")
-
         mock_client = AsyncMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -268,110 +200,21 @@ def test_sarvam_service_phase5_rest_methods():
     asyncio.run(_run())
 
 
-# ---------------------------------------------------------------------------
-# Phase 5 VoiceOperationsService Tests
-# ---------------------------------------------------------------------------
-
-
-def test_operations_phone_test_call_safety_and_masking():
+def test_operations_create_campaign_and_stream_cohort():
     async def _run():
         fake_db = _seed_db()
         sarvam = SarvamService(api_key="test-key")
         ops = VoiceOperationsService(sarvam_service=sarvam)
 
-        # Invalid E.164 rejected by schema
         with pytest.raises(ValidationError):
-            PhoneTestCallRequest(phone_numbers=["9876543210"], confirm_call=True)
+            StreamCohortRequest(name="Bad", users=[{"phone_number": "9876543210"}])
 
         with (
             patch("services.voice.voice_operations_service.supabase", fake_db),
             patch("services.voice.voice_service.supabase", fake_db),
-            patch.object(sarvam, "place_phone_test_call", new_callable=AsyncMock) as mock_call,
-        ):
-            # confirm_call=False rejected with 400
-            with pytest.raises(HTTPException) as exc_info:
-                await ops.place_phone_test_call(
-                    company_id="comp-1",
-                    user_id="user-1",
-                    agent_id="agent-sarvam-1",
-                    req=PhoneTestCallRequest(phone_numbers=["+919876543210"], confirm_call=False),
-                )
-            assert exc_info.value.status_code == 400
-            mock_call.assert_not_awaited()
-
-            # confirm_call=True succeeds and masks phone number
-            mock_call.return_value = {"attempt_id": "att-123", "status": "initiated"}
-            rec = await ops.place_phone_test_call(
-                company_id="comp-1",
-                user_id="user-1",
-                agent_id="agent-sarvam-1",
-                req=PhoneTestCallRequest(phone_numbers=["+919876543210"], app_version=2, confirm_call=True),
-            )
-            assert rec.sarvam_attempt_id == "att-123"
-            assert "9876543210" not in (rec.test_phone_reference or "")
-            assert len(fake_db.tables["voice_agent_test_calls"]) == 1
-            assert fake_db.tables["voice_agent_sync_logs"][-1]["transport"] == "rest"
-
-            # Local draft rejected
-            with pytest.raises(HTTPException) as draft_exc:
-                await ops.place_phone_test_call(
-                    company_id="comp-1",
-                    user_id="user-1",
-                    agent_id="agent-draft-1",
-                    req=PhoneTestCallRequest(phone_numbers=["+919876543210"], confirm_call=True),
-                )
-            assert draft_exc.value.status_code == 400
-
-            # Cross-company rejected
-            with pytest.raises(HTTPException) as tenant_exc:
-                await ops.place_phone_test_call(
-                    company_id="comp-OTHER",
-                    user_id="user-2",
-                    agent_id="agent-sarvam-1",
-                    req=PhoneTestCallRequest(phone_numbers=["+919876543210"], confirm_call=True),
-                )
-            assert tenant_exc.value.status_code == 404
-
-    asyncio.run(_run())
-
-
-def test_operations_deployments_and_campaigns():
-    async def _run():
-        fake_db = _seed_db()
-        sarvam = SarvamService(api_key="test-key")
-        ops = VoiceOperationsService(sarvam_service=sarvam)
-
-        with (
-            patch("services.voice.voice_operations_service.supabase", fake_db),
-            patch("services.voice.voice_service.supabase", fake_db),
-            patch.object(sarvam, "create_deployment", new_callable=AsyncMock) as mock_dep,
-            patch.object(sarvam, "update_deployment_status", new_callable=AsyncMock) as mock_dep_st,
             patch.object(sarvam, "create_campaign", new_callable=AsyncMock) as mock_camp,
+            patch.object(sarvam, "stream_cohort_users", new_callable=AsyncMock) as mock_stream,
         ):
-            mock_dep.return_value = {"deployment_id": "dep-sarvam-1", "status": "active"}
-            dep = await ops.create_deployment(
-                company_id="comp-1",
-                user_id="user-1",
-                agent_id="agent-sarvam-1",
-                req=CreateDeploymentRequest(
-                    deployment_name="Support Line",
-                    app_version=2,
-                    connection_configs=[{"provider": "plivo", "phone_number": "+911234567890"}],
-                ),
-            )
-            assert dep.sarvam_deployment_id == "dep-sarvam-1"
-            assert dep.status == "active"
-
-            mock_dep_st.return_value = {"status": "paused"}
-            dep_paused = await ops.update_deployment_status(
-                company_id="comp-1",
-                user_id="user-1",
-                deployment_id=dep.id,
-                action="paused",
-            )
-            assert dep_paused.status == "paused"
-
-            # Campaign confirm_launch=False rejected
             camp_req_unconfirmed = CreateOutboundCampaignRequest(
                 name="Safety Check",
                 app_version=2,
@@ -390,9 +233,6 @@ def test_operations_deployments_and_campaigns():
                 )
             assert exc_info.value.status_code == 400
             mock_camp.assert_not_awaited()
-
-            # Campaign confirm_launch=True persists campaign + outbound deployment
-            from services.voice.schemas import OutboundCampaignDetail
 
             mock_camp.return_value = OutboundCampaignDetail(
                 campaign_id="camp-sarvam-77",
@@ -420,6 +260,14 @@ def test_operations_deployments_and_campaigns():
             )
             assert created["campaign"].campaign_id == "camp-sarvam-77"
             assert len(fake_db.tables["outbound_campaigns"]) == 1
-            assert len(fake_db.tables["voice_agent_deployments"]) == 2
+
+            mock_stream.return_value = {"cohort_id": "coh-77", "queued": 1}
+            streamed = await ops.stream_cohort_to_campaign(
+                company_id="comp-1",
+                user_id="user-1",
+                campaign_id="camp-sarvam-77",
+                req=StreamCohortRequest(name="Wave 1", users=[{"phone_number": "+919876543210"}]),
+            )
+            assert streamed["cohort_id"] == "coh-77"
 
     asyncio.run(_run())

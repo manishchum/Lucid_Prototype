@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
 
 from services.voice.voice_operations_service import (
-    CreateDeploymentRequest,
     CreateOutboundCampaignRequest,
-    DeploymentRecord,
-    PhoneTestCallRequest,
-    SimulatedTestRequest,
     StreamCohortRequest,
-    TestCallRecord,
     VoiceOperationsService,
 )
 from utils.auth import (
@@ -28,97 +22,6 @@ router = APIRouter(
     tags=["Voice Operations (REST)"],
     dependencies=[Depends(require_addon("voice_agent"))],
 )
-
-
-@router.get("/agents/{agent_id}/test-suites")
-async def list_agent_test_suites(
-    agent_id: str,
-    company_id: str = Depends(get_effective_company_id),
-) -> List[Dict[str, Any]]:
-    service = VoiceOperationsService()
-    return await service.list_test_suites(company_id=company_id, agent_id=agent_id)
-
-
-@router.post("/agents/{agent_id}/tests/simulated", response_model=TestCallRecord)
-async def run_simulated_test(
-    agent_id: str,
-    payload: SimulatedTestRequest,
-    company_id: str = Depends(require_company_admin),
-    auth_ctx: RequestAuth = Depends(get_request_auth_required),
-) -> TestCallRecord:
-    service = VoiceOperationsService()
-    return await service.run_simulated_test(
-        company_id=company_id,
-        user_id=str(auth_ctx.user_id),
-        agent_id=agent_id,
-        req=payload,
-    )
-
-
-@router.post("/agents/{agent_id}/tests/phone", response_model=TestCallRecord)
-async def place_phone_test_call(
-    agent_id: str,
-    payload: PhoneTestCallRequest,
-    company_id: str = Depends(require_company_admin),
-    auth_ctx: RequestAuth = Depends(get_request_auth_required),
-) -> TestCallRecord:
-    service = VoiceOperationsService()
-    return await service.place_phone_test_call(
-        company_id=company_id,
-        user_id=str(auth_ctx.user_id),
-        agent_id=agent_id,
-        req=payload,
-    )
-
-
-@router.get("/agents/{agent_id}/tests", response_model=List[TestCallRecord])
-async def list_agent_test_calls(
-    agent_id: str,
-    company_id: str = Depends(get_effective_company_id),
-) -> List[TestCallRecord]:
-    service = VoiceOperationsService()
-    return service.list_test_calls(company_id=company_id, agent_id=agent_id)
-
-
-@router.post("/agents/{agent_id}/deployments", response_model=DeploymentRecord)
-async def create_inbound_deployment(
-    agent_id: str,
-    payload: CreateDeploymentRequest,
-    company_id: str = Depends(require_company_admin),
-    auth_ctx: RequestAuth = Depends(get_request_auth_required),
-) -> DeploymentRecord:
-    service = VoiceOperationsService()
-    return await service.create_deployment(
-        company_id=company_id,
-        user_id=str(auth_ctx.user_id),
-        agent_id=agent_id,
-        req=payload,
-    )
-
-
-@router.get("/deployments", response_model=List[DeploymentRecord])
-async def list_deployments(
-    agent_id: Optional[str] = Query(None),
-    company_id: str = Depends(get_effective_company_id),
-) -> List[DeploymentRecord]:
-    service = VoiceOperationsService()
-    return service.list_deployments(company_id=company_id, agent_id=agent_id)
-
-
-@router.put("/deployments/{deployment_id}/status", response_model=DeploymentRecord)
-async def update_deployment_status(
-    deployment_id: str,
-    status: Literal["active", "paused"] = Query(...),
-    company_id: str = Depends(require_company_admin),
-    auth_ctx: RequestAuth = Depends(get_request_auth_required),
-) -> DeploymentRecord:
-    service = VoiceOperationsService()
-    return await service.update_deployment_status(
-        company_id=company_id,
-        user_id=str(auth_ctx.user_id),
-        deployment_id=deployment_id,
-        action=status,
-    )
 
 
 @router.post("/agents/{agent_id}/campaigns")

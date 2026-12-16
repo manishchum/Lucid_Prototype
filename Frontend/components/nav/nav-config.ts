@@ -61,6 +61,7 @@ export const learnerGroups: NavGroup[] = [
   row({ key: 'library', label: 'Content Library', icon: Folder, href: '/admin/content-library' }),
   row({ key: 'sprint-verse', label: 'SprintVerse', icon: Award, href: '/employee/skill-upgrade', visibleWhen: (c) => c.hasFeature(FEATURES.SPRINTVERSE) }),
   row({ key: 'roleplay', label: 'Role-Play', icon: Headset, href: '/employee/roleplay', visibleWhen: (c) => c.hasFeature(FEATURES.ROLE_PLAY) }),
+  row({ key: 'voice-agents-experience', label: 'Voice Agents', icon: AudioLines, href: '/employee/voice-agents', visibleWhen: (c) => c.hasFeature(FEATURES.VOICE_AGENT) }),
   row({ key: 'voice-notes', label: 'Voice Notes', icon: Mic, href: '/employee/voice-notes' }),
   row({ key: 'coach', label: 'AI Coach', icon: Sparkles, href: COACH_HREF, visibleWhen: (c) => c.hasFeature(FEATURES.AI_COACH) }),
 ];
@@ -78,7 +79,7 @@ export const managerGroups: NavGroup[] = [
       { key: 'tasks', label: 'Task Management', icon: ListChecks, href: '/task-manager', visibleWhen: (c) => c.hasFeature(FEATURES.TASK_MANAGEMENT) },
       { key: 'assignments', label: 'Assign Sprints', icon: Users, href: '/admin/dashboard/employees', visibleWhen: (c) => c.isAdminTier },
       { key: 'sprint-manager', label: 'Sprint Manager', icon: Upload, href: '/admin/dashboard/uploads', visibleWhen: (c) => c.isAdminTier },
-      { key: 'voice-agents', label: 'Voice Agents', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => c.isAdminTier },
+      { key: 'voice-agents', label: 'Voice Agents', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => c.isDeveloper },
       { key: 'data-points', label: 'Coach Ingestion', icon: Database, href: '/admin/coach-uploads', visibleWhen: (c) => c.isAdminTier && c.hasFeature(FEATURES.AI_COACH) },
       { key: 'review-queue', label: 'Expert in the Loop', icon: CheckCircle2, href: '/admin/dashboard/human-in-the-loop', visibleWhen: (c) => c.isAdminTier },
       { key: 'path-builder', label: '+SprintVerse', icon: Briefcase, href: '/admin/career-journeys', visibleWhen: (c) => c.isAdminTier },
@@ -136,7 +137,10 @@ export function resolveEntries(groups: NavGroup[], ctx: NavContext): NavEntry[] 
   return entries;
 }
 
-export const isItemActive = (item: NavItem, pathname: string | null): boolean => !!pathname && pathname === item.href;
+export const isItemActive = (item: NavItem, pathname: string | null): boolean =>
+  !!pathname &&
+  (pathname === item.href ||
+    (item.href === '/employee/voice-agents' && pathname.startsWith('/employee/voice-agents/')));
 
 /** True when the node, or any page inside it, is the current page. */
 export const nodeHasActive = (node: NavNode, pathname: string | null): boolean =>
@@ -145,7 +149,7 @@ export const nodeHasActive = (node: NavNode, pathname: string | null): boolean =
 // ---- Routes that render the navigation ------------------------------------
 // Every nav page, plus detail pages that belong to the learner flow but are not menu rows.
 // /coach is excluded on purpose: it has its own full-height layout.
-const DETAIL_PAGE_PREFIXES = ['/employee/training-plan', '/employee/module', '/employee/quiz', '/employee/assessment'];
+const DETAIL_PAGE_PREFIXES = ['/employee/training-plan', '/employee/module', '/employee/quiz', '/employee/assessment', '/employee/voice-agents'];
 
 export const NAV_PAGE_PREFIXES: string[] = Array.from(
   new Set([

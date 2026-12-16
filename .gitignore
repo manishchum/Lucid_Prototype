@@ -31,3 +31,14 @@ Tesseract-OCR/
 
 .mcp.json
 .playwright-mcp
+
+# Test files and directories
+tests/
+**/tests/
+**/__tests__/
+test_*.py
+*_test.py
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
