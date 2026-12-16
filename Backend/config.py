@@ -8,6 +8,9 @@ ENV_PATH = BASE_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 
+
+
+
 def clean_env_value(name: str, default: str = "") -> str:
     value = os.getenv(name, default) or ""
     value = value.strip().strip('"').strip("'")
