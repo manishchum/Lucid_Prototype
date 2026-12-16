@@ -214,6 +214,28 @@ def test_retired_default_is_refused_even_when_the_stored_hash_is_the_default(red
     assert e.value.status_code == 401
 
 
+def test_nul_byte_cannot_smuggle_the_default_past_the_string_compare(redis, monkeypatch):
+    monkeypatch.setenv("AUTH_DISABLE_DEFAULT_PASSWORD_LOGIN", "true")
+    for pw in ("shared-default-1\x00junk", "\x00"):
+        with pytest.raises(HTTPException) as e:
+            _login(monkeypatch, pw, default_hash_user=True)
+        assert e.value.status_code == 401
+
+
+def test_an_account_whose_stored_password_is_the_default_cannot_use_password_login_when_retired(redis, monkeypatch):
+    monkeypatch.setenv("AUTH_DISABLE_DEFAULT_PASSWORD_LOGIN", "true")
+    import routes.auth as R
+    import bcrypt as _b
+
+    real = _b.checkpw
+    # emulate a bcrypt build that ignores everything after a NUL: the typed value then matches the stored default hash
+    monkeypatch.setattr(_b, "checkpw", lambda pw, h: real(pw.split(b"\x00")[0], h))
+    monkeypatch.setattr(R, "login_lockout", None, raising=False)
+    with pytest.raises(HTTPException) as e:
+        _login(monkeypatch, "shared-default-1", default_hash_user=True)
+    assert e.value.status_code == 401
+
+
 def test_default_still_works_for_hash_users_while_the_switch_is_off(redis, monkeypatch):
     with pytest.raises(HTTPException) as e:
         _login(monkeypatch, "shared-default-1", default_hash_user=True)
@@ -513,3 +535,22 @@ def test_reactivating_a_user_never_writes_a_plaintext_password(monkeypatch):
     out = asyncio.run(UD.create_user("admin1", {"email": "a@b.co", "company_id": "c1", "name": "A", "password": "Plain-Text-1"}))
     assert out["reactivated"] is True
     assert writes and all("password" not in w for w in writes)
+
+
+def test_hardened_verify_otp_gives_one_answer_for_every_failure(redis, monkeypatch):
+    import routes.auth as R
+
+    monkeypatch.setenv("AUTH_OTP_HARDENING", "true")
+
+    async def no_limit(**kw): return None
+
+    monkeypatch.setattr(R, "check_rate_limit", no_limit)
+    monkeypatch.setattr(R, "get_client_ip", lambda r: "1.1.1.1")
+    req = types.SimpleNamespace(headers={}, client=types.SimpleNamespace(host="1.1.1.1"))
+    seen = set()
+    for reason in ("EXPIRED_OR_NOT_FOUND", "INVALID_CODE_3_REMAINING", "MAX_ATTEMPTS_EXCEEDED", "VERIFICATION_ERROR"):
+        monkeypatch.setattr(R, "verify_otp_code", lambda p, o, r=reason: (False, r))
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(R.verify_otp(R.VerifyOTPRequest(phone="9876543210", otp="123456"), types.SimpleNamespace(add_task=lambda *a, **k: None), req))
+        seen.add((e.value.status_code, e.value.detail))
+    assert seen == {(400, "Invalid or expired OTP.")}

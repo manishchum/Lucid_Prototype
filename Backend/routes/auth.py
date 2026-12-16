@@ -224,6 +224,10 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
     # Verify OTP against Redis with constant-time comparison & max 5 attempt tracking
     is_valid, reason = verify_otp_code(normalized_phone, otp)
     if not is_valid:
+        if otp_hardening_enabled():
+            # One answer for every failure. "N attempts remaining" / "OTP invalidated" exist only when a code was really
+            # sent, so they would tell a registered number from an unregistered one after a single wrong guess.
+            raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
         if reason == "MAX_ATTEMPTS_EXCEEDED":
             raise HTTPException(
                 status_code=400,
@@ -405,6 +409,10 @@ async def password_login(
     normalized_email = (body.email or "").strip().lower()
     if not normalized_email or not body.password:
         raise HTTPException(status_code=400, detail="Email and password are required")
+    if "\x00" in body.password:
+        # bcrypt implementations differ on NUL bytes (some stop reading there), so "default\0anything" could hash-match
+        # the default while differing from it as a string. No real password contains one.
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     # Phase 3b: per-account lockout (AUTH_ACCOUNT_LOCKOUT), keyed by the typed address whether or not it exists.
     from utils import login_lockout
@@ -447,6 +455,11 @@ async def password_login(
     elif user.get("password"):
         try:
             password_matches = bcrypt.checkpw(body.password.encode("utf-8"), user["password"].encode("utf-8"))
+            if password_matches and default_retired and default_pwd:
+                # Decide on the STORED credential, not only on the typed string: an account whose stored password IS
+                # the retired default cannot sign in here at all (its owner uses their Firebase password / a reset).
+                if bcrypt.checkpw(default_pwd.encode("utf-8"), user["password"].encode("utf-8")):
+                    password_matches = False
         except Exception:
             password_matches = False
 
