@@ -167,7 +167,7 @@ function renderPreviewMarkup(source: ResolvedMediaSource, title: string, type: M
 
   if (source.kind === "direct") {
     if (type === "image") {
-      return `<img src="${escapedUrl}" alt="${escapedTitle}" style="width:100%;max-height:460px;object-fit:contain;border-radius:8px;background:#f8fafc;" />`;
+      return `<img src="${escapedUrl}" alt="${escapedTitle}" style="max-width:480px;width:auto;height:auto;max-height:360px;object-fit:contain;display:block;margin:16px auto;border:2px solid #000000;border-radius:8px;background:#ffffff;" loading="lazy" />`;
     }
 
     if (type === "video") {
@@ -197,7 +197,7 @@ function renderPreviewMarkup(source: ResolvedMediaSource, title: string, type: M
 function renderPreviewNode(source: ResolvedMediaSource, title: string, type: ModuleMediaType) {
   if (source.kind === "direct") {
     if (type === "image") {
-      return <img src={source.url} alt={title} className="w-full h-auto max-h-[460px] object-contain rounded-md bg-slate-50" loading="lazy" />;
+      return <img src={source.url} alt={title} className="mx-auto block max-w-full w-auto h-auto max-h-[360px] object-contain rounded-lg border-2 border-black bg-white" style={{ maxWidth: '480px' }} loading="lazy" />;
     }
 
     if (type === "video") {
@@ -345,6 +345,21 @@ export function buildMediaEmbedMarkup(input: ModuleMediaEmbed): string {
           ? "Link preview"
           : `${prettyMediaName(input.type)} embed`;
 
+  const showDescription = Boolean(description && description.toLowerCase() !== title.toLowerCase());
+
+  if (input.type === "image" && source.kind === "direct") {
+    return [
+      `<figure class="module-media-embed" contenteditable="false" data-media-type="${eType}" data-media-src="${eSrc}" data-media-title="${eTitle}" data-media-description="${eDescription}"${eEmbedId ? ` data-media-id="${eEmbedId}"` : ""} style="margin:16px 0;text-align:center;">`,
+      `  ${mediaPreview}`,
+      `  <figcaption class="module-media-caption" style="margin-top:6px;font-size:13px;color:#475569;text-align:center;">${eTitle}</figcaption>`,
+      showDescription ? `  <div class="module-media-description" style="margin-top:2px;font-size:12px;color:#64748b;text-align:center;">${escapeAttribute(description)}</div>` : "",
+      "</figure>",
+      "<p><br/></p>",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   return [
     `<figure class="module-media-embed" contenteditable="false" data-media-type="${eType}" data-media-src="${eSrc}" data-media-title="${eTitle}" data-media-description="${eDescription}"${eEmbedId ? ` data-media-id="${eEmbedId}"` : ""}>`,
     `  <div class="module-media-placeholder" style="padding:12px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;margin:12px 0;">`,
@@ -364,6 +379,22 @@ export function buildMediaEmbedMarkup(input: ModuleMediaEmbed): string {
 function MediaEmbedBlock({ media }: { media: ModuleMediaEmbed }) {
   const title = media.title || `${prettyMediaName(media.type)} embed`;
   const source = resolveMediaSource(media.src, media.type);
+
+  const showDescription = Boolean(
+    media.description && media.description.trim().toLowerCase() !== title.trim().toLowerCase()
+  );
+
+  if (media.type === "image" && source.kind === "direct") {
+    return (
+      <figure className="my-4 text-center">
+        {renderPreviewNode(source, title, media.type)}
+        <figcaption className="mt-2 text-center text-sm text-slate-700">
+          <div className="font-medium">{title}</div>
+          {showDescription ? <div className="text-xs text-slate-500">{media.description}</div> : null}
+        </figcaption>
+      </figure>
+    );
+  }
 
   return (
     <figure className="my-6 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">

@@ -38,4 +38,4 @@ ENV PYTHONPATH=/app/Backend:/app
 EXPOSE 8080
 
 # Run uvicorn respecting Cloud Run's $PORT variable
-CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips=*"]

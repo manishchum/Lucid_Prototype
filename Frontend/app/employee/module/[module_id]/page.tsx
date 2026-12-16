@@ -1210,7 +1210,8 @@ function parseMarkdownContent(content: string) {
     if (listBuffer && currentSection) {
       const tag = listBuffer.type;
       if (tag === 'ul') {
-        currentSection.content += `<ul>${listBuffer.items.map((item) => `<li><span style='font-size:1.1em;margin-right:0.5em;'>•</span>${item}</li>`).join('')}</ul>\n`;
+        const numEmojis = ['1️⃣','2️⃣','3️⃣','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'];
+        currentSection.content += `<ol>${listBuffer.items.map((item, idx) => `<li><span style='font-size:1.1em;margin-right:0.5em;'>${numEmojis[idx] || (idx+1)+'.'}</span>${item}</li>`).join('')}</ol>\n`;
       } else {
         const numEmojis = ['1️⃣','2️⃣','3️⃣','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'];
         currentSection.content += `<ol>${listBuffer.items.map((item, idx) => `<li><span style='font-size:1.1em;margin-right:0.5em;'>${numEmojis[idx] || (idx+1)+'.'}</span>${item}</li>`).join('')}</ol>\n`;
@@ -2733,13 +2734,30 @@ function styleHTMLContent(content: string): string {
     const tables = container.querySelectorAll('table');
     tables.forEach((table) => {
       table.className = 'w-full border-2 border-gray-300 rounded-lg overflow-hidden shadow-sm mb-6';
-      table.setAttribute('style', 'border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: fixed; word-wrap: break-word;');
+      table.setAttribute('style', 'width: 100%; border-collapse: collapse; border: 2px solid rgb(0, 0, 0); table-layout: auto; word-wrap: break-word;');
      
+      // Determine numeric-only columns from tbody cells
+      const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+      const numCols = Math.max(
+        table.querySelectorAll('thead tr:first-child th, thead tr:first-child td').length,
+        bodyRows[0]?.children.length || 0
+      );
+      const numericColFlags: boolean[] = Array.from({ length: numCols }, (_, colIdx) => {
+        const colTexts = bodyRows
+          .map((r) => (r.children[colIdx]?.textContent || '').trim())
+          .filter((t) => t.length > 0 && t !== '-' && t !== '—' && t !== 'N/A');
+        if (colTexts.length === 0) return false;
+        return colTexts.every((t) => /^[-+$₹€£]?\s*\d[\d,]*(?:\.\d+)?\s*%?$/.test(t));
+      });
+
       // Style table headers
-      const headers = table.querySelectorAll('thead th, thead td');
-      headers.forEach((header) => {
-        header.className = 'bg-blue-50 border border-gray-300 px-4 py-3 text-left font-semibold text-gray-900 text-sm';
-        (header as HTMLElement).style.cssText = 'border: 1px solid rgb(0, 0, 0); padding: 12px 16px; background-color: #eff6ff; font-weight: 600;';
+      const headerRows = table.querySelectorAll('thead tr');
+      headerRows.forEach((hRow) => {
+        Array.from(hRow.children).forEach((header, colIdx) => {
+          const isNumeric = numericColFlags[colIdx] || false;
+          header.className = `bg-blue-50 border border-gray-300 px-4 py-3 ${isNumeric ? 'text-center' : 'text-left'} font-semibold text-gray-900 text-sm`;
+          (header as HTMLElement).style.cssText = `border: 1px solid rgb(0, 0, 0); padding: 12px 16px; background-color: #eff6ff; font-weight: 600; text-align: ${isNumeric ? 'center' : 'left'};`;
+        });
       });
 
       // Style table rows
@@ -2749,11 +2767,14 @@ function styleHTMLContent(content: string): string {
       });
 
       // Style table body
-      const cells = table.querySelectorAll('tbody td, tbody th');
-      cells.forEach((cell, idx) => {
-        const isEvenRow = Math.floor(idx / (table.querySelectorAll('tbody tr')[0]?.children.length || 1)) % 2;
-        cell.className = `border border-gray-300 px-4 py-3 text-gray-800 text-sm ${isEvenRow ? 'bg-white' : 'bg-gray-50'}`;
-        (cell as HTMLElement).style.cssText = `border: 1px solid rgb(11, 12, 12); padding: 12px 16px; ${isEvenRow ? 'background-color: #ffffff;' : 'background-color: #f9fafb;'}`;
+      bodyRows.forEach((row, rowIdx) => {
+        const isEvenRow = rowIdx % 2 === 0;
+        Array.from(row.children).forEach((cell, colIdx) => {
+          const isNumeric = numericColFlags[colIdx] || false;
+          const alignClass = isNumeric ? 'text-center tabular-nums' : 'text-left';
+          cell.className = `border border-gray-300 px-4 py-3 text-gray-800 text-sm ${alignClass} ${isEvenRow ? 'bg-white' : 'bg-gray-50'}`;
+          (cell as HTMLElement).style.cssText = `border: 1px solid rgb(11, 12, 12); padding: 12px 16px; text-align: ${isNumeric ? 'center' : 'left'}; ${isEvenRow ? 'background-color: #ffffff;' : 'background-color: #f9fafb;'}`;
+        });
       });
 
 
@@ -2785,7 +2806,12 @@ function styleHTMLContent(content: string): string {
 
     // Style lists
     container.querySelectorAll('ul').forEach((ul) => {
-      ul.className = 'list-disc list-inside mb-4 space-y-2 text-gray-700 ml-4';
+      const ol = document.createElement('ol');
+      while (ul.firstChild) {
+        ol.appendChild(ul.firstChild);
+      }
+      ol.className = 'list-decimal list-inside mb-4 space-y-2 text-gray-700 ml-4';
+      ul.replaceWith(ol);
     });
     container.querySelectorAll('ol').forEach((ol) => {
       ol.className = 'list-decimal list-inside mb-4 space-y-2 text-gray-700 ml-4';
@@ -2862,9 +2888,20 @@ function styleHTMLContent(content: string): string {
 
     // Style images with alt text as diagrams
     container.querySelectorAll('img').forEach((img) => {
-      img.className = 'max-w-full h-auto rounded-lg border border-gray-300 my-4 shadow-sm';
+      img.className = 'mx-auto block max-w-full rounded-lg border-2 border-black my-6 shadow-sm object-contain';
+      (img as HTMLElement).style.cssText = 'max-width: 480px; width: auto; height: auto; max-height: 360px; object-fit: contain; display: block; margin: 24px auto; border: 2px solid #000000; border-radius: 8px;';
       if (!img.alt) {
         img.alt = 'Content diagram';
+      }
+    });
+
+    // Deduplicate identical figure caption and description
+    container.querySelectorAll('figure').forEach((fig) => {
+      const cap = fig.querySelector('figcaption')?.textContent?.trim().toLowerCase();
+      const descEl = fig.querySelector('.module-media-description');
+      const desc = descEl?.textContent?.trim().toLowerCase();
+      if (cap && desc && cap === desc) {
+        descEl?.remove();
       }
     });
 

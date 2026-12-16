@@ -1,7 +1,8 @@
 import { headers } from "next/headers"
 import { Suspense } from "react"
 import LandingContent from "@/components/landing/LandingContent"
-import { isEYTenant } from "@/lib/tenant"
+import { extractSubdomain } from "@/lib/tenant"
+import { getTenantBranding } from "@/lib/tenant-server"
 import { LoadingProgress } from "@/components/LoadingProgress"
 
 export default async function RootPage({
@@ -12,15 +13,20 @@ export default async function RootPage({
   const headerList = await headers()
   const host = headerList.get("host") || ""
   const resolvedParams = searchParams ? await searchParams : {}
-  const tenantParam = typeof resolvedParams.tenant === "string" ? resolvedParams.tenant : null
 
-  // In production, only allowlisted hostname or env var is accepted to prevent brand spoofing
-  const isDevPreview = process.env.NODE_ENV !== "production" && (tenantParam === "ey" || resolvedParams.brand === "ey")
-  const isEY = isEYTenant(host, null) || isDevPreview
+  let devSearchParams: URLSearchParams | null = null
+  if (process.env.NODE_ENV !== "production") {
+    devSearchParams = new URLSearchParams()
+    if (typeof resolvedParams.tenant === "string") devSearchParams.set("tenant", resolvedParams.tenant)
+    if (typeof resolvedParams.brand === "string") devSearchParams.set("brand", resolvedParams.brand)
+  }
+
+  const subdomain = extractSubdomain(host, devSearchParams)
+  const branding = await getTenantBranding(subdomain)
 
   return (
     <Suspense fallback={<LoadingProgress label="Loading dashboard" />}>
-      <LandingContent initialIsEY={isEY} />
+      <LandingContent initialBranding={branding} />
     </Suspense>
   )
 }

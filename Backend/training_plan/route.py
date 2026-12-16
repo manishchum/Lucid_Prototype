@@ -954,6 +954,19 @@ async def POST(request: Request):
                 endpoint="training-plan"
             )
 
+            # Cap per-module content size sent to the LLM so total input stays within Gemini's 1M token limit
+            max_chars_per_module = max(400, min(2000, 150000 // max(1, len(modules))))
+            prompt_modules = [
+                {
+                    **m,
+                    "content": (
+                        (m.get("content") or "")[:max_chars_per_module]
+                        + ("..." if len(m.get("content") or "") > max_chars_per_module else "")
+                    ),
+                }
+                for m in modules
+            ]
+
             ai_response = await AI.execute(
                 AIRequest(
                     feature="training_plan",
@@ -973,7 +986,7 @@ async def POST(request: Request):
                             indent=2
                         ),
                         "modules": json.dumps(
-                            modules,
+                            prompt_modules,
                             indent=2
                         ),
                         "tipsDescription": tipsDescription,

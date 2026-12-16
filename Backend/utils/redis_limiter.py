@@ -17,7 +17,7 @@ LIMITS = {
         "window": 3600,
     },
     "training-plan": {
-        "limit": 2,
+        "limit": 10,
         "window": 3600,
     },
     "image-analysis": {

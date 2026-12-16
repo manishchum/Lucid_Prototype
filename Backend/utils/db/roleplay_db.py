@@ -1,3 +1,4 @@
+import contextvars
 from datetime import datetime
 from typing import Optional
 from concurrent.futures import ThreadPoolExecutor
@@ -85,16 +86,9 @@ def get_assigned_scenario_ids_for_user(user_id: str) -> tuple[list, dict | None]
         function_id = user_meta.get('function_id')
         sub_function_id = user_meta.get('sub_function_id')
         
-        # Check if user has admin roles
-        role_result = supabase.table("user_role_assignments").select("role_id").eq("user_id", user_id).execute()
-        
-        if role_result.data and len(role_result.data) > 1:
-            # User has multiple roles - likely admin
-            all_scenarios = supabase.table("scenarios").select("scenario_id").order('created_at', desc=True).execute()
-            scenario_ids = [s.get('scenario_id') for s in (all_scenarios.data or [])]
-            return scenario_ids, None
-        
-        # Get user's direct assignments      
+        # Admins are resolved by the caller through the permission check (see route.py) and get the
+        # company's scenarios there. This function only returns what is ASSIGNED to the user; it must
+        # never widen to "all scenarios" (the old multi-role shortcut also ignored the company).
         return get_distinct_assigned_scenario_ids_for_user(user_id, company_id, function_id, sub_function_id)
     except Exception as e:
         return [], {'code': 'DB_ERROR', 'message': str(e)}
@@ -120,12 +114,17 @@ def get_company_roleplay_limits(company_id: str) -> tuple[dict, dict | None]:
 def get_bootstrap_data(company_id: str):
     # Run all bootstrap queries in parallel using ThreadPoolExecutor for high performance
     try:
+        # Worker threads do not inherit contextvars, and the DB proxy needs the request's user
+        # context. Run each task inside its own copy of the caller's context.
+        def _submit(executor, fn, *args):
+            return executor.submit(contextvars.copy_context().run, fn, *args)
+
         with ThreadPoolExecutor(max_workers=5) as executor:
-            f_scenarios = executor.submit(fetch_all_scenarios, company_id)
-            f_functions = executor.submit(get_functions, company_id)
-            f_sub_functions = executor.submit(get_sub_functions, company_id)
-            f_users = executor.submit(get_active_company_users, company_id)
-            f_limits = executor.submit(get_company_roleplay_limits, company_id)
+            f_scenarios = _submit(executor, fetch_all_scenarios, company_id)
+            f_functions = _submit(executor, get_functions, company_id)
+            f_sub_functions = _submit(executor, get_sub_functions, company_id)
+            f_users = _submit(executor, get_active_company_users, company_id)
+            f_limits = _submit(executor, get_company_roleplay_limits, company_id)
 
             scenarios, _ = f_scenarios.result()
             functions = f_functions.result()
@@ -350,21 +349,18 @@ def update_roleplay_session(
 def save_roleplay_assessment(
     insert_data: dict
 ):
-    try:
-        return (
-            supabase
-            .table("roleplay_assessments")
-            .insert(insert_data)
-            .execute()
-        )
-    except Exception:
-        admin_client = get_service_supabase_client()
-        return (
-            admin_client
-            .table("roleplay_assessments")
-            .insert(insert_data)
-            .execute()
-        )
+    """
+    Assessments are written by the backend only, never by the learner's own database identity.
+    Every caller has already verified that the session belongs to the authenticated user, so the
+    write uses the service client explicitly. (It used to try the user-scoped client first and
+    silently retry as service role on ANY error, which hid authorization failures.)
+    """
+    return (
+        get_service_supabase_client()
+        .table("roleplay_assessments")
+        .insert(insert_data)
+        .execute()
+    )
 
 
 def get_roleplay_assessment_by_session_id(session_id: str):
@@ -454,19 +450,35 @@ def get_roleplay_session(session_id: str):
             employee_id,
             scenario_id,
             conversation_transcript,
-            message_count
+            message_count,
+            duration_seconds,
+            started_at,
+            completed_at
         """)
         .eq("id", session_id)
         .single()
         .execute()
     )
-    
+
+
+def set_session_duration_if_missing(session_id: str, duration_seconds: int):
+    """Write a duration only when the server has not already recorded one (column is NULL)."""
+    return (
+        supabase
+        .table("roleplay_sessions")
+        .update({"duration_seconds": int(duration_seconds)})
+        .eq("id", session_id)
+        .is_("duration_seconds", "null")
+        .execute()
+    )
+
 def get_roleplay_scenario(scenario_id: str):
     return (
         supabase
         .table("scenarios")
         .select("""
             scenario_id,
+            company_id,
             title,
             role,
             tone,
@@ -523,9 +535,10 @@ def get_roleplay_scenario(scenario_id: str):
 #     )
     
 def get_scenarios_by_ids(
-    scenario_ids: list[str]
+    scenario_ids: list[str],
+    company_id: str | None = None,
 ):
-    return (
+    query = (
         supabase
         .table("scenarios")
         .select(
@@ -549,9 +562,11 @@ def get_scenarios_by_ids(
             """
         )
         .in_("scenario_id", scenario_ids)
-        .order("created_at", desc=True)
-        .execute()
     )
+    if company_id:
+        # Tenant boundary: only scenarios of the caller's company, whatever ids were passed in.
+        query = query.eq("company_id", company_id)
+    return query.order("created_at", desc=True).execute()
     
 # def verify_scenario_company(
 #     scenario_id:str,
