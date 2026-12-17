@@ -201,7 +201,7 @@ export default function EmployeesPage() {
   // Filter users when filters change
   useEffect(() => {
     filterUsers();
-  }, [users, searchTerm, selectedFunction, selectedStatus, selectedRole, selectedFunctions, selectedSubFunctions, sortBy]);
+  }, [users, searchTerm, selectedFunction, selectedCostCenter, selectedSubUnit, selectedStatus, selectedRole, selectedFunctions, selectedSubFunctions, sortBy]);
 
   const checkAdminAccess = async () => {
     if (!user?.email) return;
