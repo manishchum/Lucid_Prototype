@@ -114,7 +114,14 @@ def _normalize_transcript_turns(raw_transcript: Any) -> List[Dict[str, str]]:
         for item in raw_transcript:
             if isinstance(item, dict):
                 speaker = str(item.get("speaker") or item.get("role") or "speaker").strip()
-                text = str(item.get("text") or item.get("content") or item.get("message") or "").strip()
+                text = str(
+                    item.get("text")
+                    or item.get("en_text")
+                    or item.get("indic_text")
+                    or item.get("content")
+                    or item.get("message")
+                    or ""
+                ).strip()
                 if text:
                     turns.append({"speaker": speaker, "text": text})
             elif isinstance(item, str) and item.strip():
@@ -195,12 +202,17 @@ class VoiceReportsService:
 
         records: List[Dict[str, Any]] = []
 
-        # Resolve logged-in user's display name for their own personal reports
+        # Resolve logged-in user's display name and last-4 phone digits for personal correlation
         current_user_name: Optional[str] = None
+        user_phone_last4: Optional[str] = None
         try:
-            u_resp = supabase_admin.table("users").select("name").eq("user_id", user_id).maybe_single().execute()
-            if u_resp and isinstance(u_resp.data, dict) and u_resp.data.get("name"):
-                current_user_name = str(u_resp.data["name"]).strip()
+            u_resp = supabase_admin.table("users").select("name, phone").eq("user_id", user_id).maybe_single().execute()
+            if u_resp and isinstance(u_resp.data, dict):
+                if u_resp.data.get("name"):
+                    current_user_name = str(u_resp.data["name"]).strip()
+                raw_uphone = "".join(ch for ch in str(u_resp.data.get("phone") or "") if ch.isdigit())
+                if len(raw_uphone) >= 4:
+                    user_phone_last4 = raw_uphone[-4:]
         except Exception:
             current_user_name = None
 
@@ -319,18 +331,28 @@ class VoiceReportsService:
                     continue
 
                 payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                ev_phone_digits = "".join(ch for ch in str(payload.get("user_phone_number") or "") if ch.isdigit())
+                ev_phone_last4 = ev_phone_digits[-4:] if len(ev_phone_digits) >= 4 else None
+                scamp_id = str(ev.get("sarvam_campaign_id") or payload.get("campaign_id") or "").strip() or None
+                camp = camp_map.get(scamp_id or "") or {}
+                camp_company = str(camp.get("company_id") or "").strip() or None
+                ev_company = str(ev.get("company_id") or "").strip() or None
+
                 # Strictly filter to calls initiated by / belonging to this user
                 belongs_to_user = bool(
                     (ev_attempt and ev_attempt in user_sync_ids)
                     or (ev_interaction and ev_interaction in user_sync_ids)
                     or (ev_cohort and ev_cohort in user_sync_ids)
+                    or (payload.get("_correlated_user_id") == user_id)
                     or (payload.get("_correlated_execution_id") in {r["id"] for r in records})
+                    or (
+                        user_phone_last4
+                        and ev_phone_last4 == user_phone_last4
+                        and (not target_company or ev_company == target_company or camp_company == target_company or camp_company is not None)
+                    )
                 )
                 if not belongs_to_user:
                     continue
-
-                scamp_id = str(ev.get("sarvam_campaign_id") or payload.get("campaign_id") or "").strip() or None
-                camp = camp_map.get(scamp_id or "") or {}
                 if ev_type == "outbound_attempt":
                     agent_id = str(camp.get("outbound_agent_id") or camp.get("sarvam_agent_id") or payload.get("app_id") or "outbound-agent")
                     agent_obj = agent_and_dep_map.get(agent_id) or agent_and_dep_map.get(str(camp.get("sarvam_agent_id") or "")) or {}
