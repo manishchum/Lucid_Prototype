@@ -89,6 +89,7 @@ ALLOWED_ADDONS = {
     "platform_mobile",
     "platform_both",
     "voice_agent",
+    "voice_notes",
     "demo_multimodal_cap_2",
     "ai_coach",
     "coach",

@@ -19,7 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import HTTPException
-from config import FRONTEND_URL
+from config import FRONTEND_URL, CORS_ALLOWED_DOMAINS
+from utils.cors import build_cors_origin_regex, is_cors_origin_allowed
 from utils.exceptions import ApiException
 from utils.logging import ErrorLogger
 from utils.supabase_client import (
@@ -65,6 +66,13 @@ from routes.google_drive import router as google_drive_router
 from routes.connectors import router as connectors_router
 from routes.rbac import router as rbac_router
 from routes.audit_logs import router as audit_logs_router
+from routes.voice_agents import router as voice_agents_router
+from routes.voice_campaigns import router as voice_campaigns_router, sync_router as voice_sync_router
+from routes.voice_operations import router as voice_operations_router
+from routes.voice_experience import router as voice_experience_router, webhook_router as voice_webhook_router
+from routes.voice_access import router as voice_access_router
+from routes.voice_surveys import router as voice_surveys_router
+from routes.voice_reports import router as voice_reports_router
 from roleplay.route import router as roleplay_router, ws_router as roleplay_ws_router
 
 # Import user routes
@@ -110,6 +118,7 @@ CORS_ALLOWED_ORIGINS = {
     ]
     if o
 }
+CORS_ALLOWED_ORIGIN_REGEX = re.compile(build_cors_origin_regex(CORS_ALLOWED_DOMAINS))
 
 
 @app.exception_handler(Exception)
@@ -152,8 +161,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     # Ensure CORS headers strictly match allowed origins (prevents reflecting arbitrary untrusted origins)
     headers = {}
     origin = request.headers.get("origin", "")
-    norm_origin = origin.rstrip("/") if origin else ""
-    if norm_origin and norm_origin in CORS_ALLOWED_ORIGINS:
+    if is_cors_origin_allowed(origin, CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEX):
         headers = {
             "Access-Control-Allow-Origin": origin,
             "Access-Control-Allow-Credentials": "true",
@@ -166,6 +174,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(CORS_ALLOWED_ORIGINS),
+    allow_origin_regex=CORS_ALLOWED_ORIGIN_REGEX.pattern,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -465,6 +474,15 @@ app.include_router(google_drive_router)
 app.include_router(connectors_router)
 app.include_router(rbac_router)
 app.include_router(audit_logs_router)
+app.include_router(voice_agents_router)
+app.include_router(voice_campaigns_router)
+app.include_router(voice_sync_router)
+app.include_router(voice_operations_router)
+app.include_router(voice_experience_router)
+app.include_router(voice_webhook_router)
+app.include_router(voice_access_router)
+app.include_router(voice_surveys_router)
+app.include_router(voice_reports_router)
 
 from interactive_video.route import router as interactive_video_router
 app.include_router(interactive_video_router)

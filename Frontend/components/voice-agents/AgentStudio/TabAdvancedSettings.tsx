@@ -27,6 +27,7 @@ export const TabAdvancedSettings: React.FC<TabAdvancedSettingsProps> = ({ agent 
   const { updateAgent, providers, permissions, showToast } = useApp();
 
   const [expandedSection, setExpandedSection] = useState<string>('provider');
+  const canEditPrompts = Boolean(permissions?.canEditPrompts);
 
   // JSON Schema calculation
   const jsonSchema = {
@@ -143,27 +144,24 @@ export const TabAdvancedSettings: React.FC<TabAdvancedSettingsProps> = ({ agent 
                   <span>Copy</span>
                 </button>
               </div>
+              {!canEditPrompts && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                  <span>Prompt editing is read-only for your current role permissions.</span>
+                </div>
+              )}
+
               <textarea
                 rows={10}
                 value={agent.promptRaw || compileStructuredToRaw(agent.promptStructured)}
+                readOnly={!canEditPrompts}
+                disabled={!canEditPrompts}
                 onChange={(e) => {
-                  if (!permissions.canEditPrompts) return;
+                  if (!canEditPrompts) return;
                   updateAgent(agent.id, { promptRaw: e.target.value, hasUnsavedChanges: true });
                 }}
-                disabled={!permissions.canEditPrompts}
-                readOnly={!permissions.canEditPrompts}
-                className={`w-full bg-slate-950 font-mono text-xs p-3 rounded-lg focus:outline-none ${
-                  permissions.canEditPrompts
-                    ? 'text-emerald-400'
-                    : 'text-emerald-400/70 cursor-not-allowed opacity-80'
-                }`}
+                className={`w-full bg-slate-950 text-emerald-400 font-mono text-xs p-3 rounded-lg focus:outline-none ${!canEditPrompts ? 'opacity-80 cursor-not-allowed' : ''}`}
               />
-              {!permissions.canEditPrompts && (
-                <div className="flex items-center gap-1.5 text-[11px] text-amber-500 font-medium">
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>You don&apos;t have permission to edit prompts (read-only mode).</span>
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -216,11 +214,16 @@ export const TabAdvancedSettings: React.FC<TabAdvancedSettingsProps> = ({ agent 
           {expandedSection === 'api' && (
             <div className="p-6 pt-2 border-t border-slate-100 space-y-3 text-xs bg-slate-50/40">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Webhook Post URL</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-700">Webhook Post URL</label>
+                  <span className="text-[10px] text-slate-400 font-normal">Managed endpoint (read-only)</span>
+                </div>
                 <input
                   type="text"
-                  defaultValue="https://api.lucid.ai/webhooks/voice/completed"
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono text-xs"
+                  value="https://api.lucid.ai/webhooks/voice/completed"
+                  readOnly
+                  disabled
+                  className="w-full bg-slate-100 border border-slate-200 rounded-lg p-2 font-mono text-xs text-slate-600 cursor-not-allowed select-all"
                 />
               </div>
               <div className="flex items-center gap-2 text-[11px] text-slate-500">

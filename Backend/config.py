@@ -8,6 +8,9 @@ ENV_PATH = BASE_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 
+
+
+
 def clean_env_value(name: str, default: str = "") -> str:
     value = os.getenv(name, default) or ""
     value = value.strip().strip('"').strip("'")
@@ -31,8 +34,9 @@ SUPABASE_KEY = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE
 # Gemini configuration
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Frontend URL for CORS
+# Frontend URL & multi-tenant domains for CORS
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+CORS_ALLOWED_DOMAINS = clean_env_value("CORS_ALLOWED_DOMAINS", "workfloww.ai")
 
 # OpenAI configuration
 OPENAI_API_KEY = clean_env_value("OPENAI_API_KEY")
@@ -66,3 +70,14 @@ DOVESOFT_WHATSAPP_VIDEO_TEMPLATE = os.getenv("DOVESOFT_WHATSAPP_VIDEO_TEMPLATE",
 EMBEDDING_MODEL_NAME = "BAAI/bge-large-en-v1.5"
 DEVICE = "cuda" if os.getenv("USE_CUDA", "false").lower() == "true" else "cpu"
 TOP_K = 5
+
+# Sarvam Voice Agents configuration (backend-only)
+SARVAM_API_KEY = clean_env_value("SARVAM_API_KEY")
+SARVAM_ORG_ID = clean_env_value("SARVAM_ORG_ID")
+SARVAM_WORKSPACE_ID = clean_env_value("SARVAM_WORKSPACE_ID")
+SARVAM_APPS_BASE_URL = clean_env_value("SARVAM_APPS_BASE_URL", "https://apps.sarvam.ai/api")
+SARVAM_WEBHOOK_SIGNING_SECRET = clean_env_value("SARVAM_WEBHOOK_SIGNING_SECRET")
+SARVAM_WEBHOOK_AUTH_TOKEN = clean_env_value("SARVAM_WEBHOOK_AUTH_TOKEN")
+SARVAM_WEBHOOK_AUTH_MODE = clean_env_value("SARVAM_WEBHOOK_AUTH_MODE", "signed").lower()
+SARVAM_WEBHOOK_MAX_BODY_BYTES = int(clean_env_value("SARVAM_WEBHOOK_MAX_BODY_BYTES", "1048576") or "1048576")
+SARVAM_WEBHOOK_MAX_RETRIES = int(clean_env_value("SARVAM_WEBHOOK_MAX_RETRIES", "5") or "5")

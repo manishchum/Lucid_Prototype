@@ -20,7 +20,8 @@ Backend/.cache/
 .DS_Store
 
 .agents/*
-
+AGENTS.md
+skills.md
 references/*
 
 # Knowledge Transfer Handover Suite (Distributed via Email & Google Drive only)
@@ -31,3 +32,16 @@ Tesseract-OCR/
 .mcp.json
 .playwright-mcp
 notes/*
+notes/*
+docs/*
+
+# Test files and directories
+tests/
+**/tests/
+**/__tests__/
+test_*.py
+*_test.py
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx

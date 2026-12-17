@@ -34,6 +34,7 @@ export const TabCallHistory: React.FC<TabCallHistoryProps> = ({ agent }) => {
   // Calls scoped to this agent
   const agentCalls = useMemo(() => {
     return callHistory.filter((c) => {
+      // Scoped strictly to this agent ID
       if (c.agentId !== agent.id) return false;
 
       if (searchQuery.trim()) {
@@ -50,7 +51,7 @@ export const TabCallHistory: React.FC<TabCallHistoryProps> = ({ agent }) => {
   const toggleAudioReplay = () => {
     setIsPlayingAudio(!isPlayingAudio);
     if (!isPlayingAudio) {
-      showToast('Audio Replay', 'Simulating call playback.');
+      showToast('Audio Simulation', 'Simulating call playback for test session.');
       setTimeout(() => setIsPlayingAudio(false), 4000);
     }
   };
@@ -182,7 +183,10 @@ export const TabCallHistory: React.FC<TabCallHistoryProps> = ({ agent }) => {
                   className="flex items-center gap-2 font-bold text-slate-800 hover:text-blue-600"
                 >
                   {isPlayingAudio ? <Pause className="w-4 h-4 text-blue-600" /> : <Play className="w-4 h-4 fill-current text-blue-600" />}
-                  <span>{isPlayingAudio ? 'Playing call audio...' : 'Listen to call recording'}</span>
+                  <span>{isPlayingAudio ? 'Simulating audio preview...' : 'Simulate call audio playback'}</span>
+                  <span className="text-[10px] uppercase tracking-wider font-semibold bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded">
+                    Simulation
+                  </span>
                 </button>
                 <span className="text-slate-500 font-mono">
                   {Math.floor(selectedCall.durationSeconds / 60)}m {selectedCall.durationSeconds % 60}s

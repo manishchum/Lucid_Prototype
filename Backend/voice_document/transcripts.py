@@ -65,7 +65,7 @@ def _normalize_report_date(value: Optional[str]) -> str:
         raise HTTPException(status_code=400, detail="report_date must be a valid ISO date string")
 
 
-@router.post("/")
+@router.post("")
 async def create_transcript(
     request: VoiceTranscriptCreateRequest,
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
@@ -107,7 +107,7 @@ async def update_daily_report(
     return {"success": True, "report": result.get("data")}
 
 
-@router.get("/")
+@router.get("")
 async def list_transcripts(
     transcript_date: Optional[str] = None,
     user_id: Optional[str] = None,

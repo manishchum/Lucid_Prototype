@@ -19,9 +19,9 @@ import { useAuth, isBrowserSessionActive, setBrowserSessionActive, updateLastAct
 import { fetchWithAuth } from "@/lib/fetch-with-auth"
 import { LoadingProgress } from "@/components/LoadingProgress"
 import BrandLogo from "@/components/BrandLogo"
-import { isEYTenant } from "@/lib/tenant"
+import type { TenantBranding } from "@/lib/tenant"
 
-export default function LoginContent({ initialIsEY = false }: { initialIsEY?: boolean }) {
+export default function LoginContent({ initialBranding = null }: { initialBranding?: TenantBranding | null }) {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
@@ -30,14 +30,12 @@ export default function LoginContent({ initialIsEY = false }: { initialIsEY?: bo
   const [resetLoading, setResetLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [mounted, setMounted] = useState(false)
-  const [isEY, setIsEY] = useState(initialIsEY)
   const router = useRouter()
   const searchParams = useSearchParams()
   const { user, loading: authLoading, login } = useAuth()
 
   useEffect(() => {
     setMounted(true)
-    setIsEY(isEYTenant(typeof window !== "undefined" ? window.location.hostname : null, searchParams))
 
     if (!isBrowserSessionActive()) {
       clearBrowserSessionActive()
@@ -317,8 +315,8 @@ export default function LoginContent({ initialIsEY = false }: { initialIsEY?: bo
       <div className="relative z-10 w-full h-full flex flex-col lg:flex-row overflow-hidden">
         {/* Left Side: Brand Logo & Typography Hero */}
         <div className="w-full lg:w-[42%] xl:w-[40%] flex flex-col justify-between p-6 sm:p-8 lg:p-10 xl:p-12 lg:pr-4 bg-[#F6F7FD] lg:bg-transparent shrink-0">
-          {/* Brand Logo (Switches between EY & Lucid based on domain) */}
-          <BrandLogo isEY={isEY} />
+          {/* Brand Logo (Switches dynamically based on tenant subdomain) */}
+          <BrandLogo branding={initialBranding} />
 
           {/* Left Hero Text */}
           <div className="my-auto py-4 max-w-md">
@@ -387,7 +385,7 @@ export default function LoginContent({ initialIsEY = false }: { initialIsEY?: bo
                   <input
                     id="email"
                     type="email"
-                    placeholder={isEY ? "name@company.ey.com" : "your.email@company.com"}
+                    placeholder={initialBranding?.domain ? `name@${initialBranding.domain}` : "your.email@company.com"}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -496,7 +494,7 @@ export default function LoginContent({ initialIsEY = false }: { initialIsEY?: bo
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
                 />
               </svg>
-              <span>{isEY ? "Continue with Corporate Google ID" : "Continue with Google"}</span>
+              <span>{initialBranding ? "Continue with Corporate Google ID" : "Continue with Google"}</span>
             </button>
 
             {/* Need help? Contact admin */}
@@ -513,7 +511,7 @@ export default function LoginContent({ initialIsEY = false }: { initialIsEY?: bo
 
           {/* Secure Login Footer */}
           <div className="text-center pb-1 pt-2 text-[11.5px] text-slate-400 font-normal shrink-0">
-            Secure login powered by {isEY ? "ey.workfloww.ai" : "lucid.workfloww.ai"}
+            Powered by workfloww.ai
           </div>
         </div>
       </div>

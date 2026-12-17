@@ -1037,7 +1037,7 @@ export default function EditModulePage() {
         `Replaced & saved ${totalCount} occurrence${totalCount === 1 ? '' : 's'} in current module.`
       );
     } catch (err: any) {
-      setFindReplaceStatus(err?.message || 'Failed to save changes.');
+      setFindReplaceStatus(err?.message || 'Failed to save changes.Please try again.');
     } finally {
       setFindReplaceBusy(false);
     }
@@ -1152,6 +1152,52 @@ export default function EditModulePage() {
     }
   };
 
+  const handleEditSelectedMediaCaption = () => {
+    if (!selectedMediaElement || language !== 'en') return;
+    const figureEl = selectedMediaElement.closest('figure') as HTMLElement | null;
+    const captionEl = figureEl?.querySelector('figcaption') as HTMLElement | null;
+    const imgEl = (selectedMediaElement.tagName === 'IMG'
+      ? selectedMediaElement
+      : selectedMediaElement.querySelector('img')) as HTMLImageElement | null;
+
+    const currentCaption =
+      figureEl?.getAttribute('data-media-title') ||
+      captionEl?.textContent?.trim() ||
+      imgEl?.getAttribute('alt') ||
+      '';
+    const nextCaption = window.prompt('Edit caption / title:', currentCaption);
+    if (nextCaption === null) return;
+    const trimmedCaption = nextCaption.trim();
+
+    if (figureEl) {
+      if (figureEl.hasAttribute('data-media-title')) {
+        figureEl.setAttribute('data-media-title', trimmedCaption);
+      }
+      let targetCaption = captionEl;
+      if (!targetCaption && trimmedCaption) {
+        targetCaption = document.createElement('figcaption');
+        targetCaption.className = 'module-media-caption';
+        targetCaption.style.cssText = 'margin-top:6px;font-size:13px;color:#475569;text-align:center;';
+        figureEl.appendChild(targetCaption);
+      }
+      if (targetCaption) {
+        if (trimmedCaption) {
+          targetCaption.textContent = trimmedCaption;
+        } else {
+          targetCaption.remove();
+        }
+      }
+      const titleEl = figureEl.querySelector('.module-media-title');
+      if (titleEl && trimmedCaption) titleEl.textContent = trimmedCaption;
+    }
+
+    if (imgEl) {
+      imgEl.alt = trimmedCaption || 'Content diagram';
+    }
+
+    syncEditorDomToState();
+  };
+
   const handleDeleteSelectedMedia = () => {
     if (!selectedMediaElement || language !== 'en') return;
     clearSelectedMediaOutline(selectedMediaElement);
@@ -1161,10 +1207,37 @@ export default function EditModulePage() {
     syncEditorDomToState();
   };
 
+  const applyFormat = (command: string, value?: string) => {
+    if (language !== 'en' || !contentEditableRef.current) return;
+    contentEditableRef.current.focus();
+    const selection = window.getSelection();
+    if (selection && savedSelectionRef.current && selection.rangeCount === 0) {
+      selection.removeAllRanges();
+      selection.addRange(savedSelectionRef.current);
+    }
+    document.execCommand(command, false, value);
+    syncEditorDomToState();
+  };
+
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (selectedMediaElement && (e.key === 'Backspace' || e.key === 'Delete') && language === 'en') {
       e.preventDefault();
       handleDeleteSelectedMedia();
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && language === 'en') {
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        applyFormat('bold');
+      } else if (key === 'i') {
+        e.preventDefault();
+        applyFormat('italic');
+      } else if (key === 'u') {
+        e.preventDefault();
+        applyFormat('underline');
+      }
     }
   };
 
@@ -2387,7 +2460,7 @@ export default function EditModulePage() {
                                   <div
                                     key={idx}
                                     className="prose prose-sm max-w-none p-4 rounded-lg border border-slate-200 bg-slate-50/50
-                                      prose-img:mx-auto prose-img:block prose-img:w-[250px] prose-img:max-w-full prose-img:h-auto prose-img:rounded-lg"
+                                      prose-img:mx-auto prose-img:block prose-img:max-w-[480px] prose-img:w-auto prose-img:h-auto prose-img:max-h-[360px] prose-img:object-contain prose-img:rounded-lg prose-img:border-2 prose-img:border-black"
                                     dangerouslySetInnerHTML={{ __html: item.content }}
                                   />
                                 ))}
@@ -2437,22 +2510,37 @@ export default function EditModulePage() {
                       `}</style>
                       <div className={showStudioPreview ? 'hidden' : 'relative'}>
                         {selectedMediaElement && selectedMediaPos && language === 'en' && (
-                          <button
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              handleDeleteSelectedMedia();
-                            }}
+                          <div
                             style={{
                               top: `${selectedMediaPos.top}px`,
                               left: `${selectedMediaPos.left}px`,
                               transform: 'translateX(-100%)',
                             }}
-                            className="absolute z-20 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-medium shadow-md transition-colors"
+                            className="absolute z-20 flex items-center gap-1.5"
                           >
-                            Delete Media
-                          </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleEditSelectedMediaCaption();
+                              }}
+                              className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-md transition-colors whitespace-nowrap"
+                            >
+                              Edit Caption
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleDeleteSelectedMedia();
+                              }}
+                              className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-medium shadow-md transition-colors whitespace-nowrap"
+                            >
+                              Delete Media
+                            </button>
+                          </div>
                         )}
                         {translating && (
                           <div className="absolute inset-0 bg-white/70 backdrop-blur-[1px] flex flex-col items-center justify-center gap-3 z-10 rounded-lg border-2 border-blue-200 animate-fade-in">
@@ -2481,7 +2569,7 @@ export default function EditModulePage() {
                             prose-h4:text-lg prose-h4:mb-2 prose-h4:mt-3
                             prose-p:text-slate-700 prose-p:leading-relaxed prose-p:mb-4
                             prose-strong:text-slate-900 prose-strong:font-semibold
-                            prose-ul:list-disc prose-ul:ml-6 prose-ul:mb-4
+                            prose-ul:list-decimal prose-ul:ml-6 prose-ul:mb-4
                             prose-ol:list-decimal prose-ol:ml-6 prose-ol:mb-4
                             prose-li:text-slate-700 prose-li:mb-2
                             prose-blockquote:border-l-4 prose-blockquote:border-blue-500 prose-blockquote:pl-4 prose-blockquote:italic prose-blockquote:bg-blue-50 prose-blockquote:py-2 prose-blockquote:my-4
