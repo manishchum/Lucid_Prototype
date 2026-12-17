@@ -74,7 +74,7 @@ async def get_voice_reports_summary(
     ctx: Tuple[str, str, bool, bool] = Depends(_get_reports_auth_ctx),
 ) -> Dict[str, Any]:
     eff_company_id, user_id, is_admin_tier, is_sa = ctx
-    return VoiceReportsService().get_summary(
+    return await VoiceReportsService().get_summary(
         company_id=eff_company_id,
         user_id=user_id,
         is_admin_tier=is_admin_tier,
@@ -106,7 +106,7 @@ async def list_voice_report_interactions(
     ctx: Tuple[str, str, bool, bool] = Depends(_get_reports_auth_ctx),
 ) -> Dict[str, Any]:
     eff_company_id, user_id, is_admin_tier, is_sa = ctx
-    return VoiceReportsService().list_interactions(
+    return await VoiceReportsService().list_interactions(
         company_id=eff_company_id,
         user_id=user_id,
         is_admin_tier=is_admin_tier,
@@ -132,7 +132,7 @@ async def get_voice_report_interaction_detail(
     ctx: Tuple[str, str, bool, bool] = Depends(_get_reports_auth_ctx),
 ) -> Dict[str, Any]:
     eff_company_id, user_id, is_admin_tier, is_sa = ctx
-    return VoiceReportsService().get_interaction_detail(
+    return await VoiceReportsService().get_interaction_detail(
         record_id=record_id,
         company_id=eff_company_id,
         user_id=user_id,
