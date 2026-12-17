@@ -720,8 +720,6 @@ class VoiceReportsService:
             }
 
         if record_id.startswith("webhook:"):
-            if not (is_admin_tier or is_super_admin):
-                raise HTTPException(status_code=403, detail="Forbidden")
             ev_id = record_id.split(":", 1)[1]
             ev_resp = (
                 supabase_admin.table("voiceagent_webhook_events")
@@ -737,14 +735,60 @@ class VoiceReportsService:
             ev_company = str(ev.get("company_id") or "").strip() or None
             if not is_super_admin and ev_company and ev_company != company_id:
                 raise HTTPException(status_code=403, detail="Forbidden")
-            payload = sanitize_webhook_payload(ev.get("payload") or {})
+
+            raw_payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            owner_name: Optional[str] = None
+            is_owner = raw_payload.get("_correlated_user_id") == user_id
+            try:
+                u_resp = supabase_admin.table("users").select("name, phone").eq("user_id", user_id).maybe_single().execute()
+                if u_resp and isinstance(u_resp.data, dict):
+                    owner_name = str(u_resp.data.get("name") or "").strip() or None
+                    u_digits = "".join(ch for ch in str(u_resp.data.get("phone") or "") if ch.isdigit())
+                    ev_digits = "".join(ch for ch in str(raw_payload.get("user_phone_number") or "") if ch.isdigit())
+                    if len(u_digits) >= 4 and len(ev_digits) >= 4 and u_digits[-4:] == ev_digits[-4:]:
+                        is_owner = True
+            except Exception:
+                pass
+
+            if not is_owner:
+                try:
+                    sync_rows = (
+                        supabase_admin.table("voice_agent_sync_logs")
+                        .select("interaction_id, metadata")
+                        .eq("created_by", user_id)
+                        .limit(200)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    sync_ids = set()
+                    for sr in sync_rows:
+                        if sr.get("interaction_id"):
+                            sync_ids.add(str(sr["interaction_id"]))
+                        meta = sr.get("metadata") if isinstance(sr.get("metadata"), dict) else {}
+                        for k in ("attempt_id", "cohort_id", "interaction_id"):
+                            if meta.get(k):
+                                sync_ids.add(str(meta[k]))
+                    if (
+                        (ev.get("attempt_id") and str(ev["attempt_id"]) in sync_ids)
+                        or (ev.get("interaction_id") and str(ev["interaction_id"]) in sync_ids)
+                        or (ev.get("cohort_id") and str(ev["cohort_id"]) in sync_ids)
+                    ):
+                        is_owner = True
+                except Exception:
+                    pass
+
+            if not is_owner:
+                raise HTTPException(status_code=403, detail="Forbidden")
+
+            payload = sanitize_webhook_payload(raw_payload)
             summary, outcome, evaluation = _extract_summary_fields(payload)
             gemini_report = _extract_gemini_report(payload, summary, outcome)
             is_outbound = ev_type == "outbound_attempt"
             return {
                 "id": record_id,
                 "interaction_id": ev.get("interaction_id") or ev.get("attempt_id") or ev_id,
-                "user_name": None,
+                "user_name": owner_name,
                 "masked_phone": mask_phone_number(str(payload.get("user_phone_number") or "")),
                 "agent_name": (ev.get("sarvam_campaign_id") or "Voice Agent") if is_outbound else (payload.get("deployment_id") or "Inbound Voice Agent"),
                 "direction": "outbound" if is_outbound else "inbound",
