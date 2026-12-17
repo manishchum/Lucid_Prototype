@@ -889,3 +889,104 @@ class SarvamService:
         encoded_id = quote(interaction_id, safe="")
         path = f"/analytics/v1/{self.org_id}/{self.workspace_id}/{app_id}/recordings/{encoded_id}"
         return await self._request_bytes(path)
+
+    # ------------------------------------------------------------------
+    # Stored Webhook Configurations & Delivery Monitoring / Retry APIs
+    # ------------------------------------------------------------------
+    async def list_webhooks(self) -> List[Dict[str, Any]]:
+        """GET /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/webhooks"""
+        path = f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}/webhooks"
+        data = await self._request_json("GET", path)
+        items = data.get("items") or data.get("webhooks") or []
+        return [sanitize_provider_payload(i) for i in items if isinstance(i, dict)]
+
+    async def create_webhook(
+        self,
+        name: str,
+        url: str,
+        custom_headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """POST /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/webhooks (returns signing_secret once)."""
+        clean_name = str(name or "").strip()
+        clean_url = str(url or "").strip()
+        if not clean_name or len(clean_name) > 50:
+            raise SarvamAPIError("Webhook name must be between 1 and 50 characters.", status_code=400)
+        if not clean_url.startswith("https://") or len(clean_url) > 2048:
+            raise SarvamAPIError("Webhook url must be a valid https:// URL (max 2048 chars).", status_code=400)
+        if custom_headers and len(custom_headers) > 10:
+            raise SarvamAPIError("Sarvam allows at most 10 custom_headers per webhook.", status_code=400)
+        path = f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}/webhooks"
+        body: Dict[str, Any] = {"name": clean_name, "url": clean_url}
+        if custom_headers:
+            body["custom_headers"] = custom_headers
+        return await self._request_json("POST", path, json_body=body)
+
+    async def list_campaign_webhook_deliveries(
+        self,
+        campaign_id: str,
+        limit: int = 50,
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """GET /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/campaigns/{campaign_id}/webhooks"""
+        if limit < 1 or limit > 250:
+            raise SarvamAPIError("limit must be between 1 and 250.", status_code=400)
+        path = (
+            f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}"
+            f"/campaigns/{quote(campaign_id, safe='')}/webhooks"
+        )
+        params: Dict[str, Any] = {"limit": limit}
+        if after:
+            params["after"] = after
+        data = await self._request_json("GET", path, params=params)
+        return sanitize_provider_payload(data)
+
+    async def list_deployment_webhook_deliveries(
+        self,
+        deployment_id: str,
+        limit: int = 50,
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """GET /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/deployments/{deployment_id}/webhooks"""
+        if limit < 1 or limit > 250:
+            raise SarvamAPIError("limit must be between 1 and 250.", status_code=400)
+        path = (
+            f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}"
+            f"/deployments/{quote(deployment_id, safe='')}/webhooks"
+        )
+        params: Dict[str, Any] = {"limit": limit}
+        if after:
+            params["after"] = after
+        data = await self._request_json("GET", path, params=params)
+        return sanitize_provider_payload(data)
+
+    async def retry_campaign_webhook_deliveries(
+        self,
+        campaign_id: str,
+        attempt_ids: List[str],
+    ) -> Dict[str, Any]:
+        """POST /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/campaigns/{campaign_id}/webhooks/retry"""
+        clean_ids = list(dict.fromkeys(str(a).strip() for a in attempt_ids if str(a).strip()))
+        if not clean_ids or len(clean_ids) > 200:
+            raise SarvamAPIError("attempt_ids must contain between 1 and 200 IDs.", status_code=400)
+        path = (
+            f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}"
+            f"/campaigns/{quote(campaign_id, safe='')}/webhooks/retry"
+        )
+        data = await self._request_json("POST", path, json_body={"attempt_ids": clean_ids})
+        return sanitize_provider_payload(data)
+
+    async def retry_deployment_webhook_deliveries(
+        self,
+        deployment_id: str,
+        attempt_ids: List[str],
+    ) -> Dict[str, Any]:
+        """POST /scheduling/v1/orgs/{org_id}/workspaces/{workspace_id}/deployments/{deployment_id}/webhooks/retry"""
+        clean_ids = list(dict.fromkeys(str(a).strip() for a in attempt_ids if str(a).strip()))
+        if not clean_ids or len(clean_ids) > 200:
+            raise SarvamAPIError("attempt_ids must contain between 1 and 200 IDs.", status_code=400)
+        path = (
+            f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}"
+            f"/deployments/{quote(deployment_id, safe='')}/webhooks/retry"
+        )
+        data = await self._request_json("POST", path, json_body={"attempt_ids": clean_ids})
+        return sanitize_provider_payload(data)

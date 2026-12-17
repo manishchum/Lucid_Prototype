@@ -210,11 +210,19 @@ async def receive_sarvam_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
 ) -> Dict[str, Any]:
-    """Verify Sarvam-Signature, persist idempotently, enqueue ARQ processing, and return 200 OK."""
+    """Verify Sarvam-Signature + auth, sanitize PII, persist idempotently, enqueue ARQ processing."""
     from services.voice.voice_webhook_service import VoiceWebhookService
     from utils.arq_client import enqueue_job
 
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(status_code=415, detail="Content-Type must be application/json")
+
+    max_bytes = int(os.getenv("SARVAM_WEBHOOK_MAX_BODY_BYTES", "1048576") or "1048576")
     raw_body = await request.body()
+    if len(raw_body) > max_bytes:
+        raise HTTPException(status_code=413, detail="Webhook payload exceeds maximum allowed size")
+
     svc = VoiceWebhookService()
     response_body, event_id = svc.ingest_sarvam_webhook(
         raw_body=raw_body,
@@ -231,3 +239,28 @@ async def receive_sarvam_webhook(
             background_tasks.add_task(svc.process_webhook_event, event_id)
 
     return response_body
+
+
+@webhook_router.post("/sarvam/events/{event_id}/retry")
+async def retry_local_sarvam_webhook_event(
+    event_id: str,
+    background_tasks: BackgroundTasks,
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+) -> Dict[str, Any]:
+    """Authenticated developer-only manual recovery for failed/unmatched webhook events."""
+    if not await check_user_permission(str(auth_ctx.user_id), "developer"):
+        raise HTTPException(status_code=403, detail="Developer privileges required.")
+
+    from services.voice.voice_webhook_service import VoiceWebhookService
+    from utils.arq_client import enqueue_job
+    from utils.supabase_client import supabase_admin
+
+    supabase_admin.table("voiceagent_webhook_events").update(
+        {"processing_status": "pending", "error_message": None}
+    ).eq("id", event_id).in_("processing_status", ["failed", "processing_failed", "unmatched", "quarantined"]).execute()
+
+    svc = VoiceWebhookService()
+    job = await enqueue_job("process_voiceagent_webhook_event", event_id, _job_id=f"voice-webhook-retry:{event_id}")
+    if job is None:
+        background_tasks.add_task(svc.process_webhook_event, event_id)
+    return {"queued": True, "event_id": event_id}
