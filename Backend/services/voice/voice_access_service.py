@@ -59,7 +59,7 @@ class CompanyEmployeeAccessSummary(BaseModel):
     user_id: str
     name: str
     email: Optional[str] = None
-    role: str = "Learner"
+    role: str = "USER"
     is_active: bool = True
     assigned_campaign_count: int = 0
     assigned_campaign_ids: List[str] = Field(default_factory=list)
@@ -481,7 +481,7 @@ class VoiceAccessService:
                     lvl = int((role_obj or {}).get("level") or 0)
                     if lvl >= best_level.get(uid, -1):
                         best_level[uid] = lvl
-                        roles_by_user[uid] = str((role_obj or {}).get("name") or "Learner")
+                        roles_by_user[uid] = str((role_obj or {}).get("name") or "USER")
             except Exception:
                 pass
 
@@ -490,7 +490,7 @@ class VoiceAccessService:
                 user_id=str(u["user_id"]),
                 name=str(u.get("name") or u.get("email") or "User"),
                 email=u.get("email"),
-                role=roles_by_user.get(str(u["user_id"]), "Learner"),
+                role=roles_by_user.get(str(u["user_id"]), "USER"),
                 is_active=bool(u.get("is_active", True)),
                 assigned_campaign_count=len(perms_by_user.get(str(u["user_id"]), [])),
                 assigned_campaign_ids=perms_by_user.get(str(u["user_id"]), []),
@@ -665,7 +665,9 @@ class VoiceAccessService:
             _raise_access_db_error(exc, "resolve_user_campaign_rows.emp")
 
         employee_granted = {str(r["campaign_id"]) for r in emp_rows}
-        effective_ids = list(company_allocated & employee_granted)
+        # If explicit per-user grants exist, restrict to the intersection;
+        # otherwise all active users in the company inherit company-allocated campaigns.
+        effective_ids = list(company_allocated & employee_granted) if employee_granted else list(company_allocated)
         if not effective_ids:
             return []
 
