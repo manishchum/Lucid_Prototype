@@ -14,6 +14,8 @@ import RolePlayReports from "@/components/roleplay/RolePlayReports";
 import { LoadingProgress } from "@/components/LoadingProgress";
 import { useRealProgress } from "@/hooks/useRealProgress";
 import VoiceAgentReports from "@/components/voice-agents/VoiceAgentReports";
+import { LoadingProgress } from "@/components/LoadingProgress";
+import { useRealProgress } from "@/hooks/useRealProgress";
 
 
 
