@@ -57,7 +57,7 @@ async def _get_survey_auth_ctx(
             role_name = str((role_node or {}).get("name") or "").strip().upper()
             scope_type = str(row.get("scope_type") or "").strip().upper()
             scope_id = str(row.get("scope_id") or "").strip()
-            if scope_type == "COMPANY" and scope_id == company_id and role_name in ("CEO", "SUPER_ADMIN", "ADMIN", "DEVELOPER"):
+            if scope_type == "COMPANY" and scope_id == company_id and role_name in ("SUPER_ADMIN", "ADMIN", "DEVELOPER", "CAMPAIGN"):
                 is_ca = True
                 break
 
