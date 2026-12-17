@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/comp
 import RolePlayReports from "@/components/roleplay/RolePlayReports";
 import { LoadingProgress } from "@/components/LoadingProgress";
 import { useRealProgress } from "@/hooks/useRealProgress";
+import VoiceAgentReports from "@/components/voice-agents/VoiceAgentReports";
 
 
 
@@ -418,10 +419,14 @@ export default function ScoreHistoryPage() {
     }),
   }));
   const [hasRolePlayAddon, setHasRolePlayAddon] = useState(false);
+  const { isDeveloper } = useAuth();
+  const rawAddons: string[] =
+    authEmployeeData?.subscription_addons || authEmployeeData?.company?.subscription_addons || [];
+  const hasVoiceAgentAddon = isDeveloper || rawAddons.includes("voice_agent");
   const [learningStyleData, setLearningStyleData] = useState<any>(null);
   const [companyUsesLearningStyle, setCompanyUsesLearningStyle] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'assessments' | 'roleplay'>('assessments');
+  const [activeTab, setActiveTab] = useState<'assessments' | 'roleplay' | 'voice_agents'>('assessments');
   // State to track which items are expanded (must be declared at the top level)
   const [expanded, setExpanded] = useState<{ [key: string]: boolean }>({});
   const [learningStyleExpanded, setLearningStyleExpanded] = useState<boolean>(false);
@@ -840,6 +845,18 @@ return {
                   Role-Play Sessions
                 </button>
               )}
+              {hasVoiceAgentAddon && (
+                <button
+                  onClick={() => setActiveTab("voice_agents")}
+                  className={`rounded-xl px-6 py-3 text-sm font-bold transition-all ${
+                    activeTab === "voice_agents"
+                      ? "bg-blue-600 text-white shadow-lg shadow-blue-200"
+                      : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Voice Agent
+                </button>
+              )}
             </div>
 
             {activeTab === "assessments" && (
@@ -1118,6 +1135,12 @@ return {
             {activeTab === "roleplay" && employeeId && (
               <div className="grid grid-cols-1 gap-10">
                 <RolePlayReports employeeId={employeeId} />
+              </div>
+            )}
+
+            {activeTab === "voice_agents" && hasVoiceAgentAddon && (
+              <div className="grid grid-cols-1 gap-8">
+                <VoiceAgentReports />
               </div>
             )}
           </main>

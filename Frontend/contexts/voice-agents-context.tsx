@@ -241,6 +241,12 @@ export const VoiceAgentsProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const updateAgent = (id: string, updates: Partial<VoiceAgent>) => {
+    // Enforce prompt-edit permission at authoritative mutation boundary
+    if ((updates.promptRaw !== undefined || updates.promptStructured !== undefined) && !permissions.canEditPrompts) {
+      showToast('Permission Denied', 'Your current role does not have permission to edit prompts.', 'error');
+      return;
+    }
+
     setAgents((prev) =>
       prev.map((agent) => {
         if (agent.id !== id) return agent;
