@@ -119,11 +119,14 @@ def _verify_firebase_token(token: str) -> Dict[str, Any]:
 
 
 def _verify_token(token: str) -> Dict[str, Any]:
-	try:
-		from utils.auth_bridge import decode_supabase_access_token
-		return decode_supabase_access_token(token, verify=True)
-	except Exception:
-		pass
+	# Phase 3c: AUTH_ACCEPT_BACKEND_TOKENS=false stops tokens minted by /api/auth/refresh working as a bearer.
+	from utils.refresh_policy import backend_tokens_accepted
+	if backend_tokens_accepted():
+		try:
+			from utils.auth_bridge import decode_supabase_access_token
+			return decode_supabase_access_token(token, verify=True)
+		except Exception:
+			pass
 	return _verify_firebase_token(token)
 
 

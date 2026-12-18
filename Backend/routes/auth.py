@@ -548,6 +548,19 @@ async def refresh_token(
     Called automatically by the mobile app when it detects a 401 response.
     The user never sees a re-login prompt unless this endpoint itself returns 401.
     """
+    # Phase 3c switches (utils/refresh_policy.py); all default off.
+    from utils.refresh_policy import is_backend_minted, refresh_no_chain_enabled, refresh_retired
+    if refresh_retired():
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "REFRESH_RETIRED", "message": "Token refresh is retired. Refresh the Firebase ID token instead."},
+        )
+    if refresh_no_chain_enabled() and is_backend_minted(auth.claims):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "REFRESH_CHAIN_REFUSED", "message": "A refreshed token cannot be refreshed again. Sign in again."},
+        )
+
     if not auth.user_id:
         raise HTTPException(status_code=401, detail="Unable to resolve user identity")
 
