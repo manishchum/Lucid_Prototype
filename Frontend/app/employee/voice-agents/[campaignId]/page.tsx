@@ -127,21 +127,22 @@ export default function EmployeeVoiceAgentDetailPage() {
     }
   };
 
+  const registeredPhone = normalizePhoneInput(scenario?.user_phone || employeeData?.phone || '');
+
   const handleStartCall = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!scenario || startingCall) return;
     setCallError(null);
 
-    const normalized = normalizePhoneInput(phoneNumber);
-    if (!normalized) {
-      setCallError('Enter a valid 10-digit phone number (with or without +91).');
+    if (!registeredPhone) {
+      setCallError('No valid phone number is registered on your profile. Contact your administrator.');
       return;
     }
 
     setStartingCall(true);
     try {
       const res = await startPracticeCall(campaignId, {
-        phone_number: normalized,
+        phone_number: registeredPhone,
         confirm_call: true,
       });
       setActiveCall(res);
@@ -158,7 +159,7 @@ export default function EmployeeVoiceAgentDetailPage() {
         scenario={scenario}
         campaignId={campaignId}
         startResponse={activeCall}
-        dialedPhone={normalizePhoneInput(phoneNumber) || activeCall.masked_phone}
+        dialedPhone={registeredPhone || activeCall.masked_phone}
         userName={resolvedUserName}
         userId={userId}
         micStream={null}
@@ -462,32 +463,25 @@ export default function EmployeeVoiceAgentDetailPage() {
                 <div>
                   <h2 className="text-lg font-bold text-slate-900 tracking-tight">Session Setup</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Enter your phone number to start a calling session with this AI voice agent.
+                    Calls are placed only to the phone number registered on your profile.
                   </p>
                 </div>
 
                 <div>
-                  <label
-                    htmlFor="practice-phone-input"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2"
-                  >
-                    Enter Your Phone Number
-                  </label>
-                  <div className="relative">
-                    <PhoneCall className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="practice-phone-input"
-                      type="tel"
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                      placeholder="9876543210 or +919876543210"
-                      required
-                      className="w-full pl-10 pr-3.5 py-3 text-sm font-mono border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
-                    />
+                  <div className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                    Your Registered Phone Number
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1.5">
-                    10-digit numbers automatically default to +91.
-                  </p>
+                  {registeredPhone ? (
+                    <div className="w-full px-3.5 py-3 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-800 flex items-center gap-2.5">
+                      <PhoneCall className="w-4 h-4 text-purple-600 shrink-0" />
+                      <span>{registeredPhone}</span>
+                    </div>
+                  ) : (
+                    <div className="w-full px-3.5 py-3 text-xs bg-amber-50 border border-amber-200 rounded-xl text-amber-800 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>No phone number found in your profile. Please contact your administrator to add one before starting a call.</span>
+                    </div>
+                  )}
                 </div>
 
                 {callError && (
@@ -500,7 +494,7 @@ export default function EmployeeVoiceAgentDetailPage() {
                 <div className="pt-2 space-y-3">
                   <Button
                     type="submit"
-                    disabled={startingCall || !scenario.is_call_ready || !phoneNumber.trim()}
+                    disabled={startingCall || !scenario.is_call_ready || !registeredPhone}
                     size="lg"
                     className="w-full py-6 text-base font-bold bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 hover:from-purple-700 hover:to-indigo-800 text-white shadow-lg shadow-purple-500/25 rounded-xl transition-all duration-200 flex items-center justify-center gap-2 group disabled:opacity-50"
                   >

@@ -193,6 +193,8 @@ export interface VoiceScenarioRecord {
   supported_languages: string[];
   agent_name: string | null;
   is_call_ready: boolean;
+  user_phone?: string | null;
+  masked_user_phone?: string | null;
 }
 
 export interface VoiceScenarioUpsertInput {
