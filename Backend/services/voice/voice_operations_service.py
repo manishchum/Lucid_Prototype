@@ -7,9 +7,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from utils.supabase_client import supabase
+from utils.supabase_client import supabase, supabase_admin
 from .sanitizer import mask_phone_number, sanitize_provider_payload
 from .sarvam_service import SarvamAPIError, SarvamService
+from .voice_reports_service import _extract_gemini_report, _extract_summary_fields
 from .voice_service import VoiceService
 
 logger = logging.getLogger(__name__)
@@ -100,13 +101,54 @@ class VoiceOperationsService:
             logger.warning("Failed to record voice_agent_sync_logs (%s): %s", operation, exc)
 
     def _require_external_agent_id(self, company_id: str, agent_id: str) -> str:
-        agent = self.voice_service.get_agent(company_id, agent_id)
-        if not agent.external_agent_id or agent.external_agent_id.startswith("lucid-draft-"):
+        try:
+            agent = self.voice_service.get_agent(company_id, agent_id)
+            ext_id = agent.external_agent_id
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # Fallback for companies accessing a globally-synced campaign via voice_agent_access
+            ext_id = self._resolve_assigned_external_agent_id(company_id, agent_id)
+            if not ext_id:
+                raise
+
+        if not ext_id or ext_id.startswith("lucid-draft-"):
             raise HTTPException(
                 status_code=400,
                 detail="Agent is a local draft without a linked external app_id.",
             )
-        return agent.external_agent_id
+        return ext_id
+
+    def _resolve_assigned_external_agent_id(self, company_id: str, agent_id: str) -> Optional[str]:
+        try:
+            access_resp = (
+                supabase_admin.table("voice_agent_access")
+                .select("campaign_id")
+                .eq("company_id", company_id)
+                .eq("access_type", "company")
+                .eq("is_active", True)
+                .execute()
+            )
+            assigned_campaign_ids = [
+                str(r["campaign_id"]) for r in (access_resp.data or []) if r.get("campaign_id")
+            ]
+            if not assigned_campaign_ids:
+                return None
+
+            camp_resp = (
+                supabase_admin.table("outbound_campaigns")
+                .select("sarvam_campaign_id, agent_id, external_agent_id")
+                .in_("sarvam_campaign_id", assigned_campaign_ids)
+                .execute()
+            )
+            for row in camp_resp.data or []:
+                ext = str(row.get("external_agent_id") or "").strip()
+                internal = str(row.get("agent_id") or "").strip()
+                if agent_id == ext or (internal and agent_id == internal):
+                    return ext or None
+        except Exception as exc:
+            logger.warning("Failed to resolve assigned external_agent_id=%s company_id=%s: %s", agent_id, company_id, exc)
+        return None
 
     # ------------------------------------------------------------------
     # Outbound Campaigns & Cohort Streaming
@@ -248,15 +290,157 @@ class VoiceOperationsService:
     ) -> Dict[str, Any]:
         ext_id = self._require_external_agent_id(company_id, agent_id)
         try:
-            return await self.sarvam.list_interactions(
+            res = await self.sarvam.list_interactions(
                 app_id=ext_id,
                 start_datetime=start_datetime,
                 end_datetime=end_datetime,
                 offset=offset,
                 limit=limit,
             )
+            return self._enrich_interactions(ext_id=ext_id, res=res)
         except SarvamAPIError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @staticmethod
+    def _normalize_phone_key(raw: Any) -> str:
+        digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+        return digits[-10:] if len(digits) >= 10 else digits
+
+    @staticmethod
+    def _compute_duration_seconds(item: Dict[str, Any]) -> Optional[float]:
+        for key in ("duration_seconds", "duration_sec", "call_duration_seconds", "duration"):
+            val = item.get(key)
+            if val is not None and val != "":
+                try:
+                    return float(val)
+                except (TypeError, ValueError):
+                    pass
+        start_raw = item.get("start_datetime") or item.get("start_time") or item.get("attempted_at")
+        end_raw = item.get("end_datetime") or item.get("end_time") or item.get("ended_at")
+        if start_raw and end_raw:
+            try:
+                s_dt = datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
+                e_dt = datetime.fromisoformat(str(end_raw).replace("Z", "+00:00"))
+                diff = (e_dt - s_dt).total_seconds()
+                if diff >= 0:
+                    return diff
+            except Exception:
+                pass
+        return None
+
+    def _enrich_interactions(self, *, ext_id: str, res: Dict[str, Any]) -> Dict[str, Any]:
+        items = res.get("items")
+        if not isinstance(items, list):
+            items = res.get("interactions")
+        if not isinstance(items, list) or not items:
+            return res
+
+        by_user_id: Dict[str, str] = {}
+        by_phone: Dict[str, str] = {}
+        try:
+            u_rows = (
+                supabase_admin.table("users")
+                .select("user_id, name, phone")
+                .limit(2000)
+                .execute()
+                .data
+                or []
+            )
+            for u in u_rows:
+                name = str(u.get("name") or "").strip()
+                if not name:
+                    continue
+                if u.get("user_id"):
+                    by_user_id[str(u["user_id"])] = name
+                pk = self._normalize_phone_key(u.get("phone"))
+                if pk:
+                    by_phone[pk] = name
+        except Exception as exc:
+            logger.debug("User lookup in _enrich_interactions failed: %s", exc)
+
+        interaction_ids = [
+            str(it.get("interaction_id") or it.get("id") or "").strip()
+            for it in items
+            if isinstance(it, dict) and (it.get("interaction_id") or it.get("id"))
+        ]
+        reports_by_iid: Dict[str, Dict[str, Any]] = {}
+        if interaction_ids:
+            try:
+                ev_rows = (
+                    supabase_admin.table("voiceagent_webhook_events")
+                    .select("id, interaction_id, attempt_id, sarvam_campaign_id, processing_status, received_at, payload")
+                    .in_("interaction_id", interaction_ids)
+                    .execute()
+                    .data
+                    or []
+                )
+                for ev in ev_rows:
+                    iid = str(ev.get("interaction_id") or "").strip()
+                    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                    if not iid or not payload:
+                        continue
+                    summary, outcome, evaluation = _extract_summary_fields(payload)
+                    gemini_report = _extract_gemini_report(payload, summary, outcome)
+                    reports_by_iid[iid] = {
+                        "id": f"webhook:{ev.get('id')}",
+                        "interaction_id": iid,
+                        "agent_name": ext_id,
+                        "direction": "outbound",
+                        "created_at": payload.get("executed_at") or payload.get("start_datetime") or ev.get("received_at"),
+                        "duration_seconds": payload.get("duration"),
+                        "status": str(payload.get("completion_status") or ev.get("processing_status") or "completed"),
+                        "campaign_name": ev.get("sarvam_campaign_id"),
+                        "summary": summary,
+                        "outcome": outcome,
+                        "gemini_report": gemini_report,
+                        "output_variables": payload.get("output_agent_variables") or payload.get("final_agent_variables") or {},
+                        "evaluation": evaluation,
+                        "has_report": bool(summary or (isinstance(gemini_report, dict) and any(gemini_report.values()))),
+                    }
+            except Exception as exc:
+                logger.debug("Webhook report lookup in _enrich_interactions failed: %s", exc)
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("interaction_id") or it.get("id") or "").strip()
+            uid = str(it.get("user_identifier") or "").strip()
+            phone_raw = (
+                it.get("user_phone_number")
+                or it.get("user_contact")
+                or it.get("phone_number")
+                or it.get("to_number")
+            )
+            pk = self._normalize_phone_key(phone_raw)
+            user_name = by_user_id.get(uid) or by_phone.get(pk)
+            if not user_name:
+                for var_key in ("output_agent_variables", "final_agent_variables", "initial_agent_variables"):
+                    vars_obj = it.get(var_key)
+                    if isinstance(vars_obj, dict):
+                        for nk in ("user_name", "name", "full_name", "candidate_name"):
+                            if vars_obj.get(nk):
+                                user_name = str(vars_obj[nk]).strip()
+                                break
+                    if user_name:
+                        break
+            if user_name:
+                it["user_name"] = user_name
+
+            dur = self._compute_duration_seconds(it)
+            if dur is not None:
+                it["duration_seconds"] = dur
+
+            rep = reports_by_iid.get(iid)
+            if rep:
+                rep_copy = dict(rep)
+                rep_copy["user_name"] = user_name
+                rep_copy["masked_phone"] = mask_phone_number(str(phone_raw or ""))
+                it["has_report"] = bool(rep_copy.pop("has_report", False))
+                it["report_detail"] = rep_copy
+            else:
+                it["has_report"] = False
+
+        return res
 
     async def get_agent_transcript(
         self,

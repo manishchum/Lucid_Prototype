@@ -112,6 +112,14 @@ export async function saveCampaignCompanyAllocations(
   return parseJsonOrThrow<GlobalCatalogCampaignItem>(res);
 }
 
+export async function fetchAssignedVoiceCampaigns(
+  companyId?: string
+): Promise<GlobalCatalogCampaignItem[]> {
+  const qs = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  const res = await fetchWithAuth(`${API_BASE}/api/voice/access/assigned-campaigns${qs}`);
+  return parseJsonOrThrow<GlobalCatalogCampaignItem[]>(res);
+}
+
 export async function fetchGlobalCampaignCatalog(): Promise<GlobalCatalogCampaignItem[]> {
   const res = await fetchWithAuth(`${API_BASE}/api/voice/access/global/campaigns`);
   return parseJsonOrThrow<GlobalCatalogCampaignItem[]>(res);

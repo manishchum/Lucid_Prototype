@@ -202,6 +202,28 @@ class VoiceAccessService:
             )
         return items
 
+    def list_assigned_campaigns(
+        self,
+        *,
+        company_id: str,
+        is_super_admin_or_dev: bool,
+        filter_company_id: Optional[str] = None,
+    ) -> List[GlobalCatalogCampaignItem]:
+        """Return ONLY campaigns actively assigned via voice_agent_access (access_type='company')."""
+        target_company = (
+            filter_company_id
+            if (is_super_admin_or_dev and filter_company_id)
+            else company_id
+        )
+        all_catalog = self.list_global_catalog()
+        if target_company == "all" and is_super_admin_or_dev:
+            return [c for c in all_catalog if c.allocated_company_count > 0]
+        return [
+            c
+            for c in all_catalog
+            if any(comp.get("company_id") == target_company for comp in (c.allocated_companies or []))
+        ]
+
     def update_global_campaign(
         self, campaign_id: str, req: GlobalCampaignUpdateRequest
     ) -> GlobalCatalogCampaignItem:
