@@ -10,6 +10,7 @@ import ErrorReporterInit from '@/components/ErrorReporterInit'
 import LayoutWithNavigation from '@/components/layout-with-navigation'
 
 import { NotificationProvider } from "@/contexts/notification-context"
+import { PasswordChangeGate } from "@/components/auth/PasswordChangeGate"
 import { NotificationDrawer } from "@/components/notifications/NotificationDrawer"
 
 const dmSans = DM_Sans({ subsets: ["latin"], weight: ["300", "400", "500", "600", "700", "800", "900"] })
@@ -37,6 +38,7 @@ export default function RootLayout({
               {/* <LucidAssistant /> */}
               <ShadcnToaster />
               <NotificationDrawer />
+              <PasswordChangeGate />
               <LayoutWithNavigation>
                 {children}
               </LayoutWithNavigation>

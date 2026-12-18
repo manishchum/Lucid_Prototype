@@ -178,6 +178,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Phase 4: browsers can only read these cross-origin if exposed (token-refresh hint, lockout wait time).
+    expose_headers=["X-Auth-Refresh", "Retry-After"],
 )
 
 # Enable GZip response compression for payloads >= 1KB

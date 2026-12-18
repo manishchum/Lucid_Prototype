@@ -142,35 +142,17 @@ export type CachedTokenEntry = { token: string; expiresAt: number };
 
 let cachedIdToken: CachedTokenEntry | null = null;
 
+// Phase 4: the ID token is kept in memory only. It used to be mirrored into sessionStorage, where any script
+// running on the page (an XSS, a bad dependency) could read it. Firebase's own persistence still restores the
+// session after a reload; the token is simply fetched again.
 function readCachedTokenFromStorage(): CachedTokenEntry | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_CACHED_ID_TOKEN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedTokenEntry;
-    if (!parsed || typeof parsed.token !== "string" || !parsed.token) {
-      window.sessionStorage.removeItem(SESSION_CACHED_ID_TOKEN_KEY);
-      return null;
-    }
-    const exp = parseJwtExpMs(parsed.token);
-    // If the JWT itself is already expired (with 10s buffer), purge and return null
-    if (!exp || exp <= Date.now() + 10_000) {
-      window.sessionStorage.removeItem(SESSION_CACHED_ID_TOKEN_KEY);
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+  // Purge a token left behind by an older build.
+  removeCachedTokenFromStorage();
+  return null;
 }
 
-function writeCachedTokenToStorage(entry: CachedTokenEntry): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(SESSION_CACHED_ID_TOKEN_KEY, JSON.stringify(entry));
-  } catch {
-    // ignore quota/private mode errors
-  }
+function writeCachedTokenToStorage(_entry: CachedTokenEntry): void {
+  // intentionally a no-op (see above)
 }
 
 function removeCachedTokenFromStorage(): void {
@@ -404,6 +386,42 @@ export async function getFirebaseIdToken(forceRefresh: boolean = false): Promise
   return inFlightTokenPromise;
 }
 
+export const CLIENT_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "web-1";
+export const PASSWORD_GATE_EVENT = "lucid:auth:password-change-required";
+
+let lastClaimsRefreshAt = 0;
+
+/** Pulls `{code, message}` out of either error shape the backend uses ({code} or {detail: {code}}). */
+function readErrorCode(body: any): { code?: string; message?: string } {
+  const d = body && typeof body === "object" ? (body.detail && typeof body.detail === "object" ? body.detail : body) : {};
+  return { code: typeof d.code === "string" ? d.code : undefined, message: typeof d.message === "string" ? d.message : undefined };
+}
+
+/**
+ * Reacts to the signals the backend added in Phases 2-3, for every request made through fetchWithAuth:
+ *  - 403 PASSWORD_CHANGE_REQUIRED / PASSWORD_EXPIRED: the account holds a one-time password; open the forced-change gate.
+ *  - X-Auth-Refresh: claims: the signed claims in our token are stale; fetch a fresh ID token (at most once a minute).
+ * Never throws and never consumes the response body the caller will read.
+ */
+async function handleServerAuthSignals(response: Response): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    if (response.headers.get("X-Auth-Refresh") === "claims" && Date.now() - lastClaimsRefreshAt > 60_000) {
+      lastClaimsRefreshAt = Date.now();
+      const user = auth?.currentUser;
+      if (user) void executeTokenRefresh(user).catch(() => {});
+    }
+    if (response.status === 403) {
+      const { code, message } = readErrorCode(await response.clone().json().catch(() => null));
+      if (code === "PASSWORD_CHANGE_REQUIRED" || code === "PASSWORD_EXPIRED") {
+        window.dispatchEvent(new CustomEvent(PASSWORD_GATE_EVENT, { detail: { code, message } }));
+      }
+    }
+  } catch {
+    // signals are best-effort
+  }
+}
+
 /**
  * Fetch wrapper that injects Firebase JWT into Authorization header.
  * Handles proactive refresh, network retry, and 401 Unauthorized token recovery.
@@ -424,6 +442,7 @@ export async function fetchWithAuth(url: string, options: RequestInit = {}): Pro
   const headers = toHeaders(options.headers);
   headers.set("X-Device-ID", getDeviceId());
   headers.set("X-Platform", "web");
+  headers.set("X-Client-Version", CLIENT_VERSION);
   if (shouldRegisterSession) {
     headers.set("X-Register-Session", "true");
   }
@@ -473,6 +492,7 @@ export async function fetchWithAuth(url: string, options: RequestInit = {}): Pro
     ...options,
     headers,
   });
+  await handleServerAuthSignals(response);
 
   // Handle 401 Session_Replaced or Session_Expired cleanly without retry loops
   if (response.status === 401) {
@@ -557,6 +577,7 @@ export async function fetchWithAuth(url: string, options: RequestInit = {}): Pro
     const retryHeaders = toHeaders(options.headers);
     retryHeaders.set("X-Device-ID", getDeviceId());
     retryHeaders.set("X-Platform", "web");
+    retryHeaders.set("X-Client-Version", CLIENT_VERSION);
     if (shouldRegisterSession) {
       retryHeaders.set("X-Register-Session", "true");
     }
@@ -572,6 +593,8 @@ export async function fetchWithAuth(url: string, options: RequestInit = {}): Pro
       ...options,
       headers: retryHeaders,
     });
+
+    await handleServerAuthSignals(response);
 
     console.log(
       "[FETCH RETRY]",

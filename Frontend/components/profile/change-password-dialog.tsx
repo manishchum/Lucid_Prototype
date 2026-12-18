@@ -65,7 +65,7 @@ function PasswordField({
   );
 }
 
-export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ChangePasswordDialog({ open, onOpenChange, required = false }: { open: boolean; onOpenChange: (open: boolean) => void; required?: boolean }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -85,6 +85,8 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
 
   const handleOpenChange = (value: boolean) => {
     if (loading) return;
+    // required: the account holds a one-time password, so the dialog can only close once the change succeeded.
+    if (required && !value && !done) return;
     onOpenChange(value);
     if (!value) reset();
   };
@@ -118,7 +120,11 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-[420px] gap-0 rounded-3xl p-0">
+      <DialogContent
+        className={cn("max-w-[420px] gap-0 rounded-3xl p-0", required && !done && "[&>button]:hidden")}
+        onInteractOutside={required && !done ? (e) => e.preventDefault() : undefined}
+        onEscapeKeyDown={required && !done ? (e) => e.preventDefault() : undefined}
+      >
         {done ? (
           <div className="flex flex-col items-center px-7 pb-7 pt-9 text-center">
             <span className="grid size-14 place-items-center rounded-full bg-green-100 text-green-600">
@@ -140,7 +146,9 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
               </span>
               <DialogTitle className="pt-3 text-[19px] font-semibold text-slate-900">Change password</DialogTitle>
               <DialogDescription className="text-[14px] text-slate-500">
-                Use a password you don’t use anywhere else.
+                {required
+                  ? "You signed in with a one-time password. Choose your own password to continue."
+                  : "Use a password you don’t use anywhere else."}
               </DialogDescription>
             </DialogHeader>
 
@@ -198,8 +206,15 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
             </div>
 
             <div className="flex gap-2.5 px-7 pb-7 pt-5">
-              <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={loading} className="h-11 flex-1 rounded-xl">
-                Cancel
+              <Button
+                variant="outline"
+                onClick={() => required
+                  ? window.dispatchEvent(new CustomEvent("lucid:auth:force-logout", { detail: { reason: "unauthorized" } }))
+                  : handleOpenChange(false)}
+                disabled={loading}
+                className="h-11 flex-1 rounded-xl"
+              >
+                {required ? "Sign out" : "Cancel"}
               </Button>
               <Button onClick={submit} disabled={loading || !ready} className="h-11 flex-1 rounded-xl bg-lucid text-white hover:bg-lucid/90">
                 {loading ? (<><Loader2 className="mr-2 size-4 animate-spin" />Updating…</>) : "Update password"}
