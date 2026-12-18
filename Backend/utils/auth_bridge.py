@@ -570,6 +570,7 @@ def decode_supabase_access_token(token: str, *, verify: bool = True) -> Dict[str
             get_supabase_jwt_secret(),
             algorithms=["HS256"],
             audience="authenticated",
+            issuer="lucid-backend",  # only tokens this backend minted; other tokens signed with the shared secret are refused
             leeway=30,
             options={"require": ["sub", "role", "email", "exp", "iat"]},
         )

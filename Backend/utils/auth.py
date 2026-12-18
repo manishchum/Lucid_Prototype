@@ -118,16 +118,27 @@ def _verify_firebase_token(token: str) -> Dict[str, Any]:
 		raise HTTPException(status_code=401, detail="Invalid or expired bearer token") from exc
 
 
+VERIFIER_KEY = "_verified_by"
+VERIFIER_SHARED_SECRET = "shared_secret"
+VERIFIER_FIREBASE = "firebase"
+
+
 def _verify_token(token: str) -> Dict[str, Any]:
 	# Phase 3c: AUTH_ACCEPT_BACKEND_TOKENS=false stops tokens minted by /api/auth/refresh working as a bearer.
 	from utils.refresh_policy import backend_tokens_accepted
 	if backend_tokens_accepted():
 		try:
 			from utils.auth_bridge import decode_supabase_access_token
-			return decode_supabase_access_token(token, verify=True)
+			claims = decode_supabase_access_token(token, verify=True)
+			# Server-side marker, set AFTER verification (overwrites any same-named claim inside the token):
+			# which verifier accepted the token. utils/refresh_policy.py decides on this, never on `iss`.
+			claims[VERIFIER_KEY] = VERIFIER_SHARED_SECRET
+			return claims
 		except Exception:
 			pass
-	return _verify_firebase_token(token)
+	claims = _verify_firebase_token(token)
+	claims[VERIFIER_KEY] = VERIFIER_FIREBASE
+	return claims
 
 
 

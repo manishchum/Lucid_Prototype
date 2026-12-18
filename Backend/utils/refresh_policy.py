@@ -41,5 +41,14 @@ def backend_tokens_accepted() -> bool:
 
 
 def is_backend_minted(claims: Optional[Dict[str, Any]]) -> bool:
-    """True when the verified claims belong to a token this backend signed (not a Firebase ID token)."""
-    return bool(claims) and claims.get("iss") == BACKEND_TOKEN_ISSUER
+    """True unless the claims came from a real Firebase ID token.
+
+    Decided by WHICH VERIFIER accepted the token (the `_verified_by` marker utils.auth._verify_token sets after
+    verification), not by the token's own `iss`: any token signed with the shared secret passes the first
+    verifier whatever it claims as issuer. Claims with no marker are not trusted as Firebase (fail closed);
+    an `iss` of lucid-backend is also treated as minted."""
+    if not claims:
+        return False
+    if claims.get("iss") == BACKEND_TOKEN_ISSUER:
+        return True
+    return claims.get("_verified_by") != "firebase"
