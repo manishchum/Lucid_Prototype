@@ -297,7 +297,7 @@ class VoiceOperationsService:
                 offset=offset,
                 limit=limit,
             )
-            return self._enrich_interactions(ext_id=ext_id, res=res)
+            return self._enrich_interactions(company_id=company_id, ext_id=ext_id, res=res)
         except SarvamAPIError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -328,7 +328,7 @@ class VoiceOperationsService:
                 pass
         return None
 
-    def _enrich_interactions(self, *, ext_id: str, res: Dict[str, Any]) -> Dict[str, Any]:
+    def _enrich_interactions(self, *, company_id: str, ext_id: str, res: Dict[str, Any]) -> Dict[str, Any]:
         items = res.get("items")
         if not isinstance(items, list):
             items = res.get("interactions")
@@ -363,56 +363,136 @@ class VoiceOperationsService:
             for it in items
             if isinstance(it, dict) and (it.get("interaction_id") or it.get("id"))
         ]
-        reports_by_iid: Dict[str, Dict[str, Any]] = {}
+        executions_by_iid: Dict[str, Dict[str, Any]] = {}
         if interaction_ids:
             try:
-                ev_rows = (
-                    supabase_admin.table("voiceagent_webhook_events")
-                    .select("id, interaction_id, attempt_id, sarvam_campaign_id, processing_status, received_at, payload")
+                ex_rows = (
+                    supabase_admin.table("voiceagent_call_executions")
+                    .select(
+                        "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
+                        "completion_status, connectivity_status, executed_at, created_at, "
+                        "duration_seconds, recipient_name, recipient_phone, "
+                        "final_agent_variables, output_agent_variables"
+                    )
                     .in_("interaction_id", interaction_ids)
                     .execute()
                     .data
                     or []
                 )
-                for ev in ev_rows:
-                    iid = str(ev.get("interaction_id") or "").strip()
-                    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
-                    if not iid or not payload:
+                # Prefer rows matching the requested company_id
+                ex_rows.sort(key=lambda r: 0 if str(r.get("company_id") or "") == company_id else 1)
+                for ex in ex_rows:
+                    iid = str(ex.get("interaction_id") or "").strip()
+                    if not iid or iid in executions_by_iid:
                         continue
-                    summary, outcome, evaluation = _extract_summary_fields(payload)
-                    gemini_report = _extract_gemini_report(payload, summary, outcome)
-                    reports_by_iid[iid] = {
-                        "id": f"webhook:{ev.get('id')}",
+                    summary, outcome, evaluation = _extract_summary_fields(ex)
+                    gemini_report = _extract_gemini_report(ex, summary, outcome)
+                    executions_by_iid[iid] = {
+                        "id": str(ex.get("id") or iid),
                         "interaction_id": iid,
                         "agent_name": ext_id,
                         "direction": "outbound",
-                        "created_at": payload.get("executed_at") or payload.get("start_datetime") or ev.get("received_at"),
-                        "duration_seconds": payload.get("duration"),
-                        "status": str(payload.get("completion_status") or ev.get("processing_status") or "completed"),
-                        "campaign_name": ev.get("sarvam_campaign_id"),
+                        "created_at": ex.get("executed_at") or ex.get("created_at"),
+                        "duration_seconds": ex.get("duration_seconds"),
+                        "status": str(ex.get("completion_status") or "completed"),
+                        "connectivity_status": ex.get("connectivity_status"),
+                        "campaign_name": ex.get("sarvam_campaign_id"),
+                        "recipient_name": ex.get("recipient_name"),
+                        "recipient_phone": ex.get("recipient_phone"),
                         "summary": summary,
                         "outcome": outcome,
                         "gemini_report": gemini_report,
-                        "output_variables": payload.get("output_agent_variables") or payload.get("final_agent_variables") or {},
+                        "output_variables": ex.get("output_agent_variables") or ex.get("final_agent_variables") or {},
                         "evaluation": evaluation,
                         "has_report": bool(summary or (isinstance(gemini_report, dict) and any(gemini_report.values()))),
                     }
             except Exception as exc:
-                logger.debug("Webhook report lookup in _enrich_interactions failed: %s", exc)
+                logger.debug("Call execution lookup in _enrich_interactions failed: %s", exc)
+
+            # Fallback to voiceagent_webhook_events for interactions without a persisted execution summary/variables
+            missing_or_incomplete = [
+                iid
+                for iid in interaction_ids
+                if iid not in executions_by_iid
+                or (
+                    not executions_by_iid[iid].get("summary")
+                    and not executions_by_iid[iid].get("output_variables")
+                )
+            ]
+            if missing_or_incomplete:
+                try:
+                    ev_rows = (
+                        supabase_admin.table("voiceagent_webhook_events")
+                        .select("id, interaction_id, attempt_id, sarvam_campaign_id, processing_status, received_at, payload")
+                        .in_("interaction_id", missing_or_incomplete)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    for ev in ev_rows:
+                        iid = str(ev.get("interaction_id") or "").strip()
+                        payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                        if not iid or not payload:
+                            continue
+                        summary, outcome, evaluation = _extract_summary_fields(payload)
+                        gemini_report = _extract_gemini_report(payload, summary, outcome)
+                        out_vars = payload.get("output_agent_variables") or payload.get("final_agent_variables") or {}
+                        existing = executions_by_iid.get(iid)
+                        if existing:
+                            if not existing.get("summary") and summary:
+                                existing["summary"] = summary
+                            if not existing.get("outcome") and outcome:
+                                existing["outcome"] = outcome
+                            if not existing.get("output_variables") and out_vars:
+                                existing["output_variables"] = out_vars
+                            if not existing.get("evaluation") and evaluation:
+                                existing["evaluation"] = evaluation
+                            if isinstance(gemini_report, dict) and any(gemini_report.values()):
+                                existing["gemini_report"] = gemini_report
+                            existing["has_report"] = bool(
+                                existing.get("summary")
+                                or (isinstance(existing.get("gemini_report"), dict) and any(existing["gemini_report"].values()))
+                            )
+                        else:
+                            executions_by_iid[iid] = {
+                                "id": f"webhook:{ev.get('id')}",
+                                "interaction_id": iid,
+                                "agent_name": ext_id,
+                                "direction": "outbound",
+                                "created_at": payload.get("executed_at") or payload.get("start_datetime") or ev.get("received_at"),
+                                "duration_seconds": payload.get("duration"),
+                                "status": str(payload.get("completion_status") or ev.get("processing_status") or "completed"),
+                                "connectivity_status": payload.get("connectivity_status"),
+                                "campaign_name": ev.get("sarvam_campaign_id"),
+                                "summary": summary,
+                                "outcome": outcome,
+                                "gemini_report": gemini_report,
+                                "output_variables": out_vars,
+                                "evaluation": evaluation,
+                                "has_report": bool(summary or (isinstance(gemini_report, dict) and any(gemini_report.values()))),
+                            }
+                except Exception as exc:
+                    logger.debug("Webhook fallback lookup in _enrich_interactions failed: %s", exc)
 
         for it in items:
             if not isinstance(it, dict):
                 continue
             iid = str(it.get("interaction_id") or it.get("id") or "").strip()
+            ex_rep = executions_by_iid.get(iid)
             uid = str(it.get("user_identifier") or "").strip()
             phone_raw = (
                 it.get("user_phone_number")
                 or it.get("user_contact")
                 or it.get("phone_number")
                 or it.get("to_number")
+                or (ex_rep.get("recipient_phone") if ex_rep else None)
             )
             pk = self._normalize_phone_key(phone_raw)
-            user_name = by_user_id.get(uid) or by_phone.get(pk)
+            user_name = (
+                by_user_id.get(uid)
+                or by_phone.get(pk)
+                or (str(ex_rep["recipient_name"]).strip() if ex_rep and ex_rep.get("recipient_name") else None)
+            )
             if not user_name:
                 for var_key in ("output_agent_variables", "final_agent_variables", "initial_agent_variables"):
                     vars_obj = it.get(var_key)
@@ -423,22 +503,45 @@ class VoiceOperationsService:
                                 break
                     if user_name:
                         break
-            if user_name:
-                it["user_name"] = user_name
 
             dur = self._compute_duration_seconds(it)
+            if dur is None and ex_rep and ex_rep.get("duration_seconds") is not None:
+                try:
+                    dur = float(ex_rep["duration_seconds"])
+                except (TypeError, ValueError):
+                    pass
+
+            it_summary, _, _ = _extract_summary_fields(it)
+            call_summary = (ex_rep.get("summary") if ex_rep else None) or it_summary or None
+
+            it["interaction_id"] = iid or it.get("interaction_id")
+            if not it.get("attempted_at"):
+                it["attempted_at"] = (
+                    it.get("start_datetime")
+                    or it.get("start_time")
+                    or it.get("created_at")
+                    or (ex_rep.get("created_at") if ex_rep else None)
+                )
+            if user_name:
+                it["user_name"] = user_name
+            if phone_raw:
+                it["phone_number"] = str(phone_raw)
+            if not it.get("status"):
+                it["status"] = (ex_rep.get("status") if ex_rep else None) or "completed"
             if dur is not None:
                 it["duration_seconds"] = dur
+            it["call_summary"] = call_summary
 
-            rep = reports_by_iid.get(iid)
-            if rep:
-                rep_copy = dict(rep)
+            if ex_rep:
+                rep_copy = dict(ex_rep)
                 rep_copy["user_name"] = user_name
                 rep_copy["masked_phone"] = mask_phone_number(str(phone_raw or ""))
+                rep_copy.pop("recipient_name", None)
+                rep_copy.pop("recipient_phone", None)
                 it["has_report"] = bool(rep_copy.pop("has_report", False))
                 it["report_detail"] = rep_copy
             else:
-                it["has_report"] = False
+                it["has_report"] = bool(call_summary)
 
         return res
 

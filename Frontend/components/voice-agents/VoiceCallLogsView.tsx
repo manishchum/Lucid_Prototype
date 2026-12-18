@@ -13,7 +13,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportCallLogsToExcel } from '@/lib/voice/excel-export';
 import { useAuth } from '@/contexts/auth-context';
 import { useTenant } from '@/contexts/tenant-context';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
@@ -50,6 +50,7 @@ interface NormalizedCallLogRow {
   userContact: string;
   status: string;
   connected: boolean;
+  callSummary: string;
   hasReport: boolean;
   reportDetail: VoiceInteractionDetail | null;
   raw: Record<string, unknown>;
@@ -330,6 +331,12 @@ function normalizeLiveInteraction(
         ? item.is_connected && resolved.connected
         : resolved.connected;
 
+  const callSummaryRaw =
+    item.call_summary ||
+    reportDetail?.summary ||
+    pickNested(item, containers, ['call_summary', 'summary', 'interaction_summary']);
+  const callSummary = callSummaryRaw ? String(callSummaryRaw).trim() : '';
+
   return {
     id: iid,
     campaignId,
@@ -347,6 +354,7 @@ function normalizeLiveInteraction(
     userContact: userContactRaw ? String(userContactRaw) : '—',
     status: resolved.status,
     connected,
+    callSummary,
     hasReport,
     reportDetail,
     raw: item,
@@ -369,7 +377,7 @@ export const VoiceCallLogsView: React.FC = () => {
   const [campaigns, setCampaigns] = useState<AssignedCampaignOption[]>([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'completed' | 'short call' | 'no answer' | 'busy' | 'failed'
+    'all' | 'connected' | 'short call' | 'no answer' | 'busy' | 'failed'
   >('all');
 
   const [rows, setRows] = useState<NormalizedCallLogRow[]>([]);
@@ -460,6 +468,7 @@ export const VoiceCallLogsView: React.FC = () => {
             userContact: lg.user_contact || '—',
             status: resolved.status,
             connected: resolved.connected,
+            callSummary: String((lg.raw || {}).call_summary || (lg.raw || {}).summary || '').trim(),
             hasReport: Boolean(lg.has_report),
             reportDetail: null,
             raw: lg.raw || {},
@@ -518,62 +527,20 @@ export const VoiceCallLogsView: React.FC = () => {
     return rows.filter((r) => r.status === statusFilter);
   }, [rows, statusFilter]);
 
-  const handleBulkDownloadExcel = () => {
+  const handleBulkDownloadExcel = async () => {
     if (filteredRows.length === 0) return;
 
-    const getRowOutputVars = (row: NormalizedCallLogRow): Record<string, unknown> => {
-      const merged: Record<string, unknown> = {};
-      const sources = [
-        row.raw?.final_agent_variables,
-        row.raw?.output_agent_variables,
-        row.raw?.output_variables,
-        row.reportDetail?.output_variables,
-      ];
-      for (const src of sources) {
-        if (src && typeof src === 'object' && !Array.isArray(src)) {
-          Object.assign(merged, src as Record<string, unknown>);
-        }
-      }
-      return merged;
-    };
+    const excelRows = filteredRows.map((row) => ({
+      attemptedAt: formatDateTime(row.attemptedAt),
+      userName: row.userName,
+      phoneNumber: row.userContact,
+      status: row.status.toUpperCase(),
+      callSummary: row.callSummary,
+    }));
 
-    const outputKeySet = new Set<string>();
-    const rowVarsList = filteredRows.map((row) => {
-      const vars = getRowOutputVars(row);
-      Object.keys(vars).forEach((k) => outputKeySet.add(k));
-      return vars;
-    });
-    const outputKeys = Array.from(outputKeySet);
-
-    const sheetRows = filteredRows.map((row, idx) => {
-      const vars = rowVarsList[idx];
-      const base: Record<string, string> = {
-        'Attempted At': formatDateTime(row.attemptedAt),
-        Name: row.userName,
-        'Phone Number': row.userContact,
-        Duration: formatDuration(row.durationSeconds),
-        Status: row.status.toUpperCase(),
-      };
-      for (const key of outputKeys) {
-        const val = vars[key];
-        if (val === null || val === undefined) {
-          base[key] = '';
-        } else if (typeof val === 'object') {
-          base[key] = JSON.stringify(val);
-        } else {
-          base[key] = String(val);
-        }
-      }
-      return base;
-    });
-
-    const worksheet = XLSX.utils.json_to_sheet(sheetRows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Call Logs');
     const campaignName =
       campaigns.find((c) => c.campaign_id === selectedCampaignId)?.name || 'voice_call_logs';
-    const safeName = campaignName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
-    XLSX.writeFile(workbook, `${safeName || 'voice_call_logs'}.xlsx`);
+    await exportCallLogsToExcel(excelRows, campaignName);
   };
 
   const openDetail = async (row: NormalizedCallLogRow) => {
@@ -705,7 +672,7 @@ export const VoiceCallLogsView: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleBulkDownloadExcel}
+            onClick={() => void handleBulkDownloadExcel()}
             disabled={loading || filteredRows.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
           >
