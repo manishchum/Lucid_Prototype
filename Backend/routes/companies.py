@@ -93,6 +93,7 @@ ALLOWED_ADDONS = {
     "demo_multimodal_cap_2",
     "ai_coach",
     "coach",
+    "send_assigned_sprint_email",
 }
 ALLOWED_LANGUAGE_CODES = {
     "en",

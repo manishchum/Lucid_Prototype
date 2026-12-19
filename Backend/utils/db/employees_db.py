@@ -45,7 +45,7 @@ async def get_employees_bootstrap(
             .table('users')
             .select(
                 'user_id, company_id, name, email, phone, position, hire_date, '
-                'employment_status, function_id, sub_function_id, manager_id, avatar_url, last_login, '
+                'employment_status, function_id, sub_function_id, cost_center, sub_unit, employee_code, manager_id, avatar_url, last_login, '
                 'login_count, is_active, created_at, updated_at'
             )
             .eq('company_id', company_id)
