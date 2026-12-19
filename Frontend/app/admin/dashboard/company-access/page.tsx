@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
+import { VoiceCompanyAccessModal } from "@/components/voice-agents/VoiceCompanyAccessModal"
 import {
   Dialog,
   DialogContent,
@@ -60,6 +61,7 @@ type AddonKey =
   | "sprintverse"
   | "gamification"
   | "voice_agent"
+  | "voice_notes"
   | "demo_multimodal_cap_2"
   | "ai_coach"
   | "coach"
@@ -267,6 +269,12 @@ const FEATURE_DEFINITIONS: FeatureDefinition[] = [
   },
   {
     id: "voice_agent",
+    label: "Voice Agents",
+    description: "Enable Voice Agents outbound campaign distribution and calling.",
+    category: "addon",
+  },
+  {
+    id: "voice_notes",
     label: "Voice Notes",
     description: "Enable Voice Notes on the employee welcome dashboard.",
     category: "addon",
@@ -505,6 +513,7 @@ export default function CompanyAccessPage() {
 
   const [companies, setCompanies] = useState<CompanyRecord[]>([])
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>("")
+  const [voiceAccessModalOpen, setVoiceAccessModalOpen] = useState<boolean>(false)
   const [draftAddons, setDraftAddons] = useState<AddonKey[]>([])
   const [draftLanguages, setDraftLanguages] = useState<string[]>([])
   const [draftPlatformType, setDraftPlatformType] = useState<PlatformType>("web")
@@ -970,8 +979,8 @@ export default function CompanyAccessPage() {
                       type="button"
                       onClick={() => setDraftPlatformType("web")}
                       className={`h-10 rounded-xl text-xs font-semibold transition-all border ${draftPlatformType === "web"
-                          ? "border-slate-950 bg-slate-950 text-white shadow-sm"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        ? "border-slate-950 bg-slate-950 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                         }`}
                     >
                       Web
@@ -980,8 +989,8 @@ export default function CompanyAccessPage() {
                       type="button"
                       onClick={() => setDraftPlatformType("mobile")}
                       className={`h-10 rounded-xl text-xs font-semibold transition-all border ${draftPlatformType === "mobile"
-                          ? "border-slate-950 bg-slate-950 text-white shadow-sm"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        ? "border-slate-950 bg-slate-950 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                         }`}
                     >
                       Mobile
@@ -990,8 +999,8 @@ export default function CompanyAccessPage() {
                       type="button"
                       onClick={() => setDraftPlatformType("both")}
                       className={`h-10 rounded-xl text-xs font-semibold transition-all border ${draftPlatformType === "both"
-                          ? "border-slate-950 bg-slate-950 text-white shadow-sm"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        ? "border-slate-950 bg-slate-950 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                         }`}
                     >
                       Both
@@ -1060,6 +1069,22 @@ export default function CompanyAccessPage() {
                           <p className="mt-2 text-xs text-slate-500">Enable Lucid Studio to unlock this feature.</p>
                         )}
 
+                        {/* Inline Voice Agents allocation & employee access trigger */}
+                        {feature.id === "voice_agent" && checked && selectedCompany && (
+                          <div className="mt-4 pt-4 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                            <span className="text-xs text-slate-300">
+                              Configure campaign allocations &amp; employee permissions
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setVoiceAccessModalOpen(true)}
+                              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white border border-white/20 transition-colors shrink-0"
+                            >
+                              Manage Campaign &amp; Employee Access
+                            </button>
+                          </div>
+                        )}
+
                         {/* Inline sub-toggles for Chat in Studio */}
                         {feature.id === "chat_in_studio" && checked && (
                           <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
@@ -1124,8 +1149,8 @@ export default function CompanyAccessPage() {
                                 <label
                                   key={childFeature.id}
                                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer transition-colors ${childChecked
-                                      ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
-                                      : "bg-white/10 border-white/20 text-slate-300 hover:bg-white/20"
+                                    ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                                    : "bg-white/10 border-white/20 text-slate-300 hover:bg-white/20"
                                     }`}
                                 >
                                   <input
@@ -1166,8 +1191,8 @@ export default function CompanyAccessPage() {
                                   <label
                                     key={childFeature.id}
                                     className={`relative flex items-start gap-2.5 p-3 rounded-2xl border text-xs cursor-pointer transition-all ${childChecked
-                                        ? "bg-cyan-500/15 border-cyan-400/60 text-white shadow-sm ring-1 ring-cyan-400/40"
-                                        : "bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-slate-700"
+                                      ? "bg-cyan-500/15 border-cyan-400/60 text-white shadow-sm ring-1 ring-cyan-400/40"
+                                      : "bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-slate-700"
                                       }`}
                                   >
                                     <input
@@ -1180,8 +1205,8 @@ export default function CompanyAccessPage() {
                                       }}
                                     />
                                     <div className={`mt-0.5 h-4 w-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${childChecked
-                                        ? "border-cyan-400 bg-cyan-400/20"
-                                        : "border-slate-600 bg-slate-800/50"
+                                      ? "border-cyan-400 bg-cyan-400/20"
+                                      : "border-slate-600 bg-slate-800/50"
                                       }`}>
                                       {childChecked && (
                                         <div className="h-1.5 w-1.5 rounded-full bg-cyan-300" />
@@ -1341,8 +1366,8 @@ export default function CompanyAccessPage() {
                 type="button"
                 onClick={() => setPreviewModalPlatform("web")}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${previewModalPlatform === "web"
-                    ? "bg-white text-slate-950 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-slate-950 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
                   }`}
               >
                 <Globe className="h-3.5 w-3.5 text-blue-600" />
@@ -1352,8 +1377,8 @@ export default function CompanyAccessPage() {
                 type="button"
                 onClick={() => setPreviewModalPlatform("mobile")}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${previewModalPlatform === "mobile"
-                    ? "bg-white text-slate-950 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-slate-950 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
                   }`}
               >
                 <Smartphone className="h-3.5 w-3.5 text-emerald-600" />
@@ -1363,8 +1388,8 @@ export default function CompanyAccessPage() {
                 type="button"
                 onClick={() => setPreviewModalPlatform("both")}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${previewModalPlatform === "both"
-                    ? "bg-white text-slate-950 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-slate-950 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
                   }`}
               >
                 <Layers className="h-3.5 w-3.5 text-purple-600" />
@@ -1557,6 +1582,15 @@ export default function CompanyAccessPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {selectedCompany && (
+        <VoiceCompanyAccessModal
+          companyId={selectedCompany.company_id}
+          companyName={selectedCompany.name || selectedCompany.company_id}
+          isOpen={voiceAccessModalOpen}
+          onClose={() => setVoiceAccessModalOpen(false)}
+        />
+      )}
     </div>
   )
 }

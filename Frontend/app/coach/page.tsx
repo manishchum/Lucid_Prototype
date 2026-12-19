@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { Cormorant_Garamond } from "next/font/google"
+import { LoadingProgress } from "@/components/LoadingProgress"
 import {
   Sparkles,
   ArrowLeft,
@@ -1556,9 +1557,8 @@ export default function CoachPage() {
 
           {/* Playbooks Directory + Reader Content */}
           {loadingPlaybooks ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-20 text-xs text-slate-400 space-y-2">
-              <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-              <p>Loading company playbooks...</p>
+            <div className="flex-1 flex flex-col items-center justify-center py-12">
+              <LoadingProgress label="Loading company playbooks..." size={110} fullScreen={false} />
             </div>
           ) : playbooks.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8">

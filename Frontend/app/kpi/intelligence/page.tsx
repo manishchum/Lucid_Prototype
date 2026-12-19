@@ -29,6 +29,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from '@/contexts/auth-context';
 import { useRouter } from 'next/navigation';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
+import { LoadingProgress } from '@/components/LoadingProgress';
+import { useRealProgress } from '@/hooks/useRealProgress';
 
 interface KPIIndicator {
   name: string;
@@ -54,7 +56,11 @@ export default function KPIIntelligencePage() {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isParsingFile, setIsParsingFile] = useState(false);
   const [suggestedModules, setSuggestedModules] = useState<SuggestedModule[]>([]);
-  const { progress: loadingProgress, show: showLoadingProgress } = useIllusionProgress(authLoading);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading,
+    completed: !authLoading ? 1 : 0,
+    total: 1,
+  });
 
   // Memoize indicator name arrays so they keep stable references
   const leadIndicatorNames = useMemo(
@@ -186,11 +192,12 @@ export default function KPIIntelligencePage() {
     setSuggestedModules([]);
   };
 
-  if (authLoading) {
+  if (showLoadingProgress || authLoading) {
     return (
-      showLoadingProgress
-        ? <LoadingProgress label="Loading KPI intelligence..." progress={loadingProgress} />
-        : <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-600" /></div>
+      <LoadingProgress
+        label="Loading KPI intelligence..."
+        progress={loadingProgress}
+      />
     );
   }
 
@@ -346,12 +353,13 @@ export default function KPIIntelligencePage() {
           {/* Loading State */}
           {isLoading && (
             <Card>
-              <CardContent className="py-16">
-                <div className="flex flex-col items-center justify-center">
-                  <Loader2 className="w-12 h-12 text-blue-600 animate-spin mb-4" />
-                  <p className="text-gray-600 font-medium">Analyzing job description...</p>
-                  <p className="text-sm text-gray-500 mt-1">This may take a few moments</p>
-                </div>
+              <CardContent className="py-10">
+                <LoadingProgress
+                  label="Analyzing job description..."
+                  sublabel="This may take a few moments"
+                  size={130}
+                  fullScreen={false}
+                />
               </CardContent>
             </Card>
           )}
@@ -509,55 +517,6 @@ export default function KPIIntelligencePage() {
             </>
           )}
       </main>
-    </div>
-  );
-}
-
-function useIllusionProgress(active: boolean) {
-  const [progress, setProgress] = useState(12);
-  const [show, setShow] = useState(active);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(100);
-      const timeout = setTimeout(() => setShow(false), 180);
-      return () => clearTimeout(timeout);
-    }
-
-    setShow(true);
-    setProgress(Math.min(25, 10 + Math.round(Math.random() * 12)));
-
-    const id = setInterval(() => {
-      setProgress((prev) => {
-        const shouldHold = prev > 70 ? Math.random() < 0.45 : Math.random() < 0.25;
-        if (shouldHold) return prev;
-        const increment = Math.max(1, Math.round(Math.random() * 7));
-        return Math.min(prev + increment, 93);
-      });
-    }, 420 + Math.round(Math.random() * 240));
-
-    return () => clearInterval(id);
-  }, [active]);
-
-  return { progress: Math.min(progress, 100), show };
-}
-
-function LoadingProgress({ label, progress }: { label: string; progress: number }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-lg border border-slate-100 p-6 space-y-4">
-        <div className="flex items-center justify-between text-sm font-semibold text-slate-700">
-          <span>{label}</span>
-          <span className="text-slate-900 text-base font-black">{progress}%</span>
-        </div>
-        <div className="relative h-3 rounded-full bg-slate-100 overflow-hidden">
-          <div
-            className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-cyan-400 transition-all duration-500 ease-out"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <p className="text-xs text-slate-500 font-medium">Preparing KPI intelligence. This may take a moment.</p>
-      </div>
     </div>
   );
 }

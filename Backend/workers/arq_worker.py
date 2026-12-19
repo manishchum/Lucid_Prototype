@@ -1036,6 +1036,13 @@ from whatsapp.cron import run_whatsapp_cron
 from utils.otp_service import send_sms_otp_task
 
 
+async def process_voiceagent_webhook_event(ctx: Dict[str, Any], event_id: str) -> Dict[str, Any]:
+    """ARQ task: process a signed Sarvam webhook event into voiceagent_call_executions."""
+    from services.voice.voice_webhook_service import VoiceWebhookService
+
+    return await VoiceWebhookService().process_webhook_event(event_id)
+
+
 class WorkerSettings:
     """
     ARQ Distributed Worker Settings for Redis.
@@ -1090,6 +1097,7 @@ class WorkerSettings:
         run_cdc_reconciliation,
         run_expired_role_sweep,
         run_coach_document_ingestion_task,
+        process_voiceagent_webhook_event,
     ]
 
     on_startup = arq_startup

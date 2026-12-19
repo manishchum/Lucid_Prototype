@@ -18,6 +18,8 @@ import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { useAuth } from "@/contexts/auth-context";
 import { useTenant } from "@/contexts/tenant-context";
+import { LoadingProgress } from "@/components/LoadingProgress";
+import { useRealProgress } from "@/hooks/useRealProgress";
 import { LeaderboardModal } from "@/components/leaderboard-modal";
 import { Cormorant_Garamond } from "next/font/google";
 
@@ -221,8 +223,14 @@ export default function EmployeeWelcome() {
   const [isExportingCertificate, setIsExportingCertificate] = useState<boolean>(false);
   const [showLeaderboard, setShowLeaderboard] = useState<boolean>(false);
   const [showAllModules, setShowAllModules] = useState(false);
-  const [showLoadingProgress, setShowLoadingProgress] = useState(true);
   const [activeHomeTab, setActiveHomeTab] = useState<"sprints" | "tasks">("sprints");
+  const welcomeStepsCompleted =
+    (!authLoading ? 1 : 0) + (employeeData ? 1 : 0) + (!loading ? 1 : 0);
+  const { progress: loadingProgress, show: showLoadingProgress } = useRealProgress({
+    active: authLoading || loading || !employeeData,
+    completed: welcomeStepsCompleted,
+    total: 3,
+  });
 
   // Keep employee state in sync with auth-context
   useEffect(() => {
@@ -230,11 +238,6 @@ export default function EmployeeWelcome() {
       setEmployee(employeeData);
     }
   }, [employeeData]);
-
-  // Keep loading skeleton active until auth, dashboard data, and employee identity are completely ready
-  useEffect(() => {
-    setShowLoadingProgress(authLoading || loading || !employeeData);
-  }, [authLoading, loading, employeeData]);
 
   useEffect(() => {
     if (!hasTaskManagementAccess && activeHomeTab === "tasks") {
@@ -1139,6 +1142,7 @@ export default function EmployeeWelcome() {
     return (
       <LoadingProgress
         label="Loading your dashboard"
+        progress={loadingProgress}
       />
     );
   }
@@ -1902,26 +1906,6 @@ function LearningStyleBlurb({ styleCode }: { styleCode: string }) {
     <div className="text-xs sm:text-sm font-medium leading-relaxed">
       <span className="font-bold text-[#0f172a] block mb-1">{info.label}</span>
       {info.blurb}
-    </div>
-  );
-}
-
-// ─── LoadingProgress ───────────────────────────────────────────────────────────
-
-function LoadingProgress({
-  label,
-}: {
-  label: string;
-}) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-xl bg-white rounded-[8px] shadow-lg border border-slate-100 p-6 flex flex-col items-center justify-center space-y-4">
-        <div className="w-8 h-8 md:w-10 md:h-10 border-4 border-[#eff4ff]0 border-t-transparent rounded-full animate-spin"></div>
-        <p className="text-sm font-semibold text-slate-700">{label}</p>
-        <p className="text-xs text-slate-500 font-medium">
-          Loading your data securely...
-        </p>
-      </div>
     </div>
   );
 }

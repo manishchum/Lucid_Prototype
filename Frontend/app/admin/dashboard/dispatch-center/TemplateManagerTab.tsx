@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { LoadingProgress } from '@/components/LoadingProgress';
 import {
   Plus,
   Search,
@@ -535,9 +536,8 @@ export default function TemplateManagerTab() {
 
       {/* ─── TEMPLATES DATA GRID ───────────────────────────────────── */}
       {loading ? (
-        <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">
-          <RefreshCw size={24} className="mx-auto text-indigo-600 animate-spin mb-3" />
-          <p className="text-xs font-semibold text-slate-600">Loading notification copy catalog...</p>
+        <div className="p-8 text-center bg-white rounded-2xl border border-slate-200">
+          <LoadingProgress label="Loading notification copy catalog..." size={120} fullScreen={false} />
         </div>
       ) : filteredTemplates.length === 0 ? (
         <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">

@@ -3,6 +3,7 @@
 import type React from "react"
 import { useState, useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
+import { postLoginPath } from "@/lib/safe-next"
 import { signInWithPopup, signInWithEmailAndPassword, signInWithCustomToken, sendPasswordResetEmail, signOut } from "firebase/auth"
 import Link from "next/link"
 import {
@@ -47,7 +48,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
       if (e.key === "lucid:manual-auth-user" && e.newValue) {
         const displaced = typeof window !== "undefined" && window.sessionStorage.getItem("lucid:displaced-session") === "1"
         if (!displaced) {
-          router.replace('/employee/welcome')
+          router.replace(postLoginPath(searchParams))
         }
       }
     }
@@ -68,7 +69,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
     }
 
     if (!authLoading && user && isBrowserSessionActive()) {
-      router.replace('/employee/welcome')
+      router.replace(postLoginPath(searchParams))
     }
   }, [user, authLoading, router, searchParams])
 
@@ -176,7 +177,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
       await login(firebaseUser)
 
       try { sessionStorage.setItem('show_login_toast_next', '1'); } catch (e) { /* ignore */ }
-      router.push('/employee/welcome')
+      router.push(postLoginPath(searchParams))
     } catch (error: any) {
       clearBrowserSessionActive()
       clearManualAuthUser()
@@ -241,7 +242,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
       await login(result.user)
 
       try { sessionStorage.setItem('show_login_toast_next', '1'); } catch (e) { /* ignore */ }
-      router.push('/employee/welcome')
+      router.push(postLoginPath(searchParams))
     } catch (error: any) {
       clearBrowserSessionActive()
       clearManualAuthUser()
