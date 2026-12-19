@@ -14,20 +14,16 @@ import {
 } from "lucide-react";
 import Footer from "@/components/Footer";
 import BrandLogo from "@/components/BrandLogo";
-import { isEYTenant } from "@/lib/tenant";
+import type { TenantBranding } from "@/lib/tenant";
 
-export default function LandingContent({ initialIsEY = false }: { initialIsEY?: boolean }) {
+export default function LandingContent({ initialBranding = null }: { initialBranding?: TenantBranding | null }) {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [isEY, setIsEY] = useState(initialIsEY);
 
   useEffect(() => {
     setMounted(true);
-    // On the client, also verify with window.location.hostname and searchParams
-    setIsEY(isEYTenant(typeof window !== "undefined" ? window.location.hostname : null, searchParams));
 
     const isDisplaced = typeof window !== "undefined" && window.sessionStorage.getItem("lucid:displaced-session") === "1";
     if (isDisplaced) return;
@@ -61,7 +57,7 @@ export default function LandingContent({ initialIsEY = false }: { initialIsEY?: 
 
     window.addEventListener("storage", handleStorageChange);
     return () => window.removeEventListener("storage", handleStorageChange);
-  }, [user, router, searchParams]);
+  }, [user, router]);
 
   const isDisplaced = mounted && typeof window !== "undefined" && window.sessionStorage.getItem("lucid:displaced-session") === "1";
 
@@ -196,8 +192,8 @@ export default function LandingContent({ initialIsEY = false }: { initialIsEY?: 
 
       {/* Top Navbar */}
       <header className="relative z-10 w-full max-w-[1320px] mx-auto px-6 sm:px-10 lg:px-12 pt-3 sm:pt-4 pb-1 flex items-center justify-between shrink-0">
-        {/* Brand Logo & Tagline (Switches between EY & Lucid based on domain) */}
-        <BrandLogo isEY={isEY} />
+        {/* Brand Logo & Tagline (Switches dynamically based on tenant subdomain) */}
+        <BrandLogo branding={initialBranding} />
 
         {/* Log In Button */}
         <div>

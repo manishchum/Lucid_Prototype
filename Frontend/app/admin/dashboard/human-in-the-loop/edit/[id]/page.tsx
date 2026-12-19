@@ -1036,7 +1036,7 @@ export default function EditModulePage() {
         `Replaced & saved ${totalCount} occurrence${totalCount === 1 ? '' : 's'} in current module.`
       );
     } catch (err: any) {
-      setFindReplaceStatus(err?.message || 'Failed to save changes.');
+      setFindReplaceStatus(err?.message || 'Failed to save changes.Please try again.');
     } finally {
       setFindReplaceBusy(false);
     }

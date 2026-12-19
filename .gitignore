@@ -30,3 +30,5 @@ Tesseract-OCR/
 
 .mcp.json
 .playwright-mcp
+notes/*
+docs/*
