@@ -55,7 +55,7 @@ async def _get_reports_auth_ctx(
             role_name = str((role_node or {}).get("name") or "").strip().upper()
             scope_type = str(row.get("scope_type") or "").strip().upper()
             scope_id = str(row.get("scope_id") or "").strip()
-            if scope_type == "COMPANY" and scope_id == company_id and role_name in ("CEO", "SUPER_ADMIN", "ADMIN", "MANAGER", "DEVELOPER"):
+            if scope_type == "COMPANY" and scope_id == company_id and role_name in ("SUPER_ADMIN", "ADMIN", "MANAGER", "DEVELOPER", "CAMPAIGN"):
                 is_admin_tier = True
                 break
 

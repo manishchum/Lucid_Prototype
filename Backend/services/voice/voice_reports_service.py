@@ -114,7 +114,14 @@ def _normalize_transcript_turns(raw_transcript: Any) -> List[Dict[str, str]]:
         for item in raw_transcript:
             if isinstance(item, dict):
                 speaker = str(item.get("speaker") or item.get("role") or "speaker").strip()
-                text = str(item.get("text") or item.get("content") or item.get("message") or "").strip()
+                text = str(
+                    item.get("text")
+                    or item.get("en_text")
+                    or item.get("indic_text")
+                    or item.get("content")
+                    or item.get("message")
+                    or ""
+                ).strip()
                 if text:
                     turns.append({"speaker": speaker, "text": text})
             elif isinstance(item, str) and item.strip():
@@ -195,7 +202,21 @@ class VoiceReportsService:
 
         records: List[Dict[str, Any]] = []
 
-        # 1. Outbound / Survey executions from voiceagent_call_executions
+        # Resolve logged-in user's display name and last-4 phone digits for personal correlation
+        current_user_name: Optional[str] = None
+        user_phone_last4: Optional[str] = None
+        try:
+            u_resp = supabase_admin.table("users").select("name, phone").eq("user_id", user_id).maybe_single().execute()
+            if u_resp and isinstance(u_resp.data, dict):
+                if u_resp.data.get("name"):
+                    current_user_name = str(u_resp.data["name"]).strip()
+                raw_uphone = "".join(ch for ch in str(u_resp.data.get("phone") or "") if ch.isdigit())
+                if len(raw_uphone) >= 4:
+                    user_phone_last4 = raw_uphone[-4:]
+        except Exception:
+            current_user_name = None
+
+        # 1. User's own executions from voiceagent_call_executions
         try:
             q = (
                 supabase_admin.table("voiceagent_call_executions")
@@ -206,8 +227,7 @@ class VoiceReportsService:
             )
             if target_company:
                 q = q.eq("company_id", target_company)
-            if not is_admin_tier and not is_super_admin:
-                q = q.or_(f"employee_user_id.eq.{user_id},initiated_by_user_id.eq.{user_id}")
+            q = q.or_(f"employee_user_id.eq.{user_id},and(employee_user_id.is.null,initiated_by_user_id.eq.{user_id})")
             if start_dt:
                 q = q.gte("created_at", start_dt.isoformat())
             if end_dt:
@@ -228,7 +248,7 @@ class VoiceReportsService:
                 conn_status = str(r.get("connectivity_status") or "").lower() or None
 
                 masked_phone = mask_phone_number(str(r.get("recipient_phone") or ""))
-                user_name = r.get("recipient_name") if (is_admin_tier or is_super_admin) else None
+                user_name = r.get("recipient_name") or current_user_name
                 has_report = bool(summary or r.get("interaction_transcript"))
 
                 records.append(
@@ -262,227 +282,118 @@ class VoiceReportsService:
         except Exception as exc:
             logger.warning("VoiceReportsService: voiceagent_call_executions query failed: %s", exc)
 
-        # 2. Outbound & Inbound webhook events from voiceagent_webhook_events
-        #    (deduplicated against voiceagent_call_executions so matched calls aren't double-counted)
+        # 2. User-scoped outbound & inbound webhook events from voiceagent_webhook_events
+        #    (only events correlated to this user's own calls via voice_agent_sync_logs or user_identifier)
         seen_attempt_ids = {str(r.get("attempt_id")) for r in records if r.get("attempt_id")}
         seen_interaction_ids = {str(r.get("interaction_id")) for r in records if r.get("interaction_id")}
 
-        allocated_campaign_ids: set[str] = set()
-        if target_company:
-            try:
-                acc_rows = (
-                    supabase_admin.table("voice_agent_access")
-                    .select("campaign_id")
-                    .eq("company_id", target_company)
-                    .eq("access_type", "company")
-                    .eq("is_active", True)
-                    .execute()
-                    .data
-                    or []
+        user_sync_ids: set[str] = set()
+        try:
+            sync_q = (
+                supabase_admin.table("voice_agent_sync_logs")
+                .select("interaction_id, metadata")
+                .eq("created_by", user_id)
+                .limit(500)
+            )
+            if target_company:
+                sync_q = sync_q.eq("company_id", target_company)
+            for srow in (sync_q.execute().data or []):
+                if srow.get("interaction_id"):
+                    user_sync_ids.add(str(srow["interaction_id"]))
+                meta = srow.get("metadata") if isinstance(srow.get("metadata"), dict) else {}
+                for k in ("attempt_id", "cohort_id", "interaction_id"):
+                    if meta.get(k):
+                        user_sync_ids.add(str(meta[k]))
+        except Exception:
+            user_sync_ids = set()
+
+        try:
+            wq = (
+                supabase_admin.table("voiceagent_webhook_events")
+                .select("*")
+                .in_("event_type", ["inbound_call", "outbound_attempt"])
+                .order("received_at", desc=True)
+                .limit(500)
+            )
+            if start_dt:
+                wq = wq.gte("received_at", start_dt.isoformat())
+            if end_dt:
+                wq = wq.lte("received_at", end_dt.isoformat())
+
+            for ev in (wq.execute().data or []):
+                ev_type = str(ev.get("event_type") or "")
+                ev_attempt = str(ev.get("attempt_id") or "").strip() or None
+                ev_interaction = str(ev.get("interaction_id") or "").strip() or None
+                ev_cohort = str(ev.get("cohort_id") or "").strip() or None
+                if ev_attempt and ev_attempt in seen_attempt_ids:
+                    continue
+                if ev_interaction and ev_interaction in seen_interaction_ids:
+                    continue
+
+                payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                ev_phone_digits = "".join(ch for ch in str(payload.get("user_phone_number") or "") if ch.isdigit())
+                ev_phone_last4 = ev_phone_digits[-4:] if len(ev_phone_digits) >= 4 else None
+                scamp_id = str(ev.get("sarvam_campaign_id") or payload.get("campaign_id") or "").strip() or None
+                camp = camp_map.get(scamp_id or "") or {}
+                camp_company = str(camp.get("company_id") or "").strip() or None
+                ev_company = str(ev.get("company_id") or "").strip() or None
+
+                # Strictly filter to calls initiated by / belonging to this user
+                belongs_to_user = bool(
+                    (ev_attempt and ev_attempt in user_sync_ids)
+                    or (ev_interaction and ev_interaction in user_sync_ids)
+                    or (ev_cohort and ev_cohort in user_sync_ids)
+                    or (payload.get("_correlated_user_id") == user_id)
+                    or (payload.get("_correlated_execution_id") in {r["id"] for r in records})
+                    or (
+                        user_phone_last4
+                        and ev_phone_last4 == user_phone_last4
+                        and (not target_company or ev_company == target_company or camp_company == target_company or camp_company is not None)
+                    )
                 )
-                allocated_campaign_ids = {str(a["campaign_id"]) for a in acc_rows if a.get("campaign_id")}
-            except Exception:
-                allocated_campaign_ids = set()
-
-        if is_admin_tier or is_super_admin:
-            try:
-                wq = (
-                    supabase_admin.table("voiceagent_webhook_events")
-                    .select("*")
-                    .in_("event_type", ["inbound_call", "outbound_attempt"])
-                    .order("received_at", desc=True)
-                    .limit(500)
-                )
-                if start_dt:
-                    wq = wq.gte("received_at", start_dt.isoformat())
-                if end_dt:
-                    wq = wq.lte("received_at", end_dt.isoformat())
-
-                for ev in (wq.execute().data or []):
-                    ev_type = str(ev.get("event_type") or "")
-                    ev_attempt = str(ev.get("attempt_id") or "").strip() or None
-                    ev_interaction = str(ev.get("interaction_id") or "").strip() or None
-                    if ev_attempt and ev_attempt in seen_attempt_ids:
-                        continue
-                    if ev_interaction and ev_interaction in seen_interaction_ids:
-                        continue
-
-                    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
-                    ev_company = str(ev.get("company_id") or "").strip() or None
-                    scamp_id = str(ev.get("sarvam_campaign_id") or payload.get("campaign_id") or "").strip() or None
-                    camp = camp_map.get(scamp_id or "") or {}
-
-                    if ev_type == "outbound_attempt":
-                        camp_company = str(camp.get("company_id") or "").strip() or None
-                        camp_uuid = str(camp.get("id") or "").strip() or None
-                        if target_company and not is_super_admin:
-                            belongs = (
-                                ev_company == target_company
-                                or camp_company == target_company
-                                or (camp_uuid and camp_uuid in allocated_campaign_ids)
-                            )
-                            if not belongs:
-                                continue
-
-                        agent_id = str(camp.get("outbound_agent_id") or camp.get("sarvam_agent_id") or payload.get("app_id") or "outbound-agent")
-                        agent_obj = agent_and_dep_map.get(agent_id) or agent_and_dep_map.get(str(camp.get("sarvam_agent_id") or "")) or {}
-                        agent_name = str(agent_obj.get("external_agent_name") or camp.get("campaign_name") or scamp_id or "Voice Agent")
-                        summary, outcome, evaluation = _extract_summary_fields(payload)
-                        dur = payload.get("duration")
-                        comp_status = str(payload.get("completion_status") or ("completed" if ev.get("processing_status") == "processed" else "completed")).lower()
-                        conn_status = str(payload.get("connectivity_status") or "connected").lower()
-                        masked_out_phone = mask_phone_number(str(payload.get("user_phone_number") or ""))
-                        has_out_report = bool(summary or payload.get("interaction_transcript"))
-
-                        records.append(
-                            {
-                                "id": f"webhook:{ev['id']}",
-                                "source": "outbound_webhook",
-                                "interaction_id": ev_interaction or ev_attempt or str(ev["id"]),
-                                "attempt_id": ev_attempt,
-                                "agent_id": agent_id,
-                                "agent_name": agent_name,
-                                "direction": "outbound",
-                                "campaign_id": scamp_id,
-                                "campaign_name": camp.get("campaign_name") or scamp_id,
-                                "deployment_id": None,
-                                "user_name": None,
-                                "masked_phone": masked_out_phone,
-                                "contact_label": masked_out_phone,
-                                "created_at": payload.get("executed_at") or payload.get("start_datetime") or ev.get("received_at"),
-                                "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
-                                "status": comp_status,
-                                "connectivity_status": conn_status,
-                                "outcome": outcome or conn_status,
-                                "failure_reason": payload.get("failure_reason"),
-                                "evaluation_score": evaluation.get("score") if evaluation else None,
-                                "has_summary": has_out_report,
-                                "gemini_report_status": "Generated" if has_out_report else "Not Generated",
-                                "has_recording": False,
-                                "raw": {**payload, **ev},
-                            }
-                        )
-                        continue
-
-                    # inbound_call
-                    if target_company and ev_company and ev_company != target_company and not is_super_admin:
-                        continue
-                    dep_id = str(ev.get("deployment_id") or payload.get("deployment_id") or "").strip() or None
-                    dep_obj = dep_by_sarvam.get(dep_id or "") or {}
-                    agent_id = str(dep_obj.get("agent_id") or payload.get("app_id") or dep_id or "inbound-agent")
-                    agent_obj = agent_and_dep_map.get(agent_id) or {}
-                    agent_name = str(agent_obj.get("external_agent_name") or dep_id or "Inbound Voice Agent")
+                if not belongs_to_user:
+                    continue
+                if ev_type == "outbound_attempt":
+                    agent_id = str(camp.get("outbound_agent_id") or camp.get("sarvam_agent_id") or payload.get("app_id") or "outbound-agent")
+                    agent_obj = agent_and_dep_map.get(agent_id) or agent_and_dep_map.get(str(camp.get("sarvam_agent_id") or "")) or {}
+                    agent_name = str(agent_obj.get("external_agent_name") or camp.get("campaign_name") or scamp_id or "Voice Agent")
                     summary, outcome, evaluation = _extract_summary_fields(payload)
                     dur = payload.get("duration")
-                    masked_in_phone = mask_phone_number(str(payload.get("user_phone_number") or ""))
-                    has_in_report = bool(summary or payload.get("interaction_transcript"))
+                    comp_status = str(payload.get("completion_status") or "completed").lower()
+                    conn_status = str(payload.get("connectivity_status") or "connected").lower()
+                    masked_out_phone = mask_phone_number(str(payload.get("user_phone_number") or ""))
+                    has_out_report = bool(summary or payload.get("interaction_transcript"))
+
                     records.append(
                         {
                             "id": f"webhook:{ev['id']}",
-                            "source": "inbound_webhook",
-                            "interaction_id": ev.get("interaction_id") or str(ev["id"]),
-                            "attempt_id": None,
+                            "source": "outbound_webhook",
+                            "interaction_id": ev_interaction or ev_attempt or str(ev["id"]),
+                            "attempt_id": ev_attempt,
                             "agent_id": agent_id,
                             "agent_name": agent_name,
-                            "direction": "inbound",
-                            "campaign_id": None,
-                            "campaign_name": None,
-                            "deployment_id": dep_id,
-                            "user_name": None,
-                            "masked_phone": masked_in_phone,
-                            "contact_label": masked_in_phone,
-                            "created_at": payload.get("start_datetime") or ev.get("received_at"),
+                            "direction": "outbound",
+                            "campaign_id": scamp_id,
+                            "campaign_name": camp.get("campaign_name") or scamp_id,
+                            "deployment_id": None,
+                            "user_name": current_user_name,
+                            "masked_phone": masked_out_phone,
+                            "contact_label": current_user_name or masked_out_phone,
+                            "created_at": payload.get("executed_at") or payload.get("start_datetime") or ev.get("received_at"),
                             "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
-                            "status": "completed" if ev.get("processing_status") == "processed" else str(ev.get("processing_status") or "pending"),
-                            "connectivity_status": "connected" if ev.get("processing_status") == "processed" else None,
-                            "outcome": outcome or "inbound_completed",
-                            "failure_reason": None,
+                            "status": comp_status,
+                            "connectivity_status": conn_status,
+                            "outcome": outcome or conn_status,
+                            "failure_reason": payload.get("failure_reason"),
                             "evaluation_score": evaluation.get("score") if evaluation else None,
-                            "has_summary": has_in_report,
-                            "gemini_report_status": "Generated" if has_in_report else "Not Generated",
+                            "has_summary": has_out_report,
+                            "gemini_report_status": "Generated" if has_out_report else "Not Generated",
                             "has_recording": False,
                             "raw": {**payload, **ev},
                         }
                     )
-            except Exception as exc:
-                logger.warning("VoiceReportsService: webhook query failed: %s", exc)
-
-        # 3. Live Sarvam Analytics interactions fallback (for calls placed before webhook sync or via playground)
-        if include_live_sarvam and (is_admin_tier or is_super_admin):
-            seen_ids = {str(r.get("interaction_id")) for r in records if r.get("interaction_id")}
-            seen_attempts = {str(r.get("attempt_id")) for r in records if r.get("attempt_id")}
-            authorized_agents: Dict[str, Dict[str, Any]] = {}
-            for camp in camp_by_id.values():
-                camp_company = str(camp.get("company_id") or "").strip() or None
-                camp_uuid = str(camp.get("id") or "").strip() or None
-                if target_company and not is_super_admin:
-                    if camp_company != target_company and camp_uuid not in allocated_campaign_ids:
-                        continue
-                app_id = str(camp.get("sarvam_agent_id") or "").strip()
-                if app_id and app_id not in authorized_agents:
-                    authorized_agents[app_id] = camp
-
-            if authorized_agents:
-                sarvam = SarvamService()
-                for app_id, camp in authorized_agents.items():
-                    try:
-                        res = await sarvam.list_interactions(
-                            app_id=app_id,
-                            start_datetime=start_dt.isoformat() if start_dt else None,
-                            end_datetime=end_dt.isoformat() if end_dt else None,
-                            limit=100,
-                        )
-                        items = res.get("items") or res.get("interactions") or res.get("data") or []
-                        if not isinstance(items, list):
-                            continue
-                        agent_obj = agent_and_dep_map.get(app_id) or {}
-                        agent_name = str(agent_obj.get("external_agent_name") or camp.get("campaign_name") or app_id)
-                        for item in items:
-                            if not isinstance(item, dict):
-                                continue
-                            iid = str(item.get("interaction_id") or item.get("id") or "").strip()
-                            aid = str(item.get("attempt_id") or "").strip() or None
-                            if not iid or iid in seen_ids or (aid and aid in seen_attempts):
-                                continue
-                            seen_ids.add(iid)
-                            sanitized_item = sanitize_webhook_payload(item)
-                            summary, outcome, evaluation = _extract_summary_fields(sanitized_item)
-                            dur = sanitized_item.get("duration") or sanitized_item.get("duration_seconds")
-                            raw_status = str(sanitized_item.get("status") or sanitized_item.get("call_status") or "completed").lower()
-                            mapped_status = "completed" if raw_status in ("completed", "success", "ended") else ("failed" if "fail" in raw_status else raw_status)
-                            masked_ph = mask_phone_number(str(item.get("user_phone_number") or item.get("phone_number") or ""))
-                            has_rep = bool(summary or sanitized_item.get("interaction_transcript") or sanitized_item.get("transcript"))
-                            direction = "inbound" if item.get("deployment_id") else "outbound"
-                            records.append(
-                                {
-                                    "id": f"sarvam:{app_id}:{iid}",
-                                    "source": "sarvam_analytics",
-                                    "interaction_id": iid,
-                                    "attempt_id": aid,
-                                    "agent_id": str(camp.get("outbound_agent_id") or app_id),
-                                    "agent_name": agent_name,
-                                    "direction": direction,
-                                    "campaign_id": camp.get("sarvam_campaign_id"),
-                                    "campaign_name": camp.get("campaign_name") or camp.get("sarvam_campaign_id"),
-                                    "deployment_id": item.get("deployment_id"),
-                                    "user_name": None,
-                                    "masked_phone": masked_ph,
-                                    "contact_label": masked_ph,
-                                    "created_at": item.get("start_datetime") or item.get("attempted_at") or item.get("created_at"),
-                                    "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
-                                    "status": mapped_status,
-                                    "connectivity_status": "connected" if mapped_status == "completed" else None,
-                                    "outcome": outcome or mapped_status,
-                                    "failure_reason": sanitized_item.get("failure_reason"),
-                                    "evaluation_score": evaluation.get("score") if evaluation else None,
-                                    "has_summary": has_rep,
-                                    "gemini_report_status": "Generated" if has_rep else "Not Generated",
-                                    "has_recording": False,
-                                    "raw": sanitized_item,
-                                }
-                            )
-                    except Exception as exc:
-                        logger.debug("VoiceReportsService: live Sarvam list_interactions skipped for %s: %s", app_id, exc)
+        except Exception as exc:
+            logger.warning("VoiceReportsService: webhook query failed: %s", exc)
 
         return records
 
@@ -809,8 +720,6 @@ class VoiceReportsService:
             }
 
         if record_id.startswith("webhook:"):
-            if not (is_admin_tier or is_super_admin):
-                raise HTTPException(status_code=403, detail="Forbidden")
             ev_id = record_id.split(":", 1)[1]
             ev_resp = (
                 supabase_admin.table("voiceagent_webhook_events")
@@ -826,14 +735,60 @@ class VoiceReportsService:
             ev_company = str(ev.get("company_id") or "").strip() or None
             if not is_super_admin and ev_company and ev_company != company_id:
                 raise HTTPException(status_code=403, detail="Forbidden")
-            payload = sanitize_webhook_payload(ev.get("payload") or {})
+
+            raw_payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            owner_name: Optional[str] = None
+            is_owner = raw_payload.get("_correlated_user_id") == user_id
+            try:
+                u_resp = supabase_admin.table("users").select("name, phone").eq("user_id", user_id).maybe_single().execute()
+                if u_resp and isinstance(u_resp.data, dict):
+                    owner_name = str(u_resp.data.get("name") or "").strip() or None
+                    u_digits = "".join(ch for ch in str(u_resp.data.get("phone") or "") if ch.isdigit())
+                    ev_digits = "".join(ch for ch in str(raw_payload.get("user_phone_number") or "") if ch.isdigit())
+                    if len(u_digits) >= 4 and len(ev_digits) >= 4 and u_digits[-4:] == ev_digits[-4:]:
+                        is_owner = True
+            except Exception:
+                pass
+
+            if not is_owner:
+                try:
+                    sync_rows = (
+                        supabase_admin.table("voice_agent_sync_logs")
+                        .select("interaction_id, metadata")
+                        .eq("created_by", user_id)
+                        .limit(200)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    sync_ids = set()
+                    for sr in sync_rows:
+                        if sr.get("interaction_id"):
+                            sync_ids.add(str(sr["interaction_id"]))
+                        meta = sr.get("metadata") if isinstance(sr.get("metadata"), dict) else {}
+                        for k in ("attempt_id", "cohort_id", "interaction_id"):
+                            if meta.get(k):
+                                sync_ids.add(str(meta[k]))
+                    if (
+                        (ev.get("attempt_id") and str(ev["attempt_id"]) in sync_ids)
+                        or (ev.get("interaction_id") and str(ev["interaction_id"]) in sync_ids)
+                        or (ev.get("cohort_id") and str(ev["cohort_id"]) in sync_ids)
+                    ):
+                        is_owner = True
+                except Exception:
+                    pass
+
+            if not is_owner:
+                raise HTTPException(status_code=403, detail="Forbidden")
+
+            payload = sanitize_webhook_payload(raw_payload)
             summary, outcome, evaluation = _extract_summary_fields(payload)
             gemini_report = _extract_gemini_report(payload, summary, outcome)
             is_outbound = ev_type == "outbound_attempt"
             return {
                 "id": record_id,
                 "interaction_id": ev.get("interaction_id") or ev.get("attempt_id") or ev_id,
-                "user_name": None,
+                "user_name": owner_name,
                 "masked_phone": mask_phone_number(str(payload.get("user_phone_number") or "")),
                 "agent_name": (ev.get("sarvam_campaign_id") or "Voice Agent") if is_outbound else (payload.get("deployment_id") or "Inbound Voice Agent"),
                 "direction": "outbound" if is_outbound else "inbound",
@@ -865,9 +820,10 @@ class VoiceReportsService:
             raise HTTPException(status_code=404, detail="Interaction not found")
         if not is_super_admin and str(row.get("company_id") or "") != company_id:
             raise HTTPException(status_code=403, detail="Forbidden")
-        if not is_admin_tier and not is_super_admin:
-            if str(row.get("employee_user_id") or "") != user_id and str(row.get("initiated_by_user_id") or "") != user_id:
-                raise HTTPException(status_code=403, detail="Forbidden")
+        emp_uid = str(row.get("employee_user_id") or "")
+        init_uid = str(row.get("initiated_by_user_id") or "")
+        if emp_uid != user_id and not (not emp_uid and init_uid == user_id):
+            raise HTTPException(status_code=403, detail="Forbidden")
 
         sanitized_row = sanitize_webhook_payload(row)
         summary, outcome, evaluation = _extract_summary_fields(sanitized_row)

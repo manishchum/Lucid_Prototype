@@ -163,6 +163,8 @@ class VoiceScenarioRecord(BaseModel):
     supported_languages: List[str] = Field(default_factory=list)
     agent_name: Optional[str] = None
     is_call_ready: bool = False
+    user_phone: Optional[str] = None
+    masked_user_phone: Optional[str] = None
 
 
 class VoiceScenarioUpsertRequest(BaseModel):
@@ -205,8 +207,8 @@ class PracticeCallStartRequest(BaseModel):
 
     @model_validator(mode="after")
     def _require_recipient(self) -> "PracticeCallStartRequest":
-        if not self.phone_number and not self.users:
-            raise ValueError("Either phone_number or users must be provided.")
+        if not self.confirm_call:
+            return self
         return self
 
 
@@ -807,6 +809,30 @@ class VoiceExperienceService:
     # ------------------------------------------------------------------
     # Scenarios (voice_agent_scenarios) & 1-to-1 Calling Session
     # ------------------------------------------------------------------
+    @staticmethod
+    def _resolve_user_registered_phone(user_id: str) -> Optional[str]:
+        """Look up and normalize the logged-in user's registered phone number from public.users."""
+        try:
+            resp = (
+                supabase_admin.table("users")
+                .select("phone")
+                .eq("user_id", user_id)
+                .maybe_single()
+                .execute()
+            )
+            raw_phone = str((resp.data or {}).get("phone") or "").strip() if resp and resp.data else ""
+            if not raw_phone:
+                return None
+            cleaned = re.sub(r"[\s\-()]+", "", raw_phone)
+            if re.fullmatch(r"\d{10}", cleaned):
+                cleaned = f"+91{cleaned}"
+            elif re.fullmatch(r"91\d{10}", cleaned):
+                cleaned = f"+{cleaned}"
+            return cleaned if _E164_RE.match(cleaned) else None
+        except Exception as exc:
+            logger.debug("Could not resolve user registered phone: %s", exc)
+            return None
+
     def get_campaign_scenario(
         self,
         *,
@@ -852,6 +878,9 @@ class VoiceExperienceService:
         except Exception as exc:
             logger.debug("voice_agent_scenarios lookup skipped/unavailable: %s", exc)
 
+        user_phone = self._resolve_user_registered_phone(user_id)
+        masked_user_phone = mask_phone_number(user_phone) if user_phone else None
+
         if scen_row:
             raw_criteria = scen_row.get("evaluation_criteria") or []
             criteria = [
@@ -883,6 +912,8 @@ class VoiceExperienceService:
                 supported_languages=safe_agent["supported_languages"],
                 agent_name=agent.get("external_agent_name"),
                 is_call_ready=bool(row.get("sarvam_agent_id")),
+                user_phone=user_phone,
+                masked_user_phone=masked_user_phone,
             )
 
         return VoiceScenarioRecord(
@@ -905,6 +936,8 @@ class VoiceExperienceService:
             supported_languages=safe_agent["supported_languages"],
             agent_name=agent.get("external_agent_name"),
             is_call_ready=bool(row.get("sarvam_agent_id")),
+            user_phone=user_phone,
+            masked_user_phone=masked_user_phone,
         )
 
     def upsert_campaign_scenario(
@@ -1007,10 +1040,21 @@ class VoiceExperienceService:
                 if r.app_variables:
                     entry["app_variables"] = r.app_variables
                 cohort_users.append(entry)
-        elif req.phone_number:
+        else:
+            db_phone = self._resolve_user_registered_phone(user_id)
+            if not db_phone:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No valid phone number is registered on your profile in the database. Please contact your administrator.",
+                )
+            if req.phone_number and req.phone_number != db_phone:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Calls can only be initiated to your registered database phone number.",
+                )
             cohort_users.append(
                 {
-                    "user_phone_number": req.phone_number,
+                    "user_phone_number": db_phone,
                     "user_identifier": req.user_identifier or f"lucid-user-{user_id}",
                 }
             )
