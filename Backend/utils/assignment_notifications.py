@@ -252,6 +252,29 @@ async def send_assignment_notification_email(
             logger.error("Failed to create in-app notification for %s: %s", recipient_user_id, notif_err)
 
     # ── 2. Send Email Notification ──────────────────────────────────────────────
+    if assignment_kind == "sprint":
+        try:
+            from utils.supabase_client import supabase as _sb
+            _u = _sb.table("users").select("company_id").eq("user_id", recipient_user_id).maybe_single().execute()
+            _cid = _u.data.get("company_id") if _u.data else None
+            if _cid:
+                _c = _sb.table("companies").select("subscription_addons").eq("company_id", _cid).maybe_single().execute()
+                _addons = _c.data.get("subscription_addons") if _c.data else []
+                if isinstance(_addons, str):
+                    import json as _json
+                    try:
+                        _addons = _json.loads(_addons)
+                    except Exception:
+                        _addons = []
+                if not isinstance(_addons, list) or "send_assigned_sprint_email" not in _addons:
+                    return {
+                        "success": False,
+                        "email": recipient_email,
+                        "reason": "send_assigned_sprint_email is disabled for this company",
+                    }
+        except Exception as _addon_err:
+            logger.warning("Failed checking send_assigned_sprint_email addon for %s: %s", recipient_user_id, _addon_err)
+
     should_send, reason = await should_send_email(recipient_email, reason=f"{assignment_kind}_assignment")
     if not should_send:
         return {
