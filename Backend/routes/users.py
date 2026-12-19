@@ -148,6 +148,7 @@ class CreateUserRequest(BaseModel):
     sub_function_id: Optional[str] = None
     cost_center: Optional[str] = None
     sub_unit: Optional[str] = None
+    employee_code: Optional[str] = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -163,6 +164,7 @@ class UpdateUserRequest(BaseModel):
     sub_function_id: Optional[str] = None
     cost_center: Optional[str] = None
     sub_unit: Optional[str] = None
+    employee_code: Optional[str] = None
     ready_status: Optional[bool] = None
 
 
