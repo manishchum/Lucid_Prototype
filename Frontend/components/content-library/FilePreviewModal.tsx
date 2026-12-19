@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import {
   Download,
   ExternalLink,
+  Link2,
   File,
   FileAudio,
   RotateCcw,
@@ -38,6 +39,8 @@ interface FilePreviewModalProps {
   onClose: () => void;
   hasUploadAccess: boolean;
   onRequestDelete: (item: PreviewableItem) => void;
+  /** When provided, shows a Share button that copies a share link for this file. */
+  onShare?: (item: PreviewableItem) => void;
   getFileIcon: (mimeType: string) => React.ReactNode;
   getFileBadge: (mimeType: string, url?: string) => string;
   formatFileSize: (bytes?: number) => string;
@@ -48,6 +51,7 @@ export function FilePreviewModal({
   onClose,
   hasUploadAccess,
   onRequestDelete,
+  onShare,
   getFileIcon,
   getFileBadge,
   formatFileSize,
@@ -358,6 +362,17 @@ export function FilePreviewModal({
           </p>
 
           <div className="flex items-center gap-2 ml-auto">
+            {onShare && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onShare(item)}
+                className="rounded-xl font-semibold text-slate-700 border-slate-200 hover:bg-slate-50 gap-2 text-xs sm:text-sm"
+              >
+                <Link2 className="w-4 h-4" strokeWidth={1.75} />
+                Share
+              </Button>
+            )}
             {hasUploadAccess && (
               <Button
                 type="button"

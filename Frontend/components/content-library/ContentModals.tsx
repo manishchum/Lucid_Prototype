@@ -425,6 +425,83 @@ interface CreateFolderModalProps {
   onFolderNameChange: (val: string) => void;
   isCreating: boolean;
   onCreate: () => void;
+  functions?: FunctionOption[];
+  selectedFunctionIds?: string[];
+  onSelectedFunctionIdsChange?: (ids: string[]) => void;
+}
+
+export type FunctionOption = {
+  function_id: string;
+  function_name: string;
+};
+
+interface FunctionAccessPickerProps {
+  functions: FunctionOption[];
+  selectedIds: string[];
+  onChange: (ids: string[]) => void;
+  idPrefix: string;
+}
+
+/**
+ * Checkbox list of the company's functions. Nothing selected = the folder is
+ * visible to everyone in the company; otherwise only the ticked functions
+ * (managers and admins always see every folder).
+ */
+export function FunctionAccessPicker({
+  functions,
+  selectedIds,
+  onChange,
+  idPrefix,
+}: FunctionAccessPickerProps) {
+  const toggle = (id: string, checked: boolean) =>
+    onChange(
+      checked ? [...selectedIds, id] : selectedIds.filter((x) => x !== id)
+    );
+
+  return (
+    <div className="space-y-1.5">
+      <Label className="text-xs font-bold text-slate-700">Who can access</Label>
+      <p className="text-xs text-slate-500">
+        {selectedIds.length === 0
+          ? "Everyone in your company. Tick functions below to restrict this folder."
+          : `Only ${selectedIds.length} selected function${
+              selectedIds.length !== 1 ? "s" : ""
+            } (plus managers and admins).`}
+      </p>
+      <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+        {functions.length === 0 ? (
+          <p className="p-3 text-xs text-slate-400">No functions found.</p>
+        ) : (
+          functions.map((fn) => {
+            const inputId = `${idPrefix}-${fn.function_id}`;
+            return (
+              <label
+                key={fn.function_id}
+                htmlFor={inputId}
+                className="flex items-center gap-2.5 px-3 py-2 text-sm text-slate-700 cursor-pointer hover:bg-slate-50"
+              >
+                <Checkbox
+                  id={inputId}
+                  checked={selectedIds.includes(fn.function_id)}
+                  onCheckedChange={(v) => toggle(fn.function_id, v === true)}
+                />
+                {fn.function_name}
+              </label>
+            );
+          })
+        )}
+      </div>
+      {selectedIds.length > 0 && (
+        <button
+          type="button"
+          onClick={() => onChange([])}
+          className="text-xs font-semibold text-blue-600 hover:underline"
+        >
+          Make visible to everyone
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function CreateFolderModal({
@@ -434,6 +511,9 @@ export function CreateFolderModal({
   onFolderNameChange,
   isCreating,
   onCreate,
+  functions = [],
+  selectedFunctionIds = [],
+  onSelectedFunctionIdsChange,
 }: CreateFolderModalProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -472,6 +552,15 @@ export function CreateFolderModal({
             className="rounded-xl border-slate-200 focus-visible:ring-blue-500/20 focus-visible:border-blue-500"
           />
         </div>
+
+        {onSelectedFunctionIdsChange && (
+          <FunctionAccessPicker
+            functions={functions}
+            selectedIds={selectedFunctionIds}
+            onChange={onSelectedFunctionIdsChange}
+            idPrefix="create-folder"
+          />
+        )}
 
         <DialogFooter className="gap-2 sm:gap-2">
           <Button
