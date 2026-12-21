@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Check, FolderPlus, Plus, Upload } from "lucide-react";
+import { Check, FolderPlus, Link2, Lock, MoreVertical, Plus, Upload } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,6 +15,14 @@ interface FolderCardProps {
   fileCount: number;
   selectMode?: boolean;
   selected?: boolean;
+  /** Folder is limited to specific user functions. */
+  restricted?: boolean;
+  /** Manager-and-above only: how many share links include this folder. */
+  shareCount?: number;
+  /** Opens the Share dialog from the card menu. */
+  onShare?: () => void;
+  /** Managers: the dialog also manages access, so the menu says so. */
+  canManageAccess?: boolean;
   onClick: () => void;
 }
 
@@ -27,12 +35,18 @@ export function FolderCard({
   fileCount,
   selectMode = false,
   selected = false,
+  restricted = false,
+  shareCount,
+  onShare,
+  canManageAccess = false,
   onClick,
 }: FolderCardProps) {
+  const hasMenu = !selectMode && Boolean(onShare);
   const gradBackId = `folder-back-${id}`;
   const gradFrontId = `folder-front-${id}`;
 
   return (
+    <div className="relative snap-start">
     <button
       type="button"
       onClick={onClick}
@@ -111,16 +125,57 @@ export function FolderCard({
         )}
 
         {/* Folder Name & File Count anchored bottom-left inside front body */}
-        <div className="absolute bottom-[11%] left-[10%] right-[10%] text-white pointer-events-none">
-          <div className="text-sm sm:text-base font-bold leading-snug truncate drop-shadow-sm">
-            {name}
+        <div
+          className={`absolute bottom-[11%] left-[10%] text-white pointer-events-none ${
+            hasMenu ? "right-[22%]" : "right-[10%]"
+          }`}
+        >
+          <div className="flex items-center gap-1.5 text-sm sm:text-base font-bold leading-snug drop-shadow-sm">
+            {restricted && (
+              <span title="Restricted to specific functions" className="shrink-0">
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="sr-only">Restricted folder</span>
+              </span>
+            )}
+            <span className="truncate">{name}</span>
           </div>
-          <div className="text-xs text-white/85 font-medium mt-0.5">
+          <div className="text-xs text-white/85 font-medium mt-0.5 truncate">
             Files: {fileCount}
+            {typeof shareCount === "number" && (
+              <span title="Share links created for this folder">
+                {" · "}Shared {shareCount}×
+              </span>
+            )}
           </div>
         </div>
       </div>
     </button>
+
+    {/* Card menu: sits in the folder's label row, inside the folder body. */}
+    {hasMenu && (
+      <div className="absolute bottom-[10%] right-[8%] z-10">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Folder options for ${name}`}
+              className="w-8 h-8 rounded-full text-white/90 flex items-center justify-center hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-white outline-none"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="rounded-xl">
+            {onShare && (
+              <DropdownMenuItem onClick={onShare} className="gap-2">
+                <Link2 className="w-4 h-4" />
+                {canManageAccess ? "Share & manage access" : "Share folder"}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    )}
+    </div>
   );
 }
 

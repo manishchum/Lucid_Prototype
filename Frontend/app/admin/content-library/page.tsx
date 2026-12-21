@@ -17,6 +17,7 @@ import {
   Trash2,
   Download,
   FolderInput,
+  Link2,
   CheckSquare,
   ArrowUpDown,
   ChevronRight,
@@ -31,11 +32,22 @@ import {
 } from "@/components/content-library/FolderCard";
 import {
   CreateFolderModal,
+  FunctionOption,
   MoveItemsModal,
   UploadAssetModal,
   UploadQueueItem,
 } from "@/components/content-library/ContentModals";
 import { FilePreviewModal } from "@/components/content-library/FilePreviewModal";
+import {
+  ShareAccessModal,
+  type ShareAccessFolder,
+  type ShareTarget,
+} from "@/components/content-library/ShareAccessModal";
+import {
+  formatFileSize,
+  getFileBadge,
+  getFileIcon,
+} from "@/components/content-library/file-display";
 import { extractDroppedFiles } from "@/components/content-library/file-drop-utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,6 +93,12 @@ type Category = {
   id: string;
   name: string;
   created_at?: string;
+  /** True when the folder is limited to specific user functions. */
+  restricted?: boolean;
+  /** Only returned to managers/admins. */
+  function_ids?: string[];
+  /** Only returned to managers/admins: folder share links created. */
+  share_count?: number;
 };
 
 type ContentItem = {
@@ -92,6 +110,8 @@ type ContentItem = {
   file_size: number;
   category_id: string;
   created_at: string;
+  /** Manager-and-above only: share links that include this file. */
+  share_count?: number;
 };
 
 type SortOption = "newest" | "az" | "most_files";
@@ -151,7 +171,13 @@ export default function AdminContentLibrary() {
   // Create Folder Modal State
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [newFolderFunctionIds, setNewFolderFunctionIds] = useState<string[]>([]);
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+
+  // Folder access (which user functions may open a folder) — managers only
+  const [functions, setFunctions] = useState<FunctionOption[]>([]);
+  // Combined Share & access dialog
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
 
   // Move Items Modal State
   const [moveModalOpen, setMoveModalOpen] = useState(false);
@@ -164,6 +190,7 @@ export default function AdminContentLibrary() {
     if (!authLoading && user) {
       loadCategories();
       loadItems();
+      if (hasUploadAccess) loadFunctions();
     }
   }, [user, authLoading]);
 
@@ -238,15 +265,148 @@ export default function AdminContentLibrary() {
     }
   };
 
-  const loadItems = async () => {
-    setLoading(true);
+  const loadFunctions = async () => {
+    try {
+      const res = await fetchWithAuth(`${API_BASE}/api/functions/`);
+      if (res.ok) {
+        const data = await res.json();
+        setFunctions(
+          (data.data || []).map((f: any) => ({
+            function_id: f.function_id,
+            function_name: f.function_name,
+          }))
+        );
+      }
+    } catch (e) {
+      console.error("Failed to load functions", e);
+    }
+  };
+
+  /** Create (or reuse) the never-expiring share link and hand its URL back to the dialog. */
+  const createShareLinkUrl = async (target: ShareTarget): Promise<string | null> => {
+    try {
+      const res = await fetchWithAuth(`${API_BASE}/api/content-library/share-links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          target.kind === "folder"
+            ? { category_id: target.categoryId }
+            : { item_ids: target.itemIds }
+        ),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.data?.url) {
+        toast({
+          title:
+            (typeof body?.detail === "string" && body.detail) ||
+            "Couldn't create share link",
+          variant: "destructive",
+        });
+        return null;
+      }
+      // Refresh share counts quietly: no loading state, so the page doesn't flash or reload.
+      if (hasUploadAccess) {
+        loadCategories();
+        loadItems({ silent: true });
+      }
+      return body.data.url as string;
+    } catch {
+      toast({ title: "Couldn't create share link", variant: "destructive" });
+      return null;
+    }
+  };
+
+  const saveFolderAccess = async (
+    categoryId: string,
+    functionIds: string[]
+  ): Promise<boolean> => {
+    try {
+      const res = await fetchWithAuth(
+        `${API_BASE}/api/content-library/categories/${categoryId}/access`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ function_ids: functionIds }),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        toast({
+          title: typeof err.detail === "string" ? err.detail : "Failed to update access",
+          variant: "destructive",
+        });
+        return false;
+      }
+      setCategories((prev) =>
+        prev.map((c) =>
+          c.id === categoryId
+            ? { ...c, function_ids: functionIds, restricted: functionIds.length > 0 }
+            : c
+        )
+      );
+      const name = categories.find((c) => c.id === categoryId)?.name ?? "Folder";
+      toast({
+        title:
+          functionIds.length > 0
+            ? `Access updated for "${name}"`
+            : `"${name}" is now visible to everyone`,
+      });
+      return true;
+    } catch {
+      toast({ title: "Failed to update access", variant: "destructive" });
+      return false;
+    }
+  };
+
+  const openShareFolder = (cat: Category) =>
+    setShareTarget({
+      kind: "folder",
+      categoryId: cat.id,
+      name: cat.name,
+      fileCount: items.filter((it) => it.category_id === cat.id).length,
+    });
+
+  const openShareFiles = (files: ContentItem[]) => {
+    if (files.length === 0) return;
+    setShareTarget({
+      kind: "files",
+      itemIds: files.map((f) => f.id),
+      title: files.length === 1 ? files[0].title : `${files.length} files`,
+    });
+  };
+
+  // The folder whose access rules govern what's being shared (null if files span folders).
+  const shareAccessFolder: ShareAccessFolder | null = (() => {
+    if (!shareTarget) return null;
+    let categoryId: string | null = null;
+    if (shareTarget.kind === "folder") {
+      categoryId = shareTarget.categoryId;
+    } else {
+      const cats = new Set(
+        shareTarget.itemIds.map((id) => items.find((it) => it.id === id)?.category_id)
+      );
+      if (cats.size === 1) categoryId = [...cats][0] ?? null;
+    }
+    const cat = categories.find((c) => c.id === categoryId);
+    return cat
+      ? {
+          id: cat.id,
+          name: cat.name,
+          restricted: Boolean(cat.restricted),
+          functionIds: cat.function_ids ?? [],
+        }
+      : null;
+  })();
+
+  const loadItems = async ({ silent = false }: { silent?: boolean } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetchWithAuth(`${API_BASE}/api/content-library/items`);
       if (res.ok) {
         const data = await res.json();
         const fetchedItems: ContentItem[] = data.data || [];
         setItems(fetchedItems);
-        if (typeof window !== "undefined") {
+        if (!silent && typeof window !== "undefined") {
           const targetId = new URLSearchParams(window.location.search).get(
             "item"
           );
@@ -259,7 +419,7 @@ export default function AdminContentLibrary() {
     } catch (e) {
       console.error("Failed to load items", e);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -477,7 +637,10 @@ export default function AdminContentLibrary() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: trimmed }),
+          body: JSON.stringify({
+            name: trimmed,
+            function_ids: newFolderFunctionIds,
+          }),
         }
       );
 
@@ -492,6 +655,7 @@ export default function AdminContentLibrary() {
         }
         toast({ title: `Folder "${trimmed}" created` });
         setNewFolderName("");
+        setNewFolderFunctionIds([]);
         setFolderModalOpen(false);
       } else {
         const err = await res.json().catch(() => ({}));
@@ -670,52 +834,6 @@ export default function AdminContentLibrary() {
     } finally {
       setIsMovingItems(false);
     }
-  };
-
-  const getFileIcon = (mimeType: string) => {
-    const t = (mimeType || "").toLowerCase();
-    if (t.startsWith("image/"))
-      return <FileImage className="w-4 h-4 text-sky-500" strokeWidth={1.75} />;
-    if (t.startsWith("audio/"))
-      return <FileAudio className="w-4 h-4 text-blue-500" strokeWidth={1.75} />;
-    if (t.startsWith("video/"))
-      return <FileVideo className="w-4 h-4 text-blue-600" strokeWidth={1.75} />;
-    if (t.includes("pdf"))
-      return <FileText className="w-4 h-4 text-red-500" strokeWidth={1.75} />;
-    if (t.includes("document") || t.includes("msword"))
-      return <FileText className="w-4 h-4 text-blue-700" strokeWidth={1.75} />;
-    if (t.includes("spreadsheet") || t.includes("excel"))
-      return (
-        <FileText className="w-4 h-4 text-emerald-600" strokeWidth={1.75} />
-      );
-    return <File className="w-4 h-4 text-slate-500" strokeWidth={1.75} />;
-  };
-
-  const getFileBadge = (mimeType: string, url?: string) => {
-    const t = (mimeType || "").toLowerCase();
-    const u = (url || "").toLowerCase();
-    if (t.startsWith("image/")) return "IMAGE";
-    if (t.startsWith("video/")) return "VIDEO";
-    if (t.startsWith("audio/")) return "AUDIO";
-    if (t.includes("pdf") || u.endsWith(".pdf")) return "PDF";
-    if (t.includes("spreadsheet") || t.includes("excel") || u.includes(".xls"))
-      return "SHEET";
-    if (
-      t.includes("presentation") ||
-      t.includes("powerpoint") ||
-      u.includes(".ppt")
-    )
-      return "SLIDES";
-    if (t.includes("document") || t.includes("msword") || u.includes(".doc"))
-      return "DOC";
-    return "FILE";
-  };
-
-  const formatFileSize = (bytes?: number) => {
-    if (!bytes || bytes <= 0) return "—";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   if (authLoading) {
@@ -1009,7 +1127,7 @@ export default function AdminContentLibrary() {
                     </motion.div>
                   )
                 ) : selectedIds.length === 0 ? (
-                  hasUploadAccess ? (
+                  (
                     <motion.div
                       key="folder-upload-btn"
                       layout
@@ -1017,8 +1135,21 @@ export default function AdminContentLibrary() {
                       animate={{ opacity: 1, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.96 }}
                       transition={{ duration: 0.15 }}
-                      className="origin-right"
+                      className="origin-right flex items-center gap-2"
                     >
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          const cat = categories.find((c) => c.id === activeCategory);
+                          if (cat) openShareFolder(cat);
+                        }}
+                        className="h-10 rounded-xl border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold gap-1.5 px-4"
+                      >
+                        <Link2 className="w-4 h-4" strokeWidth={1.75} />
+                        {hasUploadAccess ? "Share & access" : "Share folder"}
+                      </Button>
+                      {hasUploadAccess && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button
@@ -1032,8 +1163,9 @@ export default function AdminContentLibrary() {
                         </TooltipTrigger>
                         <TooltipContent>Upload files or drop a folder</TooltipContent>
                       </Tooltip>
+                      )}
                     </motion.div>
-                  ) : null
+                  )
                 ) : (
                   <motion.div
                     key="folder-action-pill"
@@ -1069,6 +1201,27 @@ export default function AdminContentLibrary() {
                         <TooltipContent>Move selected files to another folder</TooltipContent>
                       </Tooltip>
                     )}
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={isBulkBusy}
+                          onClick={() => openShareFiles(selectedFileItems)}
+                          className="h-8 rounded-lg text-xs font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50 gap-1.5 px-2.5"
+                        >
+                          <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          Share
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {selectedFileItems.length > 1
+                          ? "Get one link for all selected files"
+                          : "Get a link to the selected file"}
+                      </TooltipContent>
+                    </Tooltip>
 
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -1293,6 +1446,10 @@ export default function AdminContentLibrary() {
                 fileCount={getCategoryCount(cat.id)}
                 selectMode={selectMode}
                 selected={selectedIds.includes(cat.id)}
+                restricted={cat.restricted}
+                shareCount={hasUploadAccess ? cat.share_count ?? 0 : undefined}
+                onShare={() => openShareFolder(cat)}
+                canManageAccess={hasUploadAccess}
                 onClick={() => {
                   if (selectMode) {
                     toggleSelectedId(cat.id);
@@ -1419,6 +1576,14 @@ export default function AdminContentLibrary() {
 
                           <TableCell className="hidden sm:table-cell text-xs text-slate-500 font-medium tabular-nums">
                             {sizeLabel}
+                            {hasUploadAccess && typeof item.share_count === "number" && (
+                              <span
+                                className="block text-[10px] font-medium text-slate-400"
+                                title="Share links that include this file"
+                              >
+                                Shared {item.share_count}×
+                              </span>
+                            )}
                           </TableCell>
 
                           <TableCell className="hidden sm:table-cell text-xs text-slate-500 text-right pr-5 tabular-nums">
@@ -1473,6 +1638,20 @@ export default function AdminContentLibrary() {
         onFolderNameChange={setNewFolderName}
         isCreating={isCreatingFolder}
         onCreate={handleCreateFolder}
+        functions={functions}
+        selectedFunctionIds={newFolderFunctionIds}
+        onSelectedFunctionIdsChange={setNewFolderFunctionIds}
+      />
+
+      {/* Share & manage access (link + who can open it) */}
+      <ShareAccessModal
+        target={shareTarget}
+        onClose={() => setShareTarget(null)}
+        folder={shareAccessFolder}
+        canManage={hasUploadAccess}
+        functions={functions}
+        onCreateLink={createShareLinkUrl}
+        onSaveAccess={saveFolderAccess}
       />
 
       {/* Move Selected Items Modal */}
@@ -1544,6 +1723,7 @@ export default function AdminContentLibrary() {
         item={selectedItem}
         onClose={() => setSelectedItem(null)}
         hasUploadAccess={hasUploadAccess}
+        onShare={(item) => openShareFiles(items.filter((it) => it.id === item.id))}
         onRequestDelete={(item) =>
           setDeleteConfirmTarget({
             type: "single",
