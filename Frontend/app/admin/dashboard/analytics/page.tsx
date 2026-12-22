@@ -1244,7 +1244,7 @@ function ProgressAnalytics({ companyId, adminUserId }: { companyId: string, admi
               </div>
 
               {/* Detailed Analytics Graphs */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 gap-6">
                 {/* Module Completion Chart */}
                 <div className="bg-white rounded-xl border border-gray-200 p-6">
                   <h3 className="text-lg font-bold text-gray-900 mb-4">Sprint Completion Status</h3>
@@ -1254,7 +1254,7 @@ function ProgressAnalytics({ companyId, adminUserId }: { companyId: string, admi
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {moduleStats.slice(0, 5).map((module, idx) => (
+                      {moduleStats.map((module, idx) => (
                         <div key={module.moduleId} className="space-y-1">
                           <div className="flex justify-between text-sm">
                             <span className="font-medium text-gray-700">{module.title || `Sprint ${idx + 1}`}</span>
@@ -1279,8 +1279,8 @@ function ProgressAnalytics({ companyId, adminUserId }: { companyId: string, admi
                   )}
                 </div>
 
-                {/* Assignment Status Breakdown */}
-                <div className="bg-white rounded-xl border border-gray-200 p-6">
+                {/* Assignment Status Breakdown (hidden) */}
+                {/* <div className="bg-white rounded-xl border border-gray-200 p-6">
                   <h3 className="text-lg font-bold text-gray-900 mb-4">Assignment Status Overview</h3>
                   <div className="space-y-4">
                     <div className="space-y-1">
@@ -1335,7 +1335,7 @@ function ProgressAnalytics({ companyId, adminUserId }: { companyId: string, admi
                       </div>
                     </div>
                   </div>
-                </div>
+                </div> */}
 
                 {/* Assessment Statistics */}
                 {/* <div className="bg-white rounded-xl border border-gray-200 p-6">
