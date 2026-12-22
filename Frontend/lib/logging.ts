@@ -1,4 +1,4 @@
-import { supabaseAdmin } from './supabaseAdmin';
+import { isSupabaseAdminConfigured, supabaseAdmin } from './supabaseAdmin';
 import crypto from 'crypto';
 
 /** Races a thenable (Supabase builder or Promise) against a timeout.
@@ -46,6 +46,10 @@ export async function logError(payload: {
   page_url?: string | null;
 }) {
   try {
+    if (!isSupabaseAdminConfigured()) {
+      return { ok: false, error: 'Supabase logging is not configured (missing URL or key).' };
+    }
+
     const row: any = {
       email_id: payload.email_id || null,
       error: (payload.error || '').toString().slice(0, 3000),

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { getEmployeeRoleplayReports } from '@/lib/roleplayApi';
 import { Message } from '@/lib/roleplayApi';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 interface RolePlaySession {
   id: string;
@@ -131,10 +132,7 @@ export default function RolePlayReports({ employeeId }: RolePlayReportsProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center p-12">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600 mx-auto mb-4"></div>
-          <p className="text-slate-600">Loading role-play reports...</p>
-        </div>
+        <LoadingProgress label="Loading role-play reports..." size={120} fullScreen={false} />
       </div>
     );
   }

@@ -9,6 +9,7 @@ import { useAuth } from '@/contexts/auth-context';
 import { sharedDataClient, createCacheKey } from '@/lib/data-client';
 import { fetchWithAuth } from '@/lib/fetch-with-auth';
 import AIFeedbackSections  from './ai-feedback-sections';
+import { LoadingProgress } from '@/components/LoadingProgress';
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 interface QuizQuestion {
@@ -250,10 +251,7 @@ const Quiz: React.FC<QuizProps> = ({
     return (
       <Card className="w-full max-w-4xl mx-auto">
         <CardContent className="flex items-center justify-center p-8">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-            <p className="text-gray-600">Loading quiz questions...</p>
-          </div>
+          <LoadingProgress label="Loading quiz questions..." size={130} fullScreen={false} />
         </CardContent>
       </Card>
     );

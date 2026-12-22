@@ -23,6 +23,7 @@ import { NavGroup } from "@/components/nav/nav-group";
 import { NavRow } from "@/components/nav/nav-row";
 import { ProfileCard } from "@/components/nav/profile-card";
 import { FOCUS_RING, RAIL_HIDDEN } from "@/components/nav/nav-styles";
+import { LoadingProgress } from "@/components/LoadingProgress";
 import { useNavAccess } from "@/components/nav/use-nav-access";
 import {
   ACCOUNT_HREF,
@@ -136,10 +137,7 @@ const EmployeeNavigation = () => {
       {/* Loading overlay while a page change is in flight */}
       {isNavigating && (
         <div className="fixed inset-0 bg-white/60 backdrop-blur-sm z-[100] flex items-center justify-center">
-          <div className="flex flex-col items-center gap-3">
-            <div className="w-10 h-10 border-4 border-lucid/20 border-t-lucid rounded-full animate-spin"></div>
-            <p className="text-sm font-bold text-slate-800">Loading...</p>
-          </div>
+          <LoadingProgress label="Loading..." size={120} fullScreen={false} />
         </div>
       )}
 
