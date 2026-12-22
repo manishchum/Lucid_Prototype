@@ -9,10 +9,12 @@ import { VoiceSurveyResultsView } from '@/components/voice-agents/VoiceSurveyRes
 import { useAuth } from '@/contexts/auth-context';
 
 export default function VoiceAgentsApp() {
-  const { isDeveloper, isSuperAdmin } = useAuth();
+  const { isDeveloper, isSuperAdmin, isAdmin, isManager, isManagerofUsers } = useAuth();
   const canManageGlobalCatalog = isDeveloper || isSuperAdmin;
+  const canViewCampaigns = canManageGlobalCatalog || isAdmin || isManager || isManagerofUsers;
+  const canStartCalling = isDeveloper || (!isSuperAdmin && (isAdmin || isManager || isManagerofUsers));
   const [section, setSection] = useState<'campaigns' | 'start_calling' | 'survey_results' | 'call_logs'>(
-    canManageGlobalCatalog ? 'campaigns' : 'call_logs'
+    canViewCampaigns ? 'campaigns' : 'call_logs'
   );
   const [resultsBatchId, setResultsBatchId] = useState<string | undefined>(undefined);
 
@@ -21,7 +23,7 @@ export default function VoiceAgentsApp() {
       <div className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6">
-            {canManageGlobalCatalog && (
+            {canViewCampaigns && (
               <button
                 type="button"
                 onClick={() => setSection('campaigns')}
@@ -58,7 +60,7 @@ export default function VoiceAgentsApp() {
             </button>
           </div>
 
-          {canManageGlobalCatalog && (
+          {canStartCalling && (
             <button
               type="button"
               onClick={() => setSection('start_calling')}
@@ -70,7 +72,7 @@ export default function VoiceAgentsApp() {
         </div>
       </div>
 
-      {section === 'campaigns' && canManageGlobalCatalog && <OutboundCampaignsDashboard />}
+      {section === 'campaigns' && canViewCampaigns && <OutboundCampaignsDashboard />}
       {section === 'start_calling' && (
         <StartAiCallingFlow
           onViewResults={(batchId) => {

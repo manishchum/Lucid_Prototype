@@ -15,6 +15,7 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  fetchAssignedVoiceCampaigns,
   fetchAvailableCompanies,
   fetchGlobalCampaignCatalog,
   saveCampaignCompanyAllocations,
@@ -25,6 +26,7 @@ import {
   fetchOutboundCampaignDetail,
   syncSarvamVoiceData,
 } from '@/lib/voice/outbound-api';
+import { useAuth } from '@/contexts/auth-context';
 import type { OutboundCampaignDetail } from '@/types/outbound-campaigns';
 import { OutboundCampaignDetailView } from './OutboundCampaignDetailView';
 
@@ -36,6 +38,9 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 export const OutboundCampaignsDashboard: React.FC = () => {
+  const { isDeveloper, isSuperAdmin } = useAuth();
+  const canManageGlobalCatalog = isDeveloper || isSuperAdmin;
+
   const [campaigns, setCampaigns] = useState<GlobalCatalogCampaignItem[]>([]);
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
   const [companyFilter, setCompanyFilter] = useState<string>('all');
@@ -64,8 +69,10 @@ export const OutboundCampaignsDashboard: React.FC = () => {
     setError(null);
     try {
       const [catalogRes, companiesRes] = await Promise.all([
-        fetchGlobalCampaignCatalog(),
-        fetchAvailableCompanies().catch(() => [] as CompanyOption[]),
+        canManageGlobalCatalog ? fetchGlobalCampaignCatalog() : fetchAssignedVoiceCampaigns(),
+        canManageGlobalCatalog
+          ? fetchAvailableCompanies().catch(() => [] as CompanyOption[])
+          : Promise.resolve([] as CompanyOption[]),
       ]);
       setCampaigns(
         (catalogRes || []).filter(
@@ -80,9 +87,13 @@ export const OutboundCampaignsDashboard: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageGlobalCatalog]);
 
   const syncAndLoad = useCallback(async () => {
+    if (!canManageGlobalCatalog) {
+      await loadData();
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -93,7 +104,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
       );
     }
     await loadData();
-  }, [loadData]);
+  }, [canManageGlobalCatalog, loadData]);
 
   useEffect(() => {
     if (!didInitialSyncRef.current) {
@@ -347,7 +358,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
                   <th className="py-3 px-4">Campaign Name</th>
                   <th className="py-3 px-4">Sarvam Mapping</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Assigned Companies</th>
+                  {canManageGlobalCatalog && <th className="py-3 px-4">Assigned Companies</th>}
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -381,6 +392,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
                           {camp.campaign_status}
                         </span>
                       </td>
+                      {canManageGlobalCatalog && (
                       <td className="py-3 px-4 relative">
                         <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                           {camp.allocated_companies.length === 0 ? (
@@ -464,6 +476,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
                           </div>
                         )}
                       </td>
+                      )}
                       <td className="py-3 px-4 text-right">
                         <button
                           onClick={() => void openDetail(camp.sarvam_campaign_id)}

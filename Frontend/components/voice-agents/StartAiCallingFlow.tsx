@@ -6,19 +6,25 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   Loader2,
   PhoneOutgoing,
   Search,
   Sparkles,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTenant } from '@/contexts/tenant-context';
 import {
+  downloadVoiceSurveyTemplate,
   executeVoiceSurvey,
+  executeVoiceSurveyExcel,
   fetchSurveyCampaigns,
   fetchSurveyCompanyEmployees,
+  type ExcelValidationPreviewResponse,
   type SurveyCampaignItem,
   type SurveyDepartmentOption,
   type SurveyEmployeeItem,
@@ -49,6 +55,11 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SurveyExecuteResponse | null>(null);
+
+  const [downloadingTemplate, setDownloadingTemplate] = useState<boolean>(false);
+  const [uploadingExcel, setUploadingExcel] = useState<boolean>(false);
+  const [excelFile, setExcelFile] = useState<File | null>(null);
+  const [excelPreview, setExcelPreview] = useState<ExcelValidationPreviewResponse | null>(null);
 
   useEffect(() => {
     if (!selectedCompanyId && activeCompanyId) {
@@ -92,9 +103,19 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
   const handleCompanyChange = (newCompanyId: string) => {
     setSelectedCompanyId(newCompanyId);
     setResult(null);
+    setExcelFile(null);
+    setExcelPreview(null);
     setDepartmentFilter('all');
     setSearchQuery('');
     void setActiveCompanyId(newCompanyId);
+  };
+
+  const handleCampaignChange = (newCampaignId: string) => {
+    setSelectedCampaignId(newCampaignId);
+    setResult(null);
+    setError(null);
+    setExcelFile(null);
+    setExcelPreview(null);
   };
 
   const filteredEmployees = useMemo(() => {
@@ -145,6 +166,57 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
     [campaigns, selectedCampaignId]
   );
 
+  const requiresExcel = Boolean(selectedCampaign?.requires_excel);
+  const excelVariables = useMemo(
+    () => (selectedCampaign?.variable_definitions || []).filter((v) => v.source === 'excel'),
+    [selectedCampaign]
+  );
+
+  const handleDownloadTemplate = async () => {
+    if (!selectedCampaign || !selectedCompanyId) return;
+    setDownloadingTemplate(true);
+    setError(null);
+    try {
+      const { blob, filename } = await downloadVoiceSurveyTemplate(selectedCampaign.id, selectedCompanyId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download campaign Excel template.');
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  };
+
+  const handleExcelFileChange = async (file: File | null) => {
+    setExcelFile(file);
+    setExcelPreview(null);
+    setResult(null);
+    setError(null);
+    if (!file || !selectedCampaign || !selectedCompanyId) return;
+    setUploadingExcel(true);
+    try {
+      const res = await executeVoiceSurveyExcel({
+        company_id: selectedCompanyId,
+        campaign_id: selectedCampaign.id,
+        file,
+        batch_name: batchName.trim() || undefined,
+        confirm: false,
+      });
+      setExcelPreview(res as ExcelValidationPreviewResponse);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to validate uploaded Excel file.');
+      setExcelFile(null);
+    } finally {
+      setUploadingExcel(false);
+    }
+  };
+
   const handleOpenConfirm = () => {
     setError(null);
     if (!selectedCompanyId) {
@@ -159,7 +231,16 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
       setError(`Campaign "${selectedCampaign.campaign_name}" (${selectedCampaign.campaign_status}) is not eligible for cohort streaming.`);
       return;
     }
-    if (selectedIds.size === 0) {
+    if (requiresExcel) {
+      if (!excelFile || !excelPreview) {
+        setError('Please upload and validate a completed Excel template first.');
+        return;
+      }
+      if (excelPreview.valid_rows === 0) {
+        setError('No valid employees found in the uploaded Excel file.');
+        return;
+      }
+    } else if (selectedIds.size === 0) {
       setError('Please select at least one contactable employee.');
       return;
     }
@@ -175,14 +256,23 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
-      const res = await executeVoiceSurvey({
-        company_id: selectedCompanyId,
-        campaign_id: selectedCampaign.id,
-        employee_ids: Array.from(selectedIds),
-        department_id: departmentFilter !== 'all' ? departmentFilter : null,
-        batch_name: batchName.trim() || undefined,
-        client_request_id: clientRequestId,
-      });
+      const res = requiresExcel && excelFile
+        ? (await executeVoiceSurveyExcel({
+            company_id: selectedCompanyId,
+            campaign_id: selectedCampaign.id,
+            file: excelFile,
+            batch_name: batchName.trim() || undefined,
+            confirm: true,
+            client_request_id: clientRequestId,
+          })) as SurveyExecuteResponse
+        : await executeVoiceSurvey({
+            company_id: selectedCompanyId,
+            campaign_id: selectedCampaign.id,
+            employee_ids: Array.from(selectedIds),
+            department_id: departmentFilter !== 'all' ? departmentFilter : null,
+            batch_name: batchName.trim() || undefined,
+            client_request_id: clientRequestId,
+          });
       setResult(res);
       setConfirmOpen(false);
     } catch (err) {
@@ -192,6 +282,8 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
       setSubmitting(false);
     }
   };
+
+  const readyRecipientCount = requiresExcel ? (excelPreview?.valid_rows || 0) : selectedIds.size;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
@@ -204,11 +296,11 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         </div>
         <Button
           onClick={handleOpenConfirm}
-          disabled={submitting || selectedIds.size === 0 || !selectedCampaign?.eligible_for_cohort_streaming}
+          disabled={submitting || readyRecipientCount === 0 || !selectedCampaign?.eligible_for_cohort_streaming}
           className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
         >
           {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-          AI Evaluation ({selectedIds.size})
+          AI Evaluation ({readyRecipientCount})
         </Button>
       </div>
 
@@ -292,7 +384,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
           ) : (
             <select
               value={selectedCampaignId}
-              onChange={(e) => setSelectedCampaignId(e.target.value)}
+              onChange={(e) => handleCampaignChange(e.target.value)}
               className="w-full h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900"
             >
               {campaigns.length === 0 && <option value="">No assigned campaigns</option>}
@@ -319,7 +411,160 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         </div>
       </div>
 
-      {/* Step 3: Employee Selection */}
+      {/* Step 3: Either Supplementary Excel Workflow (Case B) or Employee Checkbox Selection (Case A) */}
+      {requiresExcel ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-blue-600" />
+                <h2 className="text-sm font-semibold text-slate-900">
+                  3. Campaign Supplementary Inputs (Excel Template)
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500">
+                This campaign requires {excelVariables.length} additional field(s) not stored in Lucid. Download the template with your authorized employees, fill the supplementary columns, and upload it for validation.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleDownloadTemplate}
+              disabled={downloadingTemplate || !selectedCampaign?.eligible_for_cohort_streaming}
+              className="gap-2 shrink-0"
+            >
+              {downloadingTemplate ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              Download Template (.xlsx)
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {excelVariables.map((v) => (
+              <span
+                key={v.key}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-slate-100 text-slate-700 border border-slate-200"
+              >
+                <span className="font-medium">{v.label}{v.required ? ' *' : ''}</span>
+                <span className="text-slate-400">({v.type})</span>
+              </span>
+            ))}
+          </div>
+
+          <div className="border-2 border-dashed border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row items-center justify-between gap-4 bg-slate-50/60">
+            <div className="flex items-center gap-3">
+              <Upload className="w-5 h-5 text-slate-500 shrink-0" />
+              <div className="text-sm">
+                <div className="font-medium text-slate-900">
+                  {excelFile ? excelFile.name : 'Upload completed .xlsx workbook'}
+                </div>
+                <div className="text-xs text-slate-500">
+                  Employee ID, Name, and Department are resolved from Lucid; invalid rows are reported individually.
+                </div>
+              </div>
+            </div>
+            <label className="cursor-pointer inline-flex items-center gap-2 px-3 py-2 rounded-md bg-white border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 shrink-0">
+              {uploadingExcel ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              {uploadingExcel ? 'Validating...' : (excelFile ? 'Replace .xlsx' : 'Choose .xlsx')}
+              <input
+                type="file"
+                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                className="hidden"
+                disabled={uploadingExcel}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  void handleExcelFileChange(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
+          {excelPreview && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
+                  <div className="text-xs text-slate-500">Total Uploaded Rows</div>
+                  <div className="text-lg font-semibold text-slate-900">{excelPreview.total_rows}</div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 p-3 bg-emerald-50">
+                  <div className="text-xs text-emerald-700">Valid Employees</div>
+                  <div className="text-lg font-semibold text-emerald-800">{excelPreview.valid_rows}</div>
+                </div>
+                <div className="rounded-lg border border-red-200 p-3 bg-red-50">
+                  <div className="text-xs text-red-700">Rejected Rows</div>
+                  <div className="text-lg font-semibold text-red-800">{excelPreview.invalid_rows_count}</div>
+                </div>
+              </div>
+
+              {excelPreview.invalid_rows.length > 0 && (
+                <div className="border border-red-200 rounded-lg overflow-hidden">
+                  <div className="bg-red-50 px-4 py-2 text-xs font-semibold text-red-800 border-b border-red-200">
+                    Rejected Records ({excelPreview.invalid_rows.length})
+                  </div>
+                  <div className="overflow-x-auto max-h-56">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2">Row</th>
+                          <th className="px-3 py-2">Employee ID</th>
+                          <th className="px-3 py-2">Stage</th>
+                          <th className="px-3 py-2">Rejection Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {excelPreview.invalid_rows.map((r, idx) => (
+                          <tr key={`${r.row_number ?? idx}-${r.employee_id ?? 'na'}`}>
+                            <td className="px-3 py-2 font-mono">{r.row_number ?? '—'}</td>
+                            <td className="px-3 py-2 font-mono">{r.employee_id || '—'}</td>
+                            <td className="px-3 py-2">{r.stage || 'validation'}</td>
+                            <td className="px-3 py-2 text-red-700">{r.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {excelPreview.valid_records.length > 0 && (
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700 border-b border-slate-200">
+                    Valid Records Ready for Submission ({excelPreview.valid_records.length})
+                  </div>
+                  <div className="overflow-x-auto max-h-64">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2">Row</th>
+                          <th className="px-3 py-2">Employee</th>
+                          <th className="px-3 py-2">Phone</th>
+                          <th className="px-3 py-2">Department</th>
+                          {excelVariables.map((v) => (
+                            <th key={v.key} className="px-3 py-2">{v.label}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {excelPreview.valid_records.map((rec) => (
+                          <tr key={rec.employee_id}>
+                            <td className="px-3 py-2 font-mono">{rec.row_number}</td>
+                            <td className="px-3 py-2 font-medium text-slate-900">{rec.name}</td>
+                            <td className="px-3 py-2 font-mono">{rec.masked_phone}</td>
+                            <td className="px-3 py-2">{rec.department_name || '—'}</td>
+                            {excelVariables.map((v) => (
+                              <td key={v.key} className="px-3 py-2">{rec.excel_variables[v.key] || '—'}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -427,6 +672,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
           </div>
         )}
       </div>
+      )}
 
       {/* Step 4: Confirmation Modal */}
       {confirmOpen && selectedCampaign && (
@@ -439,8 +685,11 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
               </button>
             </div>
             <p className="text-sm text-slate-600">
-              You are about to initiate AI Evaluation calls for <strong>{selectedIds.size}</strong> employee(s) using campaign{' '}
-              <strong>{selectedCampaign.campaign_name}</strong>.
+              You are about to initiate AI Evaluation calls for <strong>{readyRecipientCount}</strong> employee(s) using campaign{' '}
+              <strong>{selectedCampaign.campaign_name}</strong>
+              {requiresExcel && excelPreview && excelPreview.invalid_rows_count > 0
+                ? ` (${excelPreview.invalid_rows_count} invalid row(s) will be excluded and logged)`
+                : ''}.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={submitting}>

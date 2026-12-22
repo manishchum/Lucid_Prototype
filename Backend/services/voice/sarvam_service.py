@@ -685,6 +685,13 @@ class SarvamService:
         data = await self._request_json("PUT", path, json_body={"status": status})
         return sanitize_provider_payload(data)
 
+    @staticmethod
+    def _sanitize_cohort_name(name: str) -> str:
+        """Ensure Sarvam cohort name matches ^[\\w\\- ]{1,50}$."""
+        cleaned = re.sub(r"[^\w\- ]+", " ", str(name or "")).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)[:50].strip()
+        return cleaned or "Lucid Cohort"
+
     async def stream_cohort_users(
         self,
         campaign_id: str,
@@ -699,6 +706,7 @@ class SarvamService:
                 f"Sarvam cohorts/stream accepts at most 1000 users per request (received {len(users)}).",
                 status_code=400,
             )
+        safe_name = self._sanitize_cohort_name(name)
 
         normalized_users: List[Dict[str, Any]] = []
         for idx, u in enumerate(users):
@@ -732,11 +740,11 @@ class SarvamService:
             self.org_id,
             self.workspace_id,
             campaign_id,
-            name,
+            safe_name,
             len(normalized_users),
-            {"name": name, "users": masked_request_users},
+            {"name": safe_name, "users": masked_request_users},
         )
-        data = await self._request_json("POST", path, json_body={"name": name, "users": normalized_users})
+        data = await self._request_json("POST", path, json_body={"name": safe_name, "users": normalized_users})
         sanitized_resp = sanitize_provider_payload(data)
         logger.info(
             "Sarvam cohorts/stream response: campaign_id=%s cohort_id=%s status=%s response=%s",

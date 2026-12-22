@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
@@ -287,6 +287,9 @@ class VoiceOperationsService:
         end_datetime: Optional[str] = None,
         offset: int = 0,
         limit: int = 100,
+        user_id: Optional[str] = None,
+        is_super_admin: bool = False,
+        is_company_admin: bool = False,
     ) -> Dict[str, Any]:
         ext_id = self._require_external_agent_id(company_id, agent_id)
         try:
@@ -297,7 +300,14 @@ class VoiceOperationsService:
                 offset=offset,
                 limit=limit,
             )
-            return self._enrich_interactions(company_id=company_id, ext_id=ext_id, res=res)
+            return self._enrich_interactions(
+                company_id=company_id,
+                ext_id=ext_id,
+                res=res,
+                user_id=user_id,
+                is_super_admin=is_super_admin,
+                is_company_admin=is_company_admin,
+            )
         except SarvamAPIError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -328,68 +338,170 @@ class VoiceOperationsService:
                 pass
         return None
 
-    def _enrich_interactions(self, *, company_id: str, ext_id: str, res: Dict[str, Any]) -> Dict[str, Any]:
-        items = res.get("items")
-        if not isinstance(items, list):
-            items = res.get("interactions")
-        if not isinstance(items, list) or not items:
-            return res
+    def _resolve_caller_scope(
+        self,
+        *,
+        company_id: str,
+        user_id: Optional[str],
+        is_super_admin: bool,
+        is_company_admin: bool,
+    ) -> Tuple[bool, Set[str], Set[str], Set[str], Dict[str, str], Dict[str, str]]:
+        """Return (company_wide, auth_dept_ids, allowed_user_ids, allowed_phones, by_user_id, by_phone) scoped to company_id."""
+        from .voice_survey_service import VoiceSurveyService
+
+        if is_super_admin or is_company_admin or not user_id:
+            company_wide = True
+            auth_dept_ids: Set[str] = set()
+        else:
+            company_wide, auth_dept_ids = VoiceSurveyService(sarvam_service=self.sarvam)._get_manager_scope(
+                company_id=company_id,
+                user_id=user_id,
+                is_super_admin=False,
+                is_company_admin=False,
+            )
 
         by_user_id: Dict[str, str] = {}
         by_phone: Dict[str, str] = {}
+        allowed_user_ids: Set[str] = set()
+        allowed_phones: Set[str] = set()
         try:
             u_rows = (
                 supabase_admin.table("users")
-                .select("user_id, name, phone")
+                .select("user_id, name, phone, function_id, manager_id")
+                .eq("company_id", company_id)
                 .limit(2000)
                 .execute()
                 .data
                 or []
             )
             for u in u_rows:
-                name = str(u.get("name") or "").strip()
-                if not name:
+                uid = str(u.get("user_id") or "").strip()
+                in_scope = company_wide or (
+                    uid == user_id
+                    or str(u.get("manager_id") or "") == user_id
+                    or (u.get("function_id") and str(u["function_id"]) in auth_dept_ids)
+                )
+                if not in_scope:
                     continue
-                if u.get("user_id"):
-                    by_user_id[str(u["user_id"])] = name
+                if uid:
+                    allowed_user_ids.add(uid)
                 pk = self._normalize_phone_key(u.get("phone"))
                 if pk:
-                    by_phone[pk] = name
+                    allowed_phones.add(pk)
+                name = str(u.get("name") or "").strip()
+                if name:
+                    if uid:
+                        by_user_id[uid] = name
+                    if pk:
+                        by_phone[pk] = name
         except Exception as exc:
-            logger.debug("User lookup in _enrich_interactions failed: %s", exc)
+            logger.debug("User lookup in _resolve_caller_scope failed: %s", exc)
+
+        return company_wide, auth_dept_ids, allowed_user_ids, allowed_phones, by_user_id, by_phone
+
+    def _enrich_interactions(
+        self,
+        *,
+        company_id: str,
+        ext_id: str,
+        res: Dict[str, Any],
+        user_id: Optional[str] = None,
+        is_super_admin: bool = False,
+        is_company_admin: bool = False,
+    ) -> Dict[str, Any]:
+        items_key = "items" if isinstance(res.get("items"), list) else "interactions"
+        items = res.get(items_key)
+        if not isinstance(items, list) or not items:
+            return res
+
+        company_wide, auth_dept_ids, allowed_user_ids, allowed_phones, by_user_id, by_phone = (
+            self._resolve_caller_scope(
+                company_id=company_id,
+                user_id=user_id,
+                is_super_admin=is_super_admin,
+                is_company_admin=is_company_admin,
+            )
+        )
 
         interaction_ids = [
             str(it.get("interaction_id") or it.get("id") or "").strip()
             for it in items
             if isinstance(it, dict) and (it.get("interaction_id") or it.get("id"))
         ]
+        attempt_ids = [
+            str(it.get("attempt_id") or "").strip()
+            for it in items
+            if isinstance(it, dict) and it.get("attempt_id")
+        ]
+        # Also match historical rows where sanitize_webhook_payload redacted YYYYMMDD prefix in interaction_id
+        redacted_iids = [
+            f"[REDACTED_PHONE]/{iid.split('/', 1)[1]}"
+            for iid in interaction_ids
+            if "/" in iid
+        ]
+        lookup_iids = list(dict.fromkeys(interaction_ids + redacted_iids))
         executions_by_iid: Dict[str, Dict[str, Any]] = {}
-        if interaction_ids:
+        if lookup_iids or attempt_ids:
             try:
-                ex_rows = (
-                    supabase_admin.table("voiceagent_call_executions")
-                    .select(
-                        "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
-                        "completion_status, connectivity_status, executed_at, created_at, "
-                        "duration_seconds, recipient_name, recipient_phone, "
-                        "final_agent_variables, output_agent_variables"
+                ex_rows: List[Dict[str, Any]] = []
+                if lookup_iids:
+                    ex_rows.extend(
+                        supabase_admin.table("voiceagent_call_executions")
+                        .select(
+                            "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
+                            "employee_user_id, department_id, initiated_by_user_id, "
+                            "completion_status, connectivity_status, executed_at, created_at, "
+                            "duration_seconds, recipient_name, recipient_phone, "
+                            "final_agent_variables, output_agent_variables"
+                        )
+                        .eq("company_id", company_id)
+                        .in_("interaction_id", lookup_iids)
+                        .execute()
+                        .data
+                        or []
                     )
-                    .in_("interaction_id", interaction_ids)
-                    .execute()
-                    .data
-                    or []
-                )
-                # Prefer rows matching the requested company_id
-                ex_rows.sort(key=lambda r: 0 if str(r.get("company_id") or "") == company_id else 1)
+                if attempt_ids:
+                    ex_rows.extend(
+                        supabase_admin.table("voiceagent_call_executions")
+                        .select(
+                            "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
+                            "employee_user_id, department_id, initiated_by_user_id, "
+                            "completion_status, connectivity_status, executed_at, created_at, "
+                            "duration_seconds, recipient_name, recipient_phone, "
+                            "final_agent_variables, output_agent_variables"
+                        )
+                        .eq("company_id", company_id)
+                        .in_("attempt_id", attempt_ids)
+                        .execute()
+                        .data
+                        or []
+                    )
+                # Index by exact interaction_id, real interaction_id for [REDACTED_PHONE]/suffix, and attempt_id
+                iid_by_suffix = {iid.split("/", 1)[1]: iid for iid in interaction_ids if "/" in iid}
+                iid_by_attempt = {
+                    str(it.get("attempt_id") or "").strip(): str(it.get("interaction_id") or it.get("id") or "").strip()
+                    for it in items
+                    if isinstance(it, dict) and it.get("attempt_id") and (it.get("interaction_id") or it.get("id"))
+                }
                 for ex in ex_rows:
-                    iid = str(ex.get("interaction_id") or "").strip()
-                    if not iid or iid in executions_by_iid:
+                    raw_iid = str(ex.get("interaction_id") or "").strip()
+                    att_id = str(ex.get("attempt_id") or "").strip()
+                    canonical_iid = raw_iid
+                    if raw_iid.startswith("[REDACTED_PHONE]/") and raw_iid.split("/", 1)[1] in iid_by_suffix:
+                        canonical_iid = iid_by_suffix[raw_iid.split("/", 1)[1]]
+                    elif att_id and att_id in iid_by_attempt:
+                        canonical_iid = iid_by_attempt[att_id]
+                    if not canonical_iid or canonical_iid in executions_by_iid:
                         continue
                     summary, outcome, evaluation = _extract_summary_fields(ex)
                     gemini_report = _extract_gemini_report(ex, summary, outcome)
-                    executions_by_iid[iid] = {
-                        "id": str(ex.get("id") or iid),
-                        "interaction_id": iid,
+                    executions_by_iid[canonical_iid] = {
+                        "id": str(ex.get("id") or canonical_iid),
+                        "interaction_id": canonical_iid,
+                        "company_id": ex.get("company_id"),
+                        "employee_user_id": ex.get("employee_user_id"),
+                        "department_id": ex.get("department_id"),
+                        "initiated_by_user_id": ex.get("initiated_by_user_id"),
                         "agent_name": ext_id,
                         "direction": "outbound",
                         "created_at": ex.get("executed_at") or ex.get("created_at"),
@@ -423,7 +535,8 @@ class VoiceOperationsService:
                 try:
                     ev_rows = (
                         supabase_admin.table("voiceagent_webhook_events")
-                        .select("id, interaction_id, attempt_id, sarvam_campaign_id, processing_status, received_at, payload")
+                        .select("id, company_id, interaction_id, attempt_id, sarvam_campaign_id, processing_status, received_at, payload")
+                        .eq("company_id", company_id)
                         .in_("interaction_id", missing_or_incomplete)
                         .execute()
                         .data
@@ -474,6 +587,7 @@ class VoiceOperationsService:
                 except Exception as exc:
                     logger.debug("Webhook fallback lookup in _enrich_interactions failed: %s", exc)
 
+        filtered_items: List[Dict[str, Any]] = []
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -488,6 +602,20 @@ class VoiceOperationsService:
                 or (ex_rep.get("recipient_phone") if ex_rep else None)
             )
             pk = self._normalize_phone_key(phone_raw)
+
+            # Enforce company + caller scope isolation
+            if not is_super_admin and user_id is not None:
+                if ex_rep and ex_rep.get("company_id"):
+                    in_scope = company_wide or (
+                        str(ex_rep.get("employee_user_id") or "") in allowed_user_ids
+                        or str(ex_rep.get("initiated_by_user_id") or "") == user_id
+                        or (ex_rep.get("department_id") and str(ex_rep["department_id"]) in auth_dept_ids)
+                    )
+                else:
+                    in_scope = (uid in allowed_user_ids) or (bool(pk) and pk in allowed_phones)
+                if not in_scope:
+                    continue
+
             user_name = (
                 by_user_id.get(uid)
                 or by_phone.get(pk)
@@ -543,7 +671,51 @@ class VoiceOperationsService:
             else:
                 it["has_report"] = bool(call_summary)
 
+            filtered_items.append(it)
+
+        res[items_key] = filtered_items
         return res
+
+    def _verify_interaction_access(
+        self,
+        *,
+        company_id: str,
+        interaction_id: str,
+        user_id: Optional[str],
+        is_super_admin: bool,
+        is_company_admin: bool,
+    ) -> None:
+        if is_super_admin or not user_id:
+            return
+        company_wide, auth_dept_ids, allowed_user_ids, _allowed_phones, _by_uid, _by_phone = (
+            self._resolve_caller_scope(
+                company_id=company_id,
+                user_id=user_id,
+                is_super_admin=False,
+                is_company_admin=is_company_admin,
+            )
+        )
+        ex_rows = (
+            supabase_admin.table("voiceagent_call_executions")
+            .select("company_id, employee_user_id, department_id, initiated_by_user_id")
+            .eq("company_id", company_id)
+            .eq("interaction_id", interaction_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if ex_rows:
+            ex = ex_rows[0]
+            if company_wide:
+                return
+            if (
+                str(ex.get("employee_user_id") or "") in allowed_user_ids
+                or str(ex.get("initiated_by_user_id") or "") == user_id
+                or (ex.get("department_id") and str(ex["department_id"]) in auth_dept_ids)
+            ):
+                return
+            raise HTTPException(status_code=403, detail="Forbidden: interaction outside your scope.")
 
     async def get_agent_transcript(
         self,
@@ -551,8 +723,18 @@ class VoiceOperationsService:
         company_id: str,
         agent_id: str,
         interaction_id: str,
+        user_id: Optional[str] = None,
+        is_super_admin: bool = False,
+        is_company_admin: bool = False,
     ) -> Dict[str, Any]:
         ext_id = self._require_external_agent_id(company_id, agent_id)
+        self._verify_interaction_access(
+            company_id=company_id,
+            interaction_id=interaction_id,
+            user_id=user_id,
+            is_super_admin=is_super_admin,
+            is_company_admin=is_company_admin,
+        )
         try:
             return await self.sarvam.get_interaction_transcript(app_id=ext_id, interaction_id=interaction_id)
         except SarvamAPIError as exc:
@@ -564,8 +746,18 @@ class VoiceOperationsService:
         company_id: str,
         agent_id: str,
         interaction_id: str,
+        user_id: Optional[str] = None,
+        is_super_admin: bool = False,
+        is_company_admin: bool = False,
     ) -> bytes:
         ext_id = self._require_external_agent_id(company_id, agent_id)
+        self._verify_interaction_access(
+            company_id=company_id,
+            interaction_id=interaction_id,
+            user_id=user_id,
+            is_super_admin=is_super_admin,
+            is_company_admin=is_company_admin,
+        )
         try:
             audio = await self.sarvam.get_interaction_recording(app_id=ext_id, interaction_id=interaction_id)
         except SarvamAPIError as exc:

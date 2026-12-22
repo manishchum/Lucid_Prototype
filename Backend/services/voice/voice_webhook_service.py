@@ -456,9 +456,9 @@ class VoiceWebhookService:
     ) -> Dict[str, Any]:
         raw_ident = str(payload.get("user_identifier") or "").strip() or None
         user_identifier = None if raw_ident in (None, "[REDACTED_PII]") else raw_ident
-        attempt_id = str(payload.get("attempt_id") or attempt_id_hint or "").strip() or None
-        interaction_id = str(payload.get("interaction_id") or payload.get("id") or interaction_id_hint or "").strip() or None
-        cohort_id = str(payload.get("cohort_id") or cohort_id_hint or "").strip() or None
+        attempt_id = str(attempt_id_hint or payload.get("attempt_id") or "").strip() or None
+        interaction_id = str(interaction_id_hint or payload.get("interaction_id") or payload.get("id") or "").strip() or None
+        cohort_id = str(cohort_id_hint or payload.get("cohort_id") or "").strip() or None
         raw_phone = str(payload.get("user_phone_number") or "").strip() or None
         norm_phone, _ = normalize_phone_e164(raw_phone) if raw_phone and "*" not in raw_phone else (None, None)
         retry_attempt = int(payload.get("retry_attempt") or 0)

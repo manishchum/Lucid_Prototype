@@ -19,6 +19,15 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface CampaignVariableDefinition {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'boolean' | 'date';
+  required: boolean;
+  source: 'lucid' | 'excel';
+  options?: string[];
+}
+
 export interface SurveyCampaignItem {
   id: string;
   sarvam_campaign_id: string | null;
@@ -29,6 +38,38 @@ export interface SurveyCampaignItem {
   agent_name: string | null;
   sarvam_agent_id: string | null;
   configured_input_variables: string[];
+  variable_definitions?: CampaignVariableDefinition[];
+  requires_excel?: boolean;
+}
+
+export interface ExcelInvalidRow {
+  row_number?: number;
+  employee_id: string | null;
+  name?: string;
+  reason: string;
+  stage?: string;
+}
+
+export interface ExcelValidPreviewRecord {
+  row_number: number;
+  employee_id: string;
+  name: string;
+  masked_phone: string;
+  department_name: string | null;
+  excel_variables: Record<string, string>;
+}
+
+export interface ExcelValidationPreviewResponse {
+  preview: true;
+  campaign_id: string;
+  campaign_name: string | null;
+  original_filename: string;
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows_count: number;
+  valid_records: ExcelValidPreviewRecord[];
+  invalid_rows: ExcelInvalidRow[];
+  can_submit: boolean;
 }
 
 export interface SurveyEmployeeItem {
@@ -161,6 +202,47 @@ export async function executeVoiceSurvey(payload: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function downloadVoiceSurveyTemplate(
+  campaignId: string,
+  companyId?: string
+): Promise<{ blob: Blob; filename: string }> {
+  const qs = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice-surveys/campaigns/${encodeURIComponent(campaignId)}/template${qs}`
+  );
+  if (!res.ok) {
+    await parseJsonOrThrow(res);
+  }
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || 'campaign_template.xlsx';
+  const blob = await res.blob();
+  return { blob, filename };
+}
+
+export async function executeVoiceSurveyExcel(payload: {
+  company_id: string;
+  campaign_id: string;
+  file: File;
+  batch_name?: string;
+  confirm: boolean;
+  client_request_id?: string;
+}): Promise<ExcelValidationPreviewResponse | SurveyExecuteResponse> {
+  const form = new FormData();
+  form.append('company_id', payload.company_id);
+  form.append('campaign_id', payload.campaign_id);
+  form.append('confirm', String(payload.confirm));
+  if (payload.batch_name) form.append('batch_name', payload.batch_name);
+  if (payload.client_request_id) form.append('client_request_id', payload.client_request_id);
+  form.append('file', payload.file);
+
+  const res = await fetchWithAuth(`${API_BASE}/api/voice-surveys/execute-excel`, {
+    method: 'POST',
+    body: form,
   });
   return parseJsonOrThrow(res);
 }
