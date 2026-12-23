@@ -337,7 +337,17 @@ async def get_user_rank(
         total_users = redis_client.zcard(zset_key) or 0
 
         if rank_0 is None:
-            # User not in company leaderboard yet
+            # Refresh ZSET once if user was added after cache population
+            miss_key = f"leaderboard:miss:{company_id}:{user_id}"
+            if not redis_client.exists(miss_key):
+                await populate_company_leaderboard_zset(company_id)
+                rank_0 = redis_client.zrevrank(zset_key, str(user_id))
+                total_users = redis_client.zcard(zset_key) or 0
+                if rank_0 is None:
+                    redis_client.setex(miss_key, 60, "1")
+
+        if rank_0 is None:
+            # User still not in company leaderboard
             default_rank = {
                 'user_id': user_id,
                 'name': None,

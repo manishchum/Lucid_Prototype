@@ -10,15 +10,15 @@ LIMITS = {
     },
     "tts": {
         "limit": 10,
-        "window": 3600,        # 20/hour
+        "window": 3600,        # 10/hour
     },
     "gpt-feedback": {
-        "limit": 5,
-        "window": 3600,
+        "limit": 25,
+        "window": 3600,        # 25/hour
     },
     "training-plan": {
         "limit": 10,
-        "window": 3600,
+        "window": 3600,        # 10/hour
     },
     "image-analysis": {
         "limit": 1,

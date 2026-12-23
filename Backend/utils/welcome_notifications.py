@@ -44,11 +44,20 @@ def _build_welcome_email(
 ) -> Dict[str, str]:
     display_name = recipient_name.strip() if recipient_name else "there"
     safe_company_name = company_name.strip() if company_name else "your organization"
-    subject = f"Welcome to {safe_company_name}"
+    subject = f"Welcome to Lucid"
     web_portal_url = "https://lucid.workfloww.ai/"
     cta_url = "https://lucid.workfloww.ai/"
     playstore_url = "https://play.google.com/store/apps/details?id=com.workfloww.lucidmobile&pcampaignid=web_share"
-    phone_display = phone.strip() if phone and str(phone).strip() else "Your registered mobile number"
+    raw_phone = str(phone).strip() if phone and str(phone).strip() else ""
+    if raw_phone:
+        cleaned_phone = raw_phone.lstrip()
+        if cleaned_phone.startswith("+91"):
+            cleaned_phone = cleaned_phone[3:].strip()
+        elif cleaned_phone.startswith("91") and len(cleaned_phone) > 10:
+            cleaned_phone = cleaned_phone[2:].strip()
+        phone_display = cleaned_phone.replace(" ", "")
+    else:
+        phone_display = "Your registered mobile number"
     portal_domain = "lucid.workfloww.ai"
 
     normalized_platform = (platform_type or "web").strip().lower()
@@ -69,8 +78,14 @@ def _build_welcome_email(
     .button { display: inline-block; padding: 13px 26px; background: #0f766e; color: #ffffff !important; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px; }
     .button-blue { display: inline-block; padding: 13px 26px; background: #2563eb; color: #ffffff !important; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px; }
     .footer { padding: 18px 32px 28px; font-size: 12px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0; background: #ffffff; }
-    .cred-row { margin-top: 8px; color: #334155; font-size: 14px; }
+    .cred-row { margin-top: 8px; color: #334155; font-size: 14px; line-height: 1.5; }
     .cred-label { font-weight: 600; color: #1e293b; display: inline-block; min-width: 130px; }
+    @media only screen and (max-width: 480px) {
+      .container { padding: 14px 8px !important; }
+      .header, .content, .footer { padding-left: 18px !important; padding-right: 18px !important; }
+      .highlight, .highlight-mobile { padding: 16px !important; }
+      .cred-label { display: inline !important; min-width: 0 !important; margin-right: 6px !important; }
+    }
     """
 
     if normalized_platform == "web":
@@ -111,12 +126,11 @@ def _build_welcome_email(
         # Format 2: Mobile based (download link & phone number for OTP)
         body_content = f"""
         <p style="margin: 0 0 16px; font-size: 15px; color: #1e293b;">Hello {display_name},</p>
-        <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.5; color: #334155;">Your account for <strong>{safe_company_name}</strong> has been created successfully.</p>
+        <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.5; color: #334155;">Your account for <strong>Lucid</strong> has been created successfully.</p>
 
         <div class="highlight">
           <div style="font-size: 16px; font-weight: 700; color: #0f172a; margin-bottom: 14px;">Your login credentials</div>
-          <div class="cred-row"><span class="cred-label">Platform:</span> Lucid Mobile</div>
-          <div class="cred-row"><span class="cred-label">Username:</span> <strong style="color: #0f172a;">{phone_display}</strong></div>
+          <div class="cred-row"><span class="cred-label">Registered Mobile Number:</span> <strong style="color: #0f172a;">{phone_display}</strong></div>
           <div style="margin-top: 14px; font-size: 13px; line-height: 1.5; color: #64748b;">
             Please log in with OTP using your registered mobile number.
           </div>
@@ -124,16 +138,41 @@ def _build_welcome_email(
 
         <p style="margin: 24px 0 12px; font-size: 14px; font-weight: 600; color: #334155;">Download Mobile App:</p>
         <a href="{playstore_url}" class="button">Get It On Google Play</a>
+
+        <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 28px 0 22px;" />
+
+        <div style="font-size: 18px; font-weight: 700; color: #0f172a; margin-bottom: 14px;">Frequently Asked Questions</div>
+        <p style="margin: 0 0 6px; font-size: 14px; font-weight: 700; color: #0f172a;">I am not able to log in to the mobile app. What should I do?</p>
+        <p style="margin: 0 0 12px; font-size: 14px; color: #475569;">Here are a few possible reasons and fixes:</p>
+        <ul style="margin: 0 0 22px; padding-left: 20px; font-size: 14px; line-height: 1.6; color: #475569;">
+          <li style="margin-bottom: 8px;"><strong style="color: #0f172a;">Company network restrictions:</strong> Your company's Wi-Fi or network may be blocking the app. Try logging in using your mobile data instead.</li>
+          <li style="margin-bottom: 8px;"><strong style="color: #0f172a;">Wrong mobile number:</strong> Make sure you are entering the same mobile number that is registered with your account.</li>
+          <li style="margin-bottom: 8px;"><strong style="color: #0f172a;">OTP not received:</strong> Check your network signal, wait a minute, and then tap Resend OTP.</li>
+          <li style="margin-bottom: 0;"><strong style="color: #0f172a;">Outdated app:</strong> Update the Lucid app to the latest version from Google Play and try again.</li>
+        </ul>
+
+        <div style="background: #ecfdf5; border-radius: 10px; padding: 16px 20px;">
+          <div style="font-size: 15px; font-weight: 700; color: #0f172a; margin-bottom: 6px;">Need help?</div>
+          <div style="font-size: 14px; color: #334155;">For help and support, WhatsApp us at <a href="https://wa.me/919211540400" style="color: #0f766e; font-weight: 700; text-decoration: none;">9211540400</a>.</div>
+        </div>
         """
 
         text = (
             f"Hello {display_name},\n\n"
             f"Your account for {safe_company_name} has been created successfully.\n\n"
             f"Your login credentials:\n"
-            f"Platform: Lucid Mobile\n"
-            f"Username (Mobile Number): {phone_display}\n\n"
+            f"Registered Mobile Number: {phone_display}\n\n"
             f"Please log in with OTP using your mobile number.\n\n"
             f"Download our mobile app: {playstore_url}\n\n"
+            f"Frequently Asked Questions\n"
+            f"I am not able to log in to the mobile app. What should I do?\n"
+            f"Here are a few possible reasons and fixes:\n"
+            f"- Company network restrictions: Your company's Wi-Fi or network may be blocking the app. Try logging in using your mobile data instead.\n"
+            f"- Wrong mobile number: Make sure you are entering the same mobile number that is registered with your account.\n"
+            f"- OTP not received: Check your network signal, wait a minute, and then tap Resend OTP.\n"
+            f"- Outdated app: Update the Lucid app to the latest version from Google Play and try again.\n\n"
+            f"Need help?\n"
+            f"For help and support, WhatsApp us at 9211540400.\n\n"
             f"This is an automated message from Lucid Platform."
         )
 
@@ -161,8 +200,7 @@ def _build_welcome_email(
         <!-- Mobile Credentials -->
         <div class="highlight-mobile">
           <div style="font-size: 16px; font-weight: 700; color: #0f172a; margin-bottom: 14px;">Mobile App Access</div>
-          <div class="cred-row"><span class="cred-label">Platform:</span> Lucid Mobile</div>
-          <div class="cred-row"><span class="cred-label">Username:</span> <strong style="color: #0f172a;">{phone_display}</strong></div>
+          <div class="cred-row"><span class="cred-label">Registered Mobile Number:</span> <strong style="color: #0f172a;">{phone_display}</strong></div>
           <div style="margin-top: 14px; font-size: 13px; line-height: 1.5; color: #64748b;">
             Please log in with OTP using your registered mobile number.
           </div>
@@ -181,8 +219,7 @@ def _build_welcome_email(
             f"Default Password: {default_password}\n"
             f"Go to login: {cta_url}\n\n"
             f"--- MOBILE APP ACCESS ---\n"
-            f"Platform: Lucid Mobile\n"
-            f"Username (Mobile Number): {phone_display}\n"
+            f"Registered Mobile Number: {phone_display}\n"
             f"Please log in with OTP using your mobile number.\n"
             f"Download our mobile app: {playstore_url}\n\n"
             f"This is an automated message from Lucid Platform."

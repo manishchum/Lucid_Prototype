@@ -98,11 +98,14 @@ export interface ExperienceCallLogItem {
   status: string;
   attempted_at: string | null;
   end_time: string | null;
+  duration_seconds?: number | null;
   language: string | null;
   message_count: number | null;
   avg_agent_latency: number | null;
   avg_user_latency: number | null;
+  user_name?: string | null;
   user_contact: string | null;
+  has_report?: boolean;
   raw: Record<string, unknown>;
 }
 
@@ -193,6 +196,8 @@ export interface VoiceScenarioRecord {
   supported_languages: string[];
   agent_name: string | null;
   is_call_ready: boolean;
+  user_phone?: string | null;
+  masked_user_phone?: string | null;
 }
 
 export interface VoiceScenarioUpsertInput {

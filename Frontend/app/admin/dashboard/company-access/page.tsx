@@ -65,6 +65,7 @@ type AddonKey =
   | "demo_multimodal_cap_2"
   | "ai_coach"
   | "coach"
+  | "send_assigned_sprint_email"
 
 type CompanyRecord = {
   company_id: string
@@ -290,6 +291,12 @@ const FEATURE_DEFINITIONS: FeatureDefinition[] = [
     description: "Generates written content for all modules, but limits video, audio, mindmap, infographic & flashcard generation to the first 2 modules for fast and cost-effective client demos.",
     category: "addon",
   },
+  {
+    id: "send_assigned_sprint_email",
+    label: "Send Assigned Sprint Email",
+    description: "Send an email notification to users whenever a new sprint is assigned. (Welcome onboarding emails still send regardless of this toggle.)",
+    category: "addon",
+  },
 ]
 
 const FEATURE_LABELS: Record<AddonKey, string> = FEATURE_DEFINITIONS.reduce((acc, feature) => {
@@ -451,11 +458,11 @@ function getEffectiveAddons(company?: CompanyRecord | null): AddonKey[] {
   }
 
   if (effectiveAddons.has("role_play") && !effectiveAddons.has("role_play_openai") && !effectiveAddons.has("role_play_gemini")) {
-    effectiveAddons.add("role_play_openai")
+    effectiveAddons.add("role_play_gemini")
   }
 
   if (effectiveAddons.has("lucid_studio_video") && !effectiveAddons.has("lucid_studio_video_slides") && !effectiveAddons.has("lucid_studio_video_interactive") && !effectiveAddons.has("interactive_video")) {
-    effectiveAddons.add("lucid_studio_video_slides")
+    effectiveAddons.add("lucid_studio_video_interactive")
   }
 
   // Keep interactive_video and lucid_studio_video_interactive in sync
@@ -625,14 +632,15 @@ export default function CompanyAccessPage() {
         // Auto-enable default engine variant if parent role_play is toggled on
         if (addon === "role_play") {
           if (!next.has("role_play_openai") && !next.has("role_play_gemini")) {
-            next.add("role_play_openai")
+            next.add("role_play_gemini")
           }
         }
 
         // Auto-enable default video mode variant if parent lucid_studio_video is toggled on
         if (addon === "lucid_studio_video") {
           if (!next.has("lucid_studio_video_slides") && !next.has("lucid_studio_video_interactive") && !next.has("interactive_video")) {
-            next.add("lucid_studio_video_slides")
+            next.add("lucid_studio_video_interactive")
+            next.add("interactive_video")
           }
         }
 

@@ -4,42 +4,19 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownUp,
-  Bot,
-  CheckCircle2,
-  Clock,
   Download,
   Eye,
   FileText,
   Filter,
   Loader2,
-  PhoneCall,
   PhoneIncoming,
-  PhoneMissed,
   PhoneOutgoing,
   RefreshCw,
   RotateCcw,
   Search,
-  Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -411,210 +388,7 @@ export default function VoiceAgentReports() {
         </div>
       )}
 
-      {/* A. Overview / KPI Cards */}
-      {loading && !summary ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="h-28 rounded-2xl bg-white border border-slate-200 animate-pulse p-5" />
-          ))}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            {
-              label: 'Total Calls',
-              value: kpis?.total_calls ?? 0,
-              delta: kpis ? computeDelta(kpis.total_calls, prev?.total_calls) : null,
-              icon: PhoneCall,
-              tone: 'text-blue-600 bg-blue-50',
-            },
-            {
-              label: 'Successful Calls',
-              value: kpis?.successful_calls ?? 0,
-              delta: kpis ? computeDelta(kpis.successful_calls, prev?.successful_calls) : null,
-              icon: CheckCircle2,
-              tone: 'text-emerald-600 bg-emerald-50',
-            },
-            {
-              label: 'Failed Calls',
-              value: kpis?.failed_calls ?? 0,
-              delta: kpis ? computeDelta(kpis.failed_calls, prev?.failed_calls) : null,
-              icon: PhoneMissed,
-              tone: 'text-rose-600 bg-rose-50',
-            },
-            {
-              label: 'Answered / Unanswered',
-              value: `${kpis?.answered_calls ?? 0} / ${kpis?.unanswered_calls ?? 0}`,
-              delta: null,
-              icon: PhoneIncoming,
-              tone: 'text-indigo-600 bg-indigo-50',
-            },
-            {
-              label: 'Avg Call Duration',
-              value: formatDuration(kpis?.avg_duration_seconds),
-              delta: kpis ? computeDelta(kpis.avg_duration_seconds, prev?.avg_duration_seconds) : null,
-              icon: Clock,
-              tone: 'text-amber-600 bg-amber-50',
-            },
-            {
-              label: 'Completion Rate',
-              value: `${kpis?.completion_rate ?? 0}%`,
-              delta: kpis ? computeDelta(kpis.completion_rate, prev?.completion_rate) : null,
-              icon: Sparkles,
-              tone: 'text-purple-600 bg-purple-50',
-            },
-            ...(kpis?.avg_performance_score !== null && kpis?.avg_performance_score !== undefined
-              ? [
-                  {
-                    label: 'Avg Performance Score',
-                    value: kpis.avg_performance_score,
-                    delta: computeDelta(kpis.avg_performance_score, prev?.avg_performance_score),
-                    icon: Bot,
-                    tone: 'text-cyan-600 bg-cyan-50',
-                  },
-                ]
-              : []),
-          ].map((card) => {
-            const Icon = card.icon;
-            return (
-              <Card key={card.label} className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-                <CardContent className="p-5 flex items-start justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-medium text-slate-500">{card.label}</div>
-                    <div className="text-2xl font-bold text-slate-900 mt-1">{card.value}</div>
-                    {card.delta && <div className="text-[11px] text-slate-500 mt-1">{card.delta}</div>}
-                  </div>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${card.tone}`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      )}
-
-      {/* B. Performance Analytics Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Call Volume & Outcomes Over Time</CardTitle>
-            <CardDescription>Successful vs failed calls across the selected window</CardDescription>
-          </CardHeader>
-          <CardContent className="h-64">
-            {(summary?.trends || []).length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No call volume data in the selected range.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={summary?.trends || []}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" dataKey="successful" name="Successful" stroke="#10b981" fill="#d1fae5" />
-                  <Area type="monotone" dataKey="failed" name="Failed" stroke="#ef4444" fill="#fee2e2" />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Inbound vs Outbound Distribution</CardTitle>
-            <CardDescription>Daily breakdown by call direction</CardDescription>
-          </CardHeader>
-          <CardContent className="h-64">
-            {(summary?.trends || []).length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No directional data in the selected range.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={summary?.trends || []}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar dataKey="outbound" name="Outbound" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="inbound" name="Inbound" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Call Outcome Distribution</CardTitle>
-            <CardDescription>Connectivity and completion disposition</CardDescription>
-          </CardHeader>
-          <CardContent className="h-64">
-            {(summary?.outcomes || []).length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No outcome data available.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={summary?.outcomes || []}
-                    dataKey="count"
-                    nameKey="label"
-                    cx="50%"
-                    cy="50%"
-                    outerRadius={80}
-                    label
-                  >
-                    {(summary?.outcomes || []).map((entry, idx) => (
-                      <Cell key={entry.label} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Average Call Duration Trend</CardTitle>
-            <CardDescription>Average seconds per call over time</CardDescription>
-          </CardHeader>
-          <CardContent className="h-64">
-            {(summary?.trends || []).length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No duration data available.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={summary?.trends || []}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Line
-                    type="monotone"
-                    dataKey="avg_duration_seconds"
-                    name="Avg Duration (s)"
-                    stroke="#f59e0b"
-                    strokeWidth={2}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* 4. Individual Voice Agent Reports */}
+      {/* Individual Voice Agent Reports */}
       <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
+import uuid
 from fastapi import HTTPException
 
 from utils.supabase_client import supabase, supabase_admin
@@ -315,15 +316,33 @@ class VoiceService:
         )
 
     def get_agent(self, company_id: str, agent_id: str) -> OutboundAgentRecord:
+        is_uuid = False
         try:
-            resp = (
-                supabase.table("outbound_agents")
-                .select("*")
-                .eq("company_id", company_id)
-                .eq("id", agent_id)
-                .maybe_single()
-                .execute()
-            )
+            uuid.UUID(str(agent_id))
+            is_uuid = True
+        except (ValueError, TypeError, AttributeError):
+            is_uuid = False
+
+        resp = None
+        try:
+            if is_uuid:
+                resp = (
+                    supabase.table("outbound_agents")
+                    .select("*")
+                    .eq("company_id", company_id)
+                    .eq("id", agent_id)
+                    .maybe_single()
+                    .execute()
+                )
+            if not resp or not resp.data:
+                resp = (
+                    supabase.table("outbound_agents")
+                    .select("*")
+                    .eq("company_id", company_id)
+                    .eq("external_agent_id", agent_id)
+                    .maybe_single()
+                    .execute()
+                )
         except Exception as exc:
             if _is_missing_table_error(exc):
                 raise HTTPException(
@@ -333,7 +352,7 @@ class VoiceService:
             logger.exception("Failed to query outbound_agent id=%s company_id=%s", agent_id, company_id)
             raise HTTPException(status_code=500, detail="Failed to query outbound agent.") from exc
 
-        if not resp.data:
+        if not resp or not resp.data:
             raise HTTPException(status_code=404, detail="Outbound agent not found")
         return _row_to_agent(resp.data)
 
