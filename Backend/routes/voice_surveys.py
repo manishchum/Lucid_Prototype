@@ -4,7 +4,12 @@ from typing import Any, Dict, Optional, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 
-from services.voice.voice_survey_service import SurveyExecuteRequest, VoiceSurveyService
+from services.voice.voice_survey_service import (
+    ExcelRevalidateRequest,
+    ExcelSubmitRequest,
+    SurveyExecuteRequest,
+    VoiceSurveyService,
+)
 from utils.auth import (
     RequestAuth,
     get_effective_company_id,
@@ -166,6 +171,44 @@ async def execute_voice_survey_excel(
         batch_name=batch_name,
         confirm=confirm,
         client_request_id=client_request_id,
+    )
+
+
+@router.post("/execute-excel/revalidate")
+async def revalidate_voice_survey_excel_row(
+    payload: ExcelRevalidateRequest,
+    ctx: Tuple[str, str, bool, bool, bool] = Depends(_get_survey_auth_ctx),
+) -> Dict[str, Any]:
+    eff_company_id, user_id, is_sa, is_ca, is_dev = ctx
+    if payload.company_id and payload.company_id != eff_company_id and not is_dev:
+        raise HTTPException(status_code=403, detail="Forbidden: cross-company revalidation denied.")
+    target_company = payload.company_id if (is_dev and payload.company_id) else eff_company_id
+    return VoiceSurveyService().revalidate_excel_row(
+        company_id=target_company,
+        user_id=user_id,
+        is_super_admin=is_sa,
+        is_company_admin=is_ca,
+        is_developer=is_dev,
+        req=payload,
+    )
+
+
+@router.post("/execute-excel/submit")
+async def submit_voice_survey_excel_rows(
+    payload: ExcelSubmitRequest,
+    ctx: Tuple[str, str, bool, bool, bool] = Depends(_get_survey_auth_ctx),
+) -> Dict[str, Any]:
+    eff_company_id, user_id, is_sa, is_ca, is_dev = ctx
+    if payload.company_id and payload.company_id != eff_company_id and not is_dev:
+        raise HTTPException(status_code=403, detail="Forbidden: cross-company execution denied.")
+    target_company = payload.company_id if (is_dev and payload.company_id) else eff_company_id
+    return await VoiceSurveyService().submit_excel_rows(
+        company_id=target_company,
+        user_id=user_id,
+        is_super_admin=is_sa,
+        is_company_admin=is_ca,
+        is_developer=is_dev,
+        req=payload,
     )
 
 

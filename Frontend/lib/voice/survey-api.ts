@@ -24,8 +24,9 @@ export interface CampaignVariableDefinition {
   label: string;
   type: 'text' | 'number' | 'select' | 'boolean' | 'date';
   required: boolean;
-  source: 'lucid' | 'excel';
   options?: string[];
+  description?: string | null;
+  active?: boolean;
 }
 
 export interface SurveyCampaignItem {
@@ -56,17 +57,34 @@ export interface ExcelValidPreviewRecord {
   name: string;
   masked_phone: string;
   department_name: string | null;
-  excel_variables: Record<string, string>;
+  excel_variables: Record<string, string | number | boolean>;
+}
+
+export interface ExcelValidatedRow {
+  row_number: number;
+  employee_id: string | null;
+  name: string | null;
+  masked_phone: string | null;
+  phone_valid: boolean;
+  phone_error: string | null;
+  department_name: string | null;
+  excel_variables: Record<string, string | number | boolean>;
+  status: 'valid' | 'invalid';
+  reason: string | null;
+  stage: string | null;
+  field_errors?: Record<string, string>;
 }
 
 export interface ExcelValidationPreviewResponse {
   preview: true;
+  batch_id?: string;
   campaign_id: string;
   campaign_name: string | null;
   original_filename: string;
   total_rows: number;
   valid_rows: number;
   invalid_rows_count: number;
+  rows: ExcelValidatedRow[];
   valid_records: ExcelValidPreviewRecord[];
   invalid_rows: ExcelInvalidRow[];
   can_submit: boolean;
@@ -245,6 +263,44 @@ export async function executeVoiceSurveyExcel(payload: {
     body: form,
   });
   return parseJsonOrThrow(res);
+}
+
+export async function revalidateVoiceSurveyExcelRow(payload: {
+  company_id: string;
+  campaign_id: string;
+  batch_id?: string;
+  row_number: number;
+  employee_id: string | null;
+  excel_variables: Record<string, string | number | boolean>;
+  existing_valid_employee_ids: string[];
+}): Promise<ExcelValidatedRow> {
+  const res = await fetchWithAuth(`${API_BASE}/api/voice-surveys/execute-excel/revalidate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<ExcelValidatedRow>(res);
+}
+
+export async function submitVoiceSurveyExcelRows(payload: {
+  company_id: string;
+  campaign_id: string;
+  batch_id?: string;
+  original_filename: string;
+  batch_name?: string;
+  client_request_id: string;
+  rows: Array<{
+    row_number: number;
+    employee_id: string | null;
+    excel_variables: Record<string, string | number | boolean>;
+  }>;
+}): Promise<SurveyExecuteResponse> {
+  const res = await fetchWithAuth(`${API_BASE}/api/voice-surveys/execute-excel/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<SurveyExecuteResponse>(res);
 }
 
 export async function fetchSurveyExecutions(params?: {

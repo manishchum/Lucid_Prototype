@@ -1,18 +1,184 @@
 from __future__ import annotations
 
+from datetime import datetime
 import logging
-from typing import Any, Dict, List, Optional, Set
+import math
+from typing import Any, Dict, List, Literal, Optional, Set
+import re
+import regex as regex_lib
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from utils.supabase_client import supabase_admin
 
 logger = logging.getLogger(__name__)
 
+_VAR_KEY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_RESERVED_VAR_KEYS = frozenset({"_lucid_employee_id", "employee_id", "user_id", "user_phone_number"})
+_ALLOWED_VALIDATION_KEYS_BY_TYPE: Dict[str, Set[str]] = {
+    "text": {"min_length", "max_length", "pattern"},
+    "number": {"min", "max", "integer_only"},
+    "date": {"format", "min_date", "max_date"},
+    "select": set(),
+    "boolean": set(),
+}
+_MAX_REGEX_LEN = 256
+_REDOS_NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]")
+
+
+def _is_unsafe_regex(pattern: str) -> bool:
+    """Reject obvious catastrophic-backtracking nested quantifier patterns."""
+    return bool(_REDOS_NESTED_QUANTIFIER_RE.search(pattern))
+
+
+def _validate_variable_rules_config(var_key: str, var_type: str, raw_val: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Validate and normalize the type-specific validation configuration object."""
+    if raw_val is None:
+        return None
+    if not isinstance(raw_val, dict):
+        raise ValueError(f"Validation config for '{var_key}' must be an object.")
+    allowed_keys = _ALLOWED_VALIDATION_KEYS_BY_TYPE.get(var_type, set())
+    unknown_keys = set(raw_val.keys()) - allowed_keys
+    if unknown_keys:
+        raise ValueError(
+            f"Unsupported validation properties for '{var_key}' ({var_type}): {', '.join(sorted(unknown_keys))}."
+        )
+
+    cleaned: Dict[str, Any] = {}
+    if var_type == "text":
+        min_len = raw_val.get("min_length")
+        max_len = raw_val.get("max_length")
+        pattern = raw_val.get("pattern")
+        if min_len is not None:
+            if isinstance(min_len, bool) or not isinstance(min_len, int) or min_len < 0:
+                raise ValueError(f"min_length for '{var_key}' must be a non-negative integer.")
+            cleaned["min_length"] = min_len
+        if max_len is not None:
+            if isinstance(max_len, bool) or not isinstance(max_len, int) or max_len < 1 or max_len > 5000:
+                raise ValueError(f"max_length for '{var_key}' must be an integer between 1 and 5000.")
+            cleaned["max_length"] = max_len
+        if min_len is not None and max_len is not None and min_len > max_len:
+            raise ValueError(f"min_length cannot exceed max_length for '{var_key}'.")
+        if pattern is not None and str(pattern).strip():
+            pat_str = str(pattern)
+            if len(pat_str) > _MAX_REGEX_LEN:
+                raise ValueError(f"Regex pattern for '{var_key}' exceeds {_MAX_REGEX_LEN} characters.")
+            if _is_unsafe_regex(pat_str):
+                raise ValueError(f"Unsafe regex pattern for '{var_key}': nested quantifiers are not allowed.")
+            try:
+                compiled = regex_lib.compile(pat_str)
+                compiled.search("", timeout=0.05)
+            except (regex_lib.error, re.error, TimeoutError) as exc:
+                raise ValueError(f"Invalid regex pattern for '{var_key}': {exc}") from exc
+            cleaned["pattern"] = pat_str
+        elif "pattern" in raw_val:
+            cleaned["pattern"] = None
+
+    elif var_type == "number":
+        min_v = raw_val.get("min")
+        max_v = raw_val.get("max")
+        int_only = raw_val.get("integer_only")
+        if min_v is not None:
+            if isinstance(min_v, bool) or not isinstance(min_v, (int, float)) or not math.isfinite(min_v):
+                raise ValueError(f"min for '{var_key}' must be a finite number.")
+            cleaned["min"] = min_v
+        if max_v is not None:
+            if isinstance(max_v, bool) or not isinstance(max_v, (int, float)) or not math.isfinite(max_v):
+                raise ValueError(f"max for '{var_key}' must be a finite number.")
+            cleaned["max"] = max_v
+        if min_v is not None and max_v is not None and min_v > max_v:
+            raise ValueError(f"min cannot exceed max for '{var_key}'.")
+        if int_only is not None:
+            if not isinstance(int_only, bool):
+                raise ValueError(f"integer_only for '{var_key}' must be a boolean.")
+            cleaned["integer_only"] = int_only
+
+    elif var_type == "date":
+        fmt = raw_val.get("format")
+        min_d = raw_val.get("min_date")
+        max_d = raw_val.get("max_date")
+        if fmt is not None:
+            if str(fmt).strip() != "YYYY-MM-DD":
+                raise ValueError(f"Unsupported date format '{fmt}' for '{var_key}' (only YYYY-MM-DD is supported).")
+            cleaned["format"] = "YYYY-MM-DD"
+        parsed_min = None
+        parsed_max = None
+        if min_d is not None and str(min_d).strip():
+            s_min = str(min_d).strip()
+            if s_min.lower() == "today":
+                cleaned["min_date"] = "today"
+            else:
+                try:
+                    parsed_min = datetime.strptime(s_min, "%Y-%m-%d").date()
+                except ValueError as exc:
+                    raise ValueError(f"Invalid min_date '{s_min}' for '{var_key}' (expected YYYY-MM-DD or 'today').") from exc
+                cleaned["min_date"] = s_min
+        elif "min_date" in raw_val:
+            cleaned["min_date"] = None
+        if max_d is not None and str(max_d).strip():
+            s_max = str(max_d).strip()
+            if s_max.lower() == "today":
+                cleaned["max_date"] = "today"
+            else:
+                try:
+                    parsed_max = datetime.strptime(s_max, "%Y-%m-%d").date()
+                except ValueError as exc:
+                    raise ValueError(f"Invalid max_date '{s_max}' for '{var_key}' (expected YYYY-MM-DD or 'today').") from exc
+                cleaned["max_date"] = s_max
+        elif "max_date" in raw_val:
+            cleaned["max_date"] = None
+        if parsed_min is not None and parsed_max is not None and parsed_min > parsed_max:
+            raise ValueError(f"min_date cannot be after max_date for '{var_key}'.")
+
+    return cleaned or None
+
+
+class CampaignInputVariable(BaseModel):
+    key: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=120)
+    type: Literal["text", "number", "select", "boolean", "date"] = "text"
+    required: bool = True
+    options: Optional[List[str]] = None
+    description: Optional[str] = Field(default=None, max_length=500)
+    active: bool = True
+    validation: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _validate_var(self) -> "CampaignInputVariable":
+        self.key = self.key.strip()
+        self.label = self.label.strip()
+        if not _VAR_KEY_RE.match(self.key):
+            raise ValueError(f"Invalid variable key '{self.key}': use letters, digits, and underscores only.")
+        if self.key.lower() in _RESERVED_VAR_KEYS:
+            raise ValueError(f"Variable key '{self.key}' is reserved and cannot be used.")
+        if self.type == "select":
+            cleaned_opts = list(dict.fromkeys(str(o).strip() for o in (self.options or []) if str(o).strip()))
+            if not cleaned_opts:
+                raise ValueError(f"Select variable '{self.key}' must define at least one option.")
+            self.options = cleaned_opts
+        else:
+            self.options = None
+        if self.description is not None:
+            self.description = self.description.strip() or None
+        self.validation = _validate_variable_rules_config(self.key, self.type, self.validation)
+        return self
+
 
 class GlobalCampaignUpdateRequest(BaseModel):
     is_global: Optional[bool] = None
     catalog_status: Optional[str] = Field(default=None, pattern="^(active|archived|draft)$")
+    input_variables: Optional[List[CampaignInputVariable]] = None
+
+    @model_validator(mode="after")
+    def _validate_unique_keys(self) -> "GlobalCampaignUpdateRequest":
+        if self.input_variables is not None:
+            seen: Set[str] = set()
+            for v in self.input_variables:
+                lk = v.key.lower()
+                if lk in seen:
+                    raise ValueError(f"Duplicate variable key '{v.key}' in input_variables.")
+                seen.add(lk)
+        return self
 
 
 class CompanyCampaignAllocationRequest(BaseModel):
@@ -41,6 +207,7 @@ class GlobalCatalogCampaignItem(BaseModel):
     is_active: bool = True
     allocated_company_count: int = 0
     allocated_companies: List[Dict[str, str]] = Field(default_factory=list)
+    input_variables: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class CompanyAllocationItem(BaseModel):
@@ -183,6 +350,7 @@ class VoiceAccessService:
         for key, c in deduped_by_ext.items():
             cid = str(c["id"])
             comp_list = list(allocs_by_ext.get(key, {}).values())
+            raw_vars = c.get("input_variables") if isinstance(c.get("input_variables"), list) else []
             items.append(
                 GlobalCatalogCampaignItem(
                     id=cid,
@@ -198,6 +366,7 @@ class VoiceAccessService:
                     is_active=bool(c.get("is_active", True)),
                     allocated_company_count=len(comp_list),
                     allocated_companies=comp_list,
+                    input_variables=raw_vars,
                 )
             )
         return items
@@ -232,6 +401,8 @@ class VoiceAccessService:
             updates["is_global"] = req.is_global
         if req.catalog_status is not None:
             updates["catalog_status"] = req.catalog_status
+        if req.input_variables is not None:
+            updates["input_variables"] = [v.model_dump() for v in req.input_variables]
         if not updates:
             raise HTTPException(status_code=400, detail="No fields provided to update.")
 

@@ -722,7 +722,11 @@ class SarvamService:
             if u.get("user_identifier"):
                 entry["user_identifier"] = str(u["user_identifier"]).strip()
             if isinstance(u.get("app_variables"), dict) and u["app_variables"]:
-                entry["app_variables"] = {str(k): str(v) for k, v in u["app_variables"].items() if v is not None}
+                entry["app_variables"] = {
+                    str(k): (v if isinstance(v, (int, float, bool)) else str(v))
+                    for k, v in u["app_variables"].items()
+                    if v is not None
+                }
             if isinstance(u.get("app_overrides"), dict) and u["app_overrides"]:
                 entry["app_overrides"] = {str(k): str(v) for k, v in u["app_overrides"].items() if v is not None}
             normalized_users.append(entry)

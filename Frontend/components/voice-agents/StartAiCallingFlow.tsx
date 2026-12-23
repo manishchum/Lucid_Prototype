@@ -7,15 +7,19 @@ import {
   Building2,
   CheckCircle2,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Loader2,
+  Lock,
   PhoneOutgoing,
+  RefreshCw,
   Search,
   Sparkles,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { useTenant } from '@/contexts/tenant-context';
 import {
@@ -24,6 +28,9 @@ import {
   executeVoiceSurveyExcel,
   fetchSurveyCampaigns,
   fetchSurveyCompanyEmployees,
+  revalidateVoiceSurveyExcelRow,
+  submitVoiceSurveyExcelRows,
+  type ExcelValidatedRow,
   type ExcelValidationPreviewResponse,
   type SurveyCampaignItem,
   type SurveyDepartmentOption,
@@ -60,6 +67,8 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
   const [uploadingExcel, setUploadingExcel] = useState<boolean>(false);
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [excelPreview, setExcelPreview] = useState<ExcelValidationPreviewResponse | null>(null);
+  const [excelRows, setExcelRows] = useState<ExcelValidatedRow[]>([]);
+  const [revalidatingRow, setRevalidatingRow] = useState<number | null>(null);
 
   useEffect(() => {
     if (!selectedCompanyId && activeCompanyId) {
@@ -105,6 +114,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
     setResult(null);
     setExcelFile(null);
     setExcelPreview(null);
+    setExcelRows([]);
     setDepartmentFilter('all');
     setSearchQuery('');
     void setActiveCompanyId(newCompanyId);
@@ -116,6 +126,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
     setError(null);
     setExcelFile(null);
     setExcelPreview(null);
+    setExcelRows([]);
   };
 
   const filteredEmployees = useMemo(() => {
@@ -168,7 +179,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
 
   const requiresExcel = Boolean(selectedCampaign?.requires_excel);
   const excelVariables = useMemo(
-    () => (selectedCampaign?.variable_definitions || []).filter((v) => v.source === 'excel'),
+    () => (selectedCampaign?.variable_definitions || []).filter((v) => v.active !== false),
     [selectedCampaign]
   );
 
@@ -196,19 +207,21 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
   const handleExcelFileChange = async (file: File | null) => {
     setExcelFile(file);
     setExcelPreview(null);
+    setExcelRows([]);
     setResult(null);
     setError(null);
     if (!file || !selectedCampaign || !selectedCompanyId) return;
     setUploadingExcel(true);
     try {
-      const res = await executeVoiceSurveyExcel({
+      const res = (await executeVoiceSurveyExcel({
         company_id: selectedCompanyId,
         campaign_id: selectedCampaign.id,
         file,
         batch_name: batchName.trim() || undefined,
         confirm: false,
-      });
-      setExcelPreview(res as ExcelValidationPreviewResponse);
+      })) as ExcelValidationPreviewResponse;
+      setExcelPreview(res);
+      setExcelRows(res.rows || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to validate uploaded Excel file.');
       setExcelFile(null);
@@ -216,6 +229,57 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
       setUploadingExcel(false);
     }
   };
+
+  const handleEditInvalidCell = (rowNumber: number, key: string, value: string) => {
+    setExcelRows((prev) =>
+      prev.map((r) => {
+        if (r.row_number !== rowNumber || r.status === 'valid') return r;
+        return {
+          ...r,
+          excel_variables: {
+            ...r.excel_variables,
+            [key]: value,
+          },
+        };
+      })
+    );
+  };
+
+  const handleRevalidateRow = async (row: ExcelValidatedRow) => {
+    if (!selectedCampaign || !selectedCompanyId || row.status === 'valid') return;
+    setRevalidatingRow(row.row_number);
+    setError(null);
+    try {
+      const existingValidIds = excelRows
+        .filter((r) => r.row_number !== row.row_number && r.status === 'valid' && r.employee_id)
+        .map((r) => r.employee_id as string);
+      const updated = await revalidateVoiceSurveyExcelRow({
+        company_id: selectedCompanyId,
+        campaign_id: selectedCampaign.id,
+        batch_id: excelPreview?.batch_id,
+        row_number: row.row_number,
+        employee_id: row.employee_id,
+        excel_variables: row.excel_variables,
+        existing_valid_employee_ids: existingValidIds,
+      });
+      setExcelRows((prev) =>
+        prev.map((r) => (r.row_number === row.row_number ? updated : r))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to revalidate row.');
+    } finally {
+      setRevalidatingRow(null);
+    }
+  };
+
+  const excelValidCount = useMemo(
+    () => excelRows.filter((r) => r.status === 'valid').length,
+    [excelRows]
+  );
+  const excelInvalidCount = useMemo(
+    () => excelRows.filter((r) => r.status === 'invalid').length,
+    [excelRows]
+  );
 
   const handleOpenConfirm = () => {
     setError(null);
@@ -236,8 +300,8 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         setError('Please upload and validate a completed Excel template first.');
         return;
       }
-      if (excelPreview.valid_rows === 0) {
-        setError('No valid employees found in the uploaded Excel file.');
+      if (excelValidCount === 0) {
+        setError('No valid employees found. Fix invalid rows or update phone numbers in Console -> Assign Sprints.');
         return;
       }
     } else if (selectedIds.size === 0) {
@@ -257,14 +321,19 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
       const res = requiresExcel && excelFile
-        ? (await executeVoiceSurveyExcel({
+        ? await submitVoiceSurveyExcelRows({
             company_id: selectedCompanyId,
             campaign_id: selectedCampaign.id,
-            file: excelFile,
+            batch_id: excelPreview?.batch_id,
+            original_filename: excelPreview?.original_filename || excelFile.name,
             batch_name: batchName.trim() || undefined,
-            confirm: true,
             client_request_id: clientRequestId,
-          })) as SurveyExecuteResponse
+            rows: excelRows.map((r) => ({
+              row_number: r.row_number,
+              employee_id: r.employee_id,
+              excel_variables: r.excel_variables,
+            })),
+          })
         : await executeVoiceSurvey({
             company_id: selectedCompanyId,
             campaign_id: selectedCampaign.id,
@@ -283,7 +352,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
     }
   };
 
-  const readyRecipientCount = requiresExcel ? (excelPreview?.valid_rows || 0) : selectedIds.size;
+  const readyRecipientCount = requiresExcel ? excelValidCount : selectedIds.size;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
@@ -481,86 +550,181 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
 
           {excelPreview && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <span>
+                  Uploaded file: <strong className="text-slate-900">{excelPreview.original_filename}</strong>
+                </span>
+                <Link
+                  href="/admin/dashboard/employees"
+                  className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 font-medium"
+                >
+                  Need to fix an employee phone number? Go to Console → Assign Sprints <ExternalLink className="w-3 h-3" />
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
                 <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
-                  <div className="text-xs text-slate-500">Total Uploaded Rows</div>
-                  <div className="text-lg font-semibold text-slate-900">{excelPreview.total_rows}</div>
+                  <div className="text-xs text-slate-500">Total Uploaded</div>
+                  <div className="text-lg font-semibold text-slate-900">{excelRows.length}</div>
                 </div>
                 <div className="rounded-lg border border-emerald-200 p-3 bg-emerald-50">
                   <div className="text-xs text-emerald-700">Valid Employees</div>
-                  <div className="text-lg font-semibold text-emerald-800">{excelPreview.valid_rows}</div>
+                  <div className="text-lg font-semibold text-emerald-800">{excelValidCount}</div>
                 </div>
                 <div className="rounded-lg border border-red-200 p-3 bg-red-50">
-                  <div className="text-xs text-red-700">Rejected Rows</div>
-                  <div className="text-lg font-semibold text-red-800">{excelPreview.invalid_rows_count}</div>
+                  <div className="text-xs text-red-700">Invalid Employees</div>
+                  <div className="text-lg font-semibold text-red-800">{excelInvalidCount}</div>
+                </div>
+                <div className="rounded-lg border border-blue-200 p-3 bg-blue-50">
+                  <div className="text-xs text-blue-700">Ready for Calling</div>
+                  <div className="text-lg font-semibold text-blue-800">{excelValidCount}</div>
                 </div>
               </div>
 
-              {excelPreview.invalid_rows.length > 0 && (
-                <div className="border border-red-200 rounded-lg overflow-hidden">
-                  <div className="bg-red-50 px-4 py-2 text-xs font-semibold text-red-800 border-b border-red-200">
-                    Rejected Records ({excelPreview.invalid_rows.length})
-                  </div>
-                  <div className="overflow-x-auto max-h-56">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2">Row</th>
-                          <th className="px-3 py-2">Employee ID</th>
-                          <th className="px-3 py-2">Stage</th>
-                          <th className="px-3 py-2">Rejection Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {excelPreview.invalid_rows.map((r, idx) => (
-                          <tr key={`${r.row_number ?? idx}-${r.employee_id ?? 'na'}`}>
-                            <td className="px-3 py-2 font-mono">{r.row_number ?? '—'}</td>
-                            <td className="px-3 py-2 font-mono">{r.employee_id || '—'}</td>
-                            <td className="px-3 py-2">{r.stage || 'validation'}</td>
-                            <td className="px-3 py-2 text-red-700">{r.reason}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 border-b border-slate-200 flex items-center justify-between">
+                  <span>Uploaded Records Validation ({excelRows.length})</span>
+                  <span className="font-normal text-slate-500">
+                    Valid rows are locked. Invalid rows allow editing campaign parameters only.
+                  </span>
                 </div>
-              )}
-
-              {excelPreview.valid_records.length > 0 && (
-                <div className="border border-slate-200 rounded-lg overflow-hidden">
-                  <div className="bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700 border-b border-slate-200">
-                    Valid Records Ready for Submission ({excelPreview.valid_records.length})
-                  </div>
-                  <div className="overflow-x-auto max-h-64">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2">Row</th>
-                          <th className="px-3 py-2">Employee</th>
-                          <th className="px-3 py-2">Phone</th>
-                          <th className="px-3 py-2">Department</th>
-                          {excelVariables.map((v) => (
-                            <th key={v.key} className="px-3 py-2">{v.label}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {excelPreview.valid_records.map((rec) => (
-                          <tr key={rec.employee_id}>
-                            <td className="px-3 py-2 font-mono">{rec.row_number}</td>
-                            <td className="px-3 py-2 font-medium text-slate-900">{rec.name}</td>
-                            <td className="px-3 py-2 font-mono">{rec.masked_phone}</td>
-                            <td className="px-3 py-2">{rec.department_name || '—'}</td>
-                            {excelVariables.map((v) => (
-                              <td key={v.key} className="px-3 py-2">{rec.excel_variables[v.key] || '—'}</td>
-                            ))}
-                          </tr>
+                <div className="overflow-x-auto max-h-[28rem]">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 sticky top-0 z-10">
+                      <tr>
+                        <th className="px-3 py-2">Row</th>
+                        <th className="px-3 py-2">Employee Name</th>
+                        <th className="px-3 py-2">Phone Number</th>
+                        {excelVariables.map((v) => (
+                          <th key={v.key} className="px-3 py-2">
+                            {v.label}{v.required ? ' *' : ''}
+                          </th>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2">Validation / Rejection Reason</th>
+                        <th className="px-3 py-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {excelRows.map((rec) => {
+                        const isValid = rec.status === 'valid';
+                        const isRevalidating = revalidatingRow === rec.row_number;
+                        return (
+                          <tr key={`${rec.row_number}-${rec.employee_id ?? 'na'}`} className={isValid ? 'bg-white' : 'bg-red-50/30'}>
+                            <td className="px-3 py-2 font-mono text-slate-500">{rec.row_number}</td>
+                            <td className="px-3 py-2 font-medium text-slate-900">
+                              {rec.name || <span className="text-slate-400">Unknown</span>}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-700">
+                              {rec.masked_phone || <span className="text-slate-400">—</span>}
+                            </td>
+                            {excelVariables.map((v) => {
+                              const rawVal = rec.excel_variables?.[v.key];
+                              const strVal = rawVal !== undefined && rawVal !== null ? String(rawVal) : '';
+                              const fieldErr = rec.field_errors?.[v.key];
+                              if (isValid) {
+                                return (
+                                  <td key={v.key} className="px-3 py-2 text-slate-700">
+                                    {strVal || '—'}
+                                  </td>
+                                );
+                              }
+                              const inputBorder = fieldErr ? 'border-red-400 bg-red-50/40' : 'border-slate-300 bg-white';
+                              if (v.type === 'select' && v.options && v.options.length > 0) {
+                                return (
+                                  <td key={v.key} className="px-3 py-1.5 align-top">
+                                    <select
+                                      value={strVal}
+                                      onChange={(e) => handleEditInvalidCell(rec.row_number, v.key, e.target.value)}
+                                      className={`h-7 px-2 rounded border text-xs text-slate-900 min-w-[110px] ${inputBorder}`}
+                                    >
+                                      <option value="">Select...</option>
+                                      {v.options.map((opt) => (
+                                        <option key={opt} value={opt}>{opt}</option>
+                                      ))}
+                                    </select>
+                                    {fieldErr && <div className="text-[10px] text-red-600 mt-0.5">{fieldErr}</div>}
+                                  </td>
+                                );
+                              }
+                              if (v.type === 'boolean') {
+                                return (
+                                  <td key={v.key} className="px-3 py-1.5 align-top">
+                                    <select
+                                      value={strVal.toLowerCase()}
+                                      onChange={(e) => handleEditInvalidCell(rec.row_number, v.key, e.target.value)}
+                                      className={`h-7 px-2 rounded border text-xs text-slate-900 ${inputBorder}`}
+                                    >
+                                      <option value="">Select...</option>
+                                      <option value="true">true</option>
+                                      <option value="false">false</option>
+                                    </select>
+                                    {fieldErr && <div className="text-[10px] text-red-600 mt-0.5">{fieldErr}</div>}
+                                  </td>
+                                );
+                              }
+                              return (
+                                <td key={v.key} className="px-3 py-1.5 align-top">
+                                  <input
+                                    type={v.type === 'number' ? 'number' : v.type === 'date' ? 'date' : 'text'}
+                                    value={strVal}
+                                    onChange={(e) => handleEditInvalidCell(rec.row_number, v.key, e.target.value)}
+                                    className={`h-7 px-2 rounded border text-xs text-slate-900 min-w-[110px] ${inputBorder}`}
+                                  />
+                                  {fieldErr && <div className="text-[10px] text-red-600 mt-0.5">{fieldErr}</div>}
+                                </td>
+                              );
+                            })}
+                            <td className="px-3 py-2">
+                              {isValid ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <Lock className="w-3 h-3" /> Valid
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-50 text-red-700 border border-red-200">
+                                  Invalid
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-red-700 max-w-xs">
+                              {isValid ? (
+                                <span className="text-slate-400">—</span>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div>{rec.reason}</div>
+                                  {rec.stage === 'phone' && (
+                                    <Link
+                                      href="/admin/dashboard/employees"
+                                      className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline font-medium"
+                                    >
+                                      Update in Console → Assign Sprints <ExternalLink className="w-2.5 h-2.5" />
+                                    </Link>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              {isValid ? (
+                                <span className="text-[11px] text-slate-400">Locked</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isRevalidating}
+                                  onClick={() => void handleRevalidateRow(rec)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-medium disabled:opacity-50"
+                                >
+                                  {isRevalidating ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                                  Revalidate
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>
@@ -687,8 +851,8 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
             <p className="text-sm text-slate-600">
               You are about to initiate AI Evaluation calls for <strong>{readyRecipientCount}</strong> employee(s) using campaign{' '}
               <strong>{selectedCampaign.campaign_name}</strong>
-              {requiresExcel && excelPreview && excelPreview.invalid_rows_count > 0
-                ? ` (${excelPreview.invalid_rows_count} invalid row(s) will be excluded and logged)`
+              {requiresExcel && excelInvalidCount > 0
+                ? ` (${excelInvalidCount} invalid row(s) will be skipped and logged)`
                 : ''}.
             </p>
             <div className="flex justify-end gap-2 pt-2">

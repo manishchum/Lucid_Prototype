@@ -19,6 +19,29 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface CampaignInputVariableValidation {
+  min_length?: number | null;
+  max_length?: number | null;
+  pattern?: string | null;
+  min?: number | null;
+  max?: number | null;
+  integer_only?: boolean | null;
+  format?: 'YYYY-MM-DD' | null;
+  min_date?: string | null;
+  max_date?: string | null;
+}
+
+export interface CampaignInputVariable {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'boolean' | 'date';
+  required: boolean;
+  options?: string[] | null;
+  description?: string | null;
+  active: boolean;
+  validation?: CampaignInputVariableValidation | null;
+}
+
 export interface GlobalCatalogCampaignItem {
   id: string;
   sarvam_campaign_id: string;
@@ -33,6 +56,7 @@ export interface GlobalCatalogCampaignItem {
   is_active: boolean;
   allocated_company_count: number;
   allocated_companies: Array<{ company_id: string; company_name: string }>;
+  input_variables?: CampaignInputVariable[];
 }
 
 export interface CompanyAllocationItem {
@@ -127,7 +151,11 @@ export async function fetchGlobalCampaignCatalog(): Promise<GlobalCatalogCampaig
 
 export async function updateGlobalCampaignCatalogItem(
   campaignId: string,
-  payload: { is_global?: boolean; catalog_status?: 'active' | 'archived' | 'draft' }
+  payload: {
+    is_global?: boolean;
+    catalog_status?: 'active' | 'archived' | 'draft';
+    input_variables?: CampaignInputVariable[];
+  }
 ): Promise<GlobalCatalogCampaignItem> {
   const res = await fetchWithAuth(
     `${API_BASE}/api/voice/access/global/campaigns/${encodeURIComponent(campaignId)}`,
