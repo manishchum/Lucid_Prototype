@@ -16,6 +16,7 @@ interface Sprint {
   id: string;
   title: string;
   moduleName?: string;
+  assignedOn?: string;
   dueDate?: string;
   dueDateExpired?: boolean;
   isDueDateLocked: boolean;
@@ -56,7 +57,7 @@ export function AssignedSprintsSection({
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState<"title" | "due_date" | "progress">("title");
+  const [sortBy, setSortBy] = useState<"title" | "due_date" | "progress" | "newest">("title");
   const router = useRouter();
 
   useEffect(() => {
@@ -140,6 +141,7 @@ export function AssignedSprintsSection({
             id: module.id,
             title: module.title,
             moduleName: module.moduleName,
+            assignedOn: plan?.assigned_on,
             dueDate,
             dueDateExpired,
             isDueDateLocked,
@@ -165,6 +167,7 @@ export function AssignedSprintsSection({
         id: module.id,
         title: module.title,
         moduleName: module.moduleName,
+        assignedOn: undefined,
         dueDate: undefined,
         dueDateExpired: false,
         isDueDateLocked: false,
@@ -233,6 +236,17 @@ export function AssignedSprintsSection({
       });
     } else if (sortBy === "progress") {
       sorted.sort((a, b) => b.completionPercentage - a.completionPercentage);
+    } else if (sortBy === "newest") {
+      sorted.sort((a, b) => {
+        const timeA = a.assignedOn ? new Date(a.assignedOn).getTime() : NaN;
+        const timeB = b.assignedOn ? new Date(b.assignedOn).getTime() : NaN;
+        const hasA = Number.isFinite(timeA);
+        const hasB = Number.isFinite(timeB);
+        if (!hasA && !hasB) return 0;
+        if (!hasA) return 1;
+        if (!hasB) return -1;
+        return timeB - timeA;
+      });
     }
 
     return sorted;
@@ -351,12 +365,13 @@ export function AssignedSprintsSection({
           </div>
           <select
             value={sortBy}
-            onChange={(e) => { setSortBy(e.target.value as "title" | "due_date" | "progress"); setCurrentPage(1); }}
+            onChange={(e) => { setSortBy(e.target.value as "title" | "due_date" | "progress" | "newest"); setCurrentPage(1); }}
             className="px-4 py-2 rounded-[8px] border border-slate-200 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           >
             <option value="title">Sort by Title</option>
             <option value="due_date">Sort by Due Date</option>
             <option value="progress">Sort by Progress</option>
+            <option value="newest">Sort by Newest</option>
           </select>
         </div>
       </CardHeader>

@@ -87,6 +87,21 @@ _PHONE_NORMALIZED_KEYS = frozenset(
     }
 )
 
+_SAFE_ID_KEYS = frozenset(
+    {
+        "id",
+        "interactionid",
+        "attemptid",
+        "cohortid",
+        "campaignid",
+        "deploymentid",
+        "appid",
+        "providereventid",
+        "requestid",
+        "executionid",
+    }
+)
+
 _SECRET_VALUE_RE = re.compile(
     r"(?:^Bearer\s+\S+|^sk-[A-Za-z0-9_-]{16,}|^AIza[0-9A-Za-z_-]{20,}|^whsec_[A-Za-z0-9_-]+)",
     re.IGNORECASE,
@@ -176,6 +191,8 @@ def sanitize_webhook_payload(value: Any, *, _depth: int = 0) -> Any:
             norm = _normalize_key(key_str)
             if _is_sensitive_key(key_str):
                 sanitized[key_str] = _REDACTED
+            elif norm in _SAFE_ID_KEYS:
+                sanitized[key_str] = v
             elif norm in _PII_NORMALIZED_KEYS:
                 if v is None:
                     sanitized[key_str] = None

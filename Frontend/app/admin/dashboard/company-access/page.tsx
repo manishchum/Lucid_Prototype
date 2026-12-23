@@ -467,11 +467,11 @@ function getEffectiveAddons(company?: CompanyRecord | null): AddonKey[] {
   }
 
   if (effectiveAddons.has("role_play") && !effectiveAddons.has("role_play_openai") && !effectiveAddons.has("role_play_gemini")) {
-    effectiveAddons.add("role_play_openai")
+    effectiveAddons.add("role_play_gemini")
   }
 
   if (effectiveAddons.has("lucid_studio_video") && !effectiveAddons.has("lucid_studio_video_slides") && !effectiveAddons.has("lucid_studio_video_interactive") && !effectiveAddons.has("interactive_video") && !effectiveAddons.has("lucid_studio_video_scorm")) {
-    effectiveAddons.add("lucid_studio_video_slides")
+    effectiveAddons.add("lucid_studio_video_interactive")
   }
 
   // Keep interactive_video and lucid_studio_video_interactive in sync
@@ -648,14 +648,15 @@ export default function CompanyAccessPage() {
         // Auto-enable default engine variant if parent role_play is toggled on
         if (addon === "role_play") {
           if (!next.has("role_play_openai") && !next.has("role_play_gemini")) {
-            next.add("role_play_openai")
+            next.add("role_play_gemini")
           }
         }
 
         // Auto-enable default video mode variant if parent lucid_studio_video is toggled on
         if (addon === "lucid_studio_video") {
-          if (!next.has("lucid_studio_video_slides") && !next.has("lucid_studio_video_interactive") && !next.has("interactive_video") && !next.has("lucid_studio_video_scorm")) {
-            next.add("lucid_studio_video_slides")
+          if (!next.has("lucid_studio_video_slides") && !next.has("lucid_studio_video_interactive") && !next.has("interactive_video")) {
+            next.add("lucid_studio_video_interactive")
+            next.add("interactive_video")
           }
         }
 
