@@ -228,14 +228,14 @@ export function LeaderboardModal({
                         {entry.avatar_url ? (
                           <Image
                             src={entry.avatar_url}
-                            alt={entry.name}
+                            alt={entry.name || entry.email || "User"}
                             width={40}
                             height={40}
                             className="h-10 w-10 rounded-full object-cover"
                           />
                         ) : (
                           <div className="h-10 w-10 rounded-full bg-gradient-to-br from-blue-400 to-blue-600 flex items-center justify-center text-white text-sm font-semibold">
-                            {entry.name.charAt(0).toUpperCase()}
+                            {((entry.name || entry.email)?.trim()?.charAt(0) || "U").toUpperCase()}
                           </div>
                         )}
                       </div>
@@ -244,7 +244,7 @@ export function LeaderboardModal({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="text-sm font-semibold text-gray-900 truncate">
-                            {entry.name}
+                            {entry.name || entry.email || "User"}
                           </p>
                           {entry.user_id === employee?.user_id && (
                             <Badge variant="default" className="text-xs">
@@ -285,14 +285,14 @@ export function LeaderboardModal({
                         {userRank.avatar_url ? (
                           <Image
                             src={userRank.avatar_url}
-                            alt={userRank.name}
+                            alt={userRank.name || employee?.name || employee?.email || "You"}
                             width={40}
                             height={40}
                             className="h-10 w-10 rounded-full object-cover"
                           />
                         ) : (
                           <div className="h-10 w-10 rounded-full bg-gradient-to-br from-blue-400 to-blue-600 flex items-center justify-center text-white text-sm font-semibold">
-                            {userRank.name.charAt(0).toUpperCase()}
+                            {((userRank.name || employee?.name || employee?.email)?.trim()?.charAt(0) || "U").toUpperCase()}
                           </div>
                         )}
                       </div>
@@ -300,7 +300,7 @@ export function LeaderboardModal({
                       {/* User's stats */}
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-900">
-                          {userRank.name}
+                          {userRank.name || employee?.name || employee?.email || "You"}
                         </p>
                         <p className="text-xs text-gray-600">
                           {userRank.modules_completed} module

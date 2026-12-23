@@ -62,7 +62,7 @@ export const learnerGroups: NavGroup[] = [
   row({ key: 'sprint-verse', label: 'SprintVerse', icon: Award, href: '/employee/skill-upgrade', visibleWhen: (c) => c.hasFeature(FEATURES.SPRINTVERSE) }),
   row({ key: 'roleplay', label: 'Role-Play', icon: Headset, href: '/employee/roleplay', visibleWhen: (c) => c.hasFeature(FEATURES.ROLE_PLAY) }),
   row({ key: 'voice-agents-experience', label: 'Voice Agents', icon: AudioLines, href: '/employee/voice-agents', visibleWhen: (c) => c.hasFeature(FEATURES.VOICE_AGENT) }),
-  row({ key: 'voice-notes', label: 'Voice Notes', icon: Mic, href: '/employee/voice-notes' }),
+  row({ key: 'voice-notes', label: 'Voice Notes', icon: Mic, href: '/employee/voice-notes', visibleWhen: (c) => c.hasFeature(FEATURES.VOICE_AGENT) }),
   row({ key: 'coach', label: 'AI Coach', icon: Sparkles, href: COACH_HREF, visibleWhen: (c) => c.hasFeature(FEATURES.AI_COACH) }),
 ];
 

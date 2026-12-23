@@ -585,20 +585,40 @@ async def get_dashboard_analytics(
     except Exception:
         pass
 
+    # ----------------------------------
+    # DB-SIDE AGGREGATION VIA RPC (no 1000-row PostgREST cap)
+    # ----------------------------------
+    rpc_agg = None
+    try:
+        rpc_params = {
+            "p_company_id": company_id,
+            "p_module_id": None if (not moduleId or moduleId == "all") else moduleId,
+            "p_days": int(timeRange) if (timeRange and timeRange != "all") else None,
+        }
+        rpc_res = db.rpc("get_company_analytics_aggregates", rpc_params).execute()
+        if rpc_res.data:
+            rpc_agg = rpc_res.data if isinstance(rpc_res.data, dict) else (rpc_res.data[0] if isinstance(rpc_res.data, list) else None)
+    except Exception as rpc_err:
+        print(f"[Analytics] RPC get_company_analytics_aggregates fallback: {rpc_err}")
+
+    rpc_overall = (rpc_agg or {}).get("overallStats") or {}
+    rpc_module_stats = (rpc_agg or {}).get("moduleStats")
+
     response = {
     "overallStats": {
-        "totalEmployees": total_employees,
-        "activeEmployees": active_employees,
-        "totalModules": len(modules),
-        "totalAssignments": total_assignments,
-        "completedAssignments": completed_assignments,
-        "inProgressAssignments": in_progress_assignments,
-        "notStartedAssignments": not_started_assignments,
-        "averageAssessmentScore": average_assessment_score,
-        "totalAssessments": len(assessments),
-        "completedAssessments": len(
-            [a for a in assessments if a.get("score") is not None]
-            ),
+        "totalEmployees": rpc_overall.get("totalEmployees", total_employees),
+        "activeEmployees": rpc_overall.get("activeEmployees", active_employees),
+        "totalModules": rpc_overall.get("totalModules", len(modules)),
+        "totalAssignments": rpc_overall.get("totalAssignments", total_assignments),
+        "completedAssignments": rpc_overall.get("completedAssignments", completed_assignments),
+        "inProgressAssignments": rpc_overall.get("inProgressAssignments", in_progress_assignments),
+        "notStartedAssignments": rpc_overall.get("notStartedAssignments", not_started_assignments),
+        "averageAssessmentScore": rpc_overall.get("averageAssessmentScore", average_assessment_score),
+        "totalAssessments": rpc_overall.get("totalAssessments", len(assessments)),
+        "completedAssessments": rpc_overall.get(
+            "completedAssessments",
+            len([a for a in assessments if a.get("score") is not None]),
+        ),
             "averageKpiScore": (
                 kpi_stats[0]["averageScore"]
                 if kpi_stats
@@ -607,7 +627,7 @@ async def get_dashboard_analytics(
         },
         "learningStyles": style_map,
         "modules": modules,
-        "moduleStats": module_stats,
+        "moduleStats": rpc_module_stats if isinstance(rpc_module_stats, list) else module_stats,
         "assessmentStats": assessment_stats,
         "progressData": progressData,
         "kpiStats": kpi_stats,

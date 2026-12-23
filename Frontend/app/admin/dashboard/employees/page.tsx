@@ -209,7 +209,7 @@ export default function EmployeesPage() {
   // Filter users when filters change
   useEffect(() => {
     filterUsers();
-  }, [users, searchTerm, selectedFunction, selectedStatus, selectedRole, selectedFunctions, selectedSubFunctions, sortBy]);
+  }, [users, searchTerm, selectedFunction, selectedCostCenter, selectedSubUnit, selectedStatus, selectedRole, selectedFunctions, selectedSubFunctions, sortBy]);
 
   const checkAdminAccess = async () => {
     if (!user?.email) return;
@@ -1822,7 +1822,7 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       // Create headers for the upload template
       const headers = [
-        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number", "Cost Center", "Sub Unit"
+        "Email", "Name", "Function", "Sub Function", "Position", "Phone Number", "Cost Center", "Sub Unit", "Employee Code"
       ];
       
       // Create valid functions dictionary sheet
@@ -1969,9 +1969,9 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
       
       for (const row of dataRows) {
         setUploadProgress(prev => ({ ...prev, current: prev.current + 1 }));
-        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number, Cost Center, Sub Unit
+        // Expected format: Email, Name, Department, Sub Department, Position, Phone Number, Cost Center, Sub Unit, Employee Code
         if (row.length < 2 || !row[0]) continue; // Need at least Email and Name
-        const [email, name, department, subDepartment, position, phone, costCenter, subUnit] = row.map(cell => cell ? String(cell).trim() : '');
+        const [email, name, department, subDepartment, position, phone, costCenter, subUnit, employeeCode] = row.map(cell => cell ? String(cell).trim() : '');
         
         console.log(`[Bulk Upload] Processing row for: ${email}`);
         
@@ -2025,6 +2025,7 @@ function UserBulkAdd({ companyId, adminId, functions, roles, onSuccess, onError 
                 phone: phone ? String(phone) : null,
                 cost_center: costCenter || null,
                 sub_unit: subUnit || null,
+                employee_code: employeeCode || null,
                 hire_date: new Date().toISOString().split('T')[0]
               })
             });
@@ -2240,6 +2241,7 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
     position: '',
     cost_center: '',
     sub_unit: '',
+    employee_code: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -2712,6 +2714,7 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
           position: formData.position || null,
           cost_center: formData.cost_center?.trim() || null,
           sub_unit: formData.sub_unit?.trim() || null,
+          employee_code: formData.employee_code?.trim() || null,
           phone: formData.phone || null,
           hire_date: new Date().toISOString().split('T')[0]
         })
@@ -3156,6 +3159,17 @@ function AddUserModal({ isOpen, onClose, companyId, companyName, adminId, functi
                   value={formData.sub_unit || ''}
                   onChange={handleInputChange}
                   placeholder="e.g., Unit A"
+                />
+              </div>
+              <div>
+                <Label htmlFor="employee_code">Employee Code</Label>
+                <Input
+                  id="employee_code"
+                  name="employee_code"
+                  type="text"
+                  value={formData.employee_code || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., EMP001"
                 />
               </div>
               <div>
@@ -4256,6 +4270,7 @@ function UpdateEmployeeModal({
     position: '',
     cost_center: '',
     sub_unit: '',
+    employee_code: '',
     selected_roles: [] as string[]
   });
   const [loading, setLoading] = useState(false);
@@ -4315,6 +4330,7 @@ function UpdateEmployeeModal({
         position: employee.position || '',
         cost_center: (employee as any).cost_center || '',
         sub_unit: (employee as any).sub_unit || '',
+        employee_code: (employee as any).employee_code || '',
         selected_roles: []
       });
     }
@@ -4486,6 +4502,7 @@ function UpdateEmployeeModal({
           position: formData.position || null,
           cost_center: formData.cost_center?.trim() || null,
           sub_unit: formData.sub_unit?.trim() || null,
+          employee_code: formData.employee_code?.trim() || null,
           phone: formData.phone || null,
           employment_status: formData.employment_status || 'ACTIVE'
         })
@@ -4820,6 +4837,17 @@ function UpdateEmployeeModal({
                   value={formData.sub_unit || ''}
                   onChange={handleInputChange}
                   placeholder="e.g., Unit A"
+                />
+              </div>
+              <div>
+                <Label htmlFor="employee_code">Employee Code</Label>
+                <Input
+                  id="employee_code"
+                  name="employee_code"
+                  type="text"
+                  value={formData.employee_code || ''}
+                  onChange={handleInputChange}
+                  placeholder="e.g., EMP001"
                 />
               </div>
               <div>
