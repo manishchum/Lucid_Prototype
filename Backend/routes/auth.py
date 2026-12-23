@@ -87,6 +87,8 @@ from utils.otp_service import (
     check_hourly_limit,
     generate_and_store_otp,
     verify_otp_code,
+    is_apple_review_phone,
+    verify_apple_review_otp,
     send_dovesoft_sms,
     dispatch_sms_otp,
 )
@@ -123,23 +125,25 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
         raise HTTPException(status_code=400, detail="Phone number is required")
 
     normalized_phone = normalize_phone_number(phone)
+    review_account = is_apple_review_phone(normalized_phone)
 
-    # Check 30-second resend cooldown
-    is_cooldown, remaining_seconds = check_resend_cooldown(normalized_phone)
-    if is_cooldown:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Please wait {remaining_seconds} seconds before requesting a new OTP."
-        )
+    if not review_account:
+        # Check 30-second resend cooldown
+        is_cooldown, remaining_seconds = check_resend_cooldown(normalized_phone)
+        if is_cooldown:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {remaining_seconds} seconds before requesting a new OTP."
+            )
 
-    # Check 1-hour rate limit (max 5 per hour)
-    is_hourly_limit, remaining_hourly_seconds = check_hourly_limit(normalized_phone)
-    if is_hourly_limit:
-        minutes = max(1, remaining_hourly_seconds // 60)
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
-        )
+        # Check 1-hour rate limit (max 5 per hour)
+        is_hourly_limit, remaining_hourly_seconds = check_hourly_limit(normalized_phone)
+        if is_hourly_limit:
+            minutes = max(1, remaining_hourly_seconds // 60)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
+            )
 
     # Check user existence in DB & pre-fetch company features
     try:
@@ -174,17 +178,18 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
         print(f"[send-otp] DB user lookup failed: {exc}")
         raise HTTPException(status_code=500, detail="Database lookup failed")
 
-    # Generate cryptographic OTP and store in Redis
-    otp_code = generate_and_store_otp(normalized_phone)
-
     # Cache user profile in Redis with 5-minute TTL for zero-DB verify-otp resolution
     try:
         redis_client.setex(f"otp_user:{normalized_phone}", 300, json.dumps(user_data))
     except Exception as cache_err:
         print(f"[send-otp] Failed to cache user in Redis: {cache_err}")
 
-    # Dispatch SMS via DoveSoft with retry logic, invalidation guard, and audit logging
-    await dispatch_sms_otp(normalized_phone, otp_code, background_tasks)
+    if not review_account:
+        # Generate cryptographic OTP and store in Redis
+        otp_code = generate_and_store_otp(normalized_phone)
+
+        # Dispatch SMS via DoveSoft with retry logic, invalidation guard, and audit logging
+        await dispatch_sms_otp(normalized_phone, otp_code, background_tasks)
 
     return {
         "success": True,
@@ -207,8 +212,11 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
 
     normalized_phone = normalize_phone_number(phone)
 
-    # Verify OTP against Redis with constant-time comparison & max 5 attempt tracking
-    is_valid, reason = verify_otp_code(normalized_phone, otp)
+    if is_apple_review_phone(normalized_phone):
+        is_valid, reason = verify_apple_review_otp(normalized_phone, otp)
+    else:
+        # Verify OTP against Redis with constant-time comparison & max 5 attempt tracking
+        is_valid, reason = verify_otp_code(normalized_phone, otp)
     if not is_valid:
         if reason == "MAX_ATTEMPTS_EXCEEDED":
             raise HTTPException(
