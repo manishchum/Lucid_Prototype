@@ -40,4 +40,5 @@ langchain-core
 langchain-openai
 mcp
 fastmcp
+simli-ai
 

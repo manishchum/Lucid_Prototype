@@ -38,8 +38,9 @@ type AddonKey =
   | "lucid_studio_podcast"
   | "lucid_studio_video"
   | "lucid_studio_video_slides"
-  | "lucid_studio_video_interactive"
   | "interactive_video"
+  | "lucid_studio_video_interactive"
+  | "lucid_studio_video_scorm"
   | "lucid_studio_mindmap"
   | "lucid_studio_infographic"
   | "lucid_studio_flashcard"
@@ -122,6 +123,13 @@ const FEATURE_DEFINITIONS: FeatureDefinition[] = [
     parentId: "lucid_studio_video",
   },
   {
+    id: "interactive_video",
+    label: "Interactive Video (Tag)",
+    description: "Tag alias for interactive video generation.",
+    category: "core",
+    parentId: "lucid_studio_video",
+  },
+  {
     id: "lucid_studio_video_interactive",
     label: "Interactive",
     description: "",
@@ -129,9 +137,9 @@ const FEATURE_DEFINITIONS: FeatureDefinition[] = [
     parentId: "lucid_studio_video",
   },
   {
-    id: "interactive_video",
-    label: "Interactive Video (Tag)",
-    description: "Tag alias for interactive video generation.",
+    id: "lucid_studio_video_scorm",
+    label: "SCORM Interactive Avatar",
+    description: "Generate LMS-compatible SCORM packages with optional avatar narration.",
     category: "core",
     parentId: "lucid_studio_video",
   },
@@ -319,6 +327,7 @@ const LUCID_STUDIO_VIDEO_CHILDREN: AddonKey[] = [
   "lucid_studio_video_slides",
   "lucid_studio_video_interactive",
   "interactive_video",
+  "lucid_studio_video_scorm",
 ]
 
 const CHAT_IN_STUDIO_CHILDREN: AddonKey[] = [
@@ -461,7 +470,7 @@ function getEffectiveAddons(company?: CompanyRecord | null): AddonKey[] {
     effectiveAddons.add("role_play_openai")
   }
 
-  if (effectiveAddons.has("lucid_studio_video") && !effectiveAddons.has("lucid_studio_video_slides") && !effectiveAddons.has("lucid_studio_video_interactive") && !effectiveAddons.has("interactive_video")) {
+  if (effectiveAddons.has("lucid_studio_video") && !effectiveAddons.has("lucid_studio_video_slides") && !effectiveAddons.has("lucid_studio_video_interactive") && !effectiveAddons.has("interactive_video") && !effectiveAddons.has("lucid_studio_video_scorm")) {
     effectiveAddons.add("lucid_studio_video_slides")
   }
 
@@ -618,15 +627,22 @@ export default function CompanyAccessPage() {
           next.delete("role_play_openai")
         }
 
-        // Mutually exclusive: lucid_studio_video_slides vs lucid_studio_video_interactive / interactive_video
+        // Mutually exclusive: one Lucid Studio video generation mode per company.
         if (addon === "lucid_studio_video_slides") {
           next.delete("lucid_studio_video_interactive")
           next.delete("interactive_video")
+          next.delete("lucid_studio_video_scorm")
         }
         if (addon === "lucid_studio_video_interactive" || addon === "interactive_video") {
           next.delete("lucid_studio_video_slides")
+          next.delete("lucid_studio_video_scorm")
           next.add("lucid_studio_video_interactive")
           next.add("interactive_video")
+        }
+        if (addon === "lucid_studio_video_scorm") {
+          next.delete("lucid_studio_video_slides")
+          next.delete("lucid_studio_video_interactive")
+          next.delete("interactive_video")
         }
 
         // Auto-enable default engine variant if parent role_play is toggled on
@@ -638,7 +654,7 @@ export default function CompanyAccessPage() {
 
         // Auto-enable default video mode variant if parent lucid_studio_video is toggled on
         if (addon === "lucid_studio_video") {
-          if (!next.has("lucid_studio_video_slides") && !next.has("lucid_studio_video_interactive") && !next.has("interactive_video")) {
+          if (!next.has("lucid_studio_video_slides") && !next.has("lucid_studio_video_interactive") && !next.has("interactive_video") && !next.has("lucid_studio_video_scorm")) {
             next.add("lucid_studio_video_slides")
           }
         }

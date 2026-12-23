@@ -25,6 +25,7 @@ export type Addon =
   | 'lucid_studio_video'
   | 'lucid_studio_video_slides'
   | 'lucid_studio_video_interactive'
+  | 'lucid_studio_video_scorm'
   | 'interactive_video'
   | 'lucid_studio_mindmap'
   | 'lucid_studio_infographic'
@@ -60,6 +61,7 @@ export const FEATURES = {
   LUCID_STUDIO_VIDEO: "lucidStudioVideo",
   LUCID_STUDIO_VIDEO_SLIDES: "lucidStudioVideoSlides",
   LUCID_STUDIO_VIDEO_INTERACTIVE: "lucidStudioVideoInteractive",
+  LUCID_STUDIO_VIDEO_SCORM: "lucidStudioVideoScorm",
   INTERACTIVE_VIDEO: "interactiveVideo",
   LUCID_STUDIO_MINDMAP: "lucidStudioMindmap",
   LUCID_STUDIO_INFOGRAPHIC: "lucidStudioInfographic",
@@ -101,6 +103,9 @@ const FEATURE_CONFIG: Record<FeatureName, { requiredAddons?: Addon[]; requiresAn
     requiredAddons: ["interactive_video", "lucid_studio_video_interactive"],
     requiresAnyAddon: true,
   },
+  [FEATURES.LUCID_STUDIO_VIDEO_SCORM]: {
+  requiredAddons: ["lucid_studio_video_scorm"],
+},
   [FEATURES.LUCID_STUDIO_MINDMAP]: { requiredAddons: ["lucid_studio_mindmap"] },
   [FEATURES.LUCID_STUDIO_INFOGRAPHIC]: { requiredAddons: ["lucid_studio_infographic"] },
   [FEATURES.LUCID_STUDIO_FLASHCARDS]: {
@@ -203,6 +208,7 @@ const isAddon = (value: string): value is Addon => {
     "lucid_studio_video",
     "lucid_studio_video_slides",
     "lucid_studio_video_interactive",
+    "lucid_studio_video_scorm",
     "interactive_video",
     "lucid_studio_mindmap",
     "lucid_studio_infographic",

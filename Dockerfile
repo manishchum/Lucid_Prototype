@@ -29,6 +29,8 @@ RUN pip install --no-cache-dir -r /app/Backend/requirements.txt
 
 # Copy application code
 COPY Backend /app/Backend
+# SCORM-only bundled instructor avatar. Existing video categories do not use it.
+COPY Frontend/app/employee/avatar/Instructor.png /app/Frontend/app/employee/avatar/Instructor.png
 
 # Set working directory to Backend so root-level imports resolve cleanly
 WORKDIR /app/Backend

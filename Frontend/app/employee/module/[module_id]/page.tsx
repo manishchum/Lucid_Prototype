@@ -1365,6 +1365,7 @@ function ContentTransformer({
 
   const canUsePodcast = hasFeature(FEATURES.LUCID_STUDIO_PODCAST);
   const canUseVideo = hasFeature(FEATURES.LUCID_STUDIO_VIDEO);
+  const canUseScorm = hasFeature(FEATURES.LUCID_STUDIO_VIDEO_SCORM);
   const canUseMindmap = hasFeature(FEATURES.LUCID_STUDIO_MINDMAP);
   const canUseInfographic = hasFeature(FEATURES.LUCID_STUDIO_INFOGRAPHIC);
   const canUseFlashcards = hasFeature(FEATURES.LUCID_STUDIO_FLASHCARDS);
@@ -1466,7 +1467,8 @@ function ContentTransformer({
   };
   const [chatMessages, setChatMessages] = useState<Array<{ speaker: string; text: string }>>([]);
   const [language, setLanguage] = useState<AudioVideoLanguage>('en');
-  const [selectedOption, setSelectedOption] = useState<'audio' | 'video' | 'chat' | 'flashcard' | 'flashcards' | 'mindmap' | 'roleplay' | 'infographic' | null>(null);
+  const [selectedOption, setSelectedOption] = useState<'audio' | 'video' | 'scorm' | 'chat' | 'flashcard' | 'flashcards' | 'mindmap' | 'roleplay' | 'infographic' | null>(null);
+  const [scormLoading, setScormLoading] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const { employeeData } = useAuth();
@@ -1739,6 +1741,40 @@ function ContentTransformer({
               <div className="text-3xl mb-3">🎬</div>
               <div className="font-bold text-slate-900 text-sm">Explainer Video</div>
               <div className="text-slate-500 text-xs mt-1">Video lesson</div>
+            </div>
+          )}
+
+          {canUseScorm && (
+            <div
+              onClick={async () => {
+                setSelectedOption('scorm');
+                if (scormLoading) return;
+                setScormLoading(true);
+                try {
+                  const response = await fetchWithAuth(`${API_BASE}/api/scorm-video/package/${module.processed_module_id}`);
+                  const payload = await response.json().catch(() => ({}));
+                  if (response.ok && payload.package_url) {
+                    window.open(payload.package_url, '_blank', 'noopener,noreferrer');
+                  } else {
+                    window.alert('The SCORM package is still being generated. Please try again shortly.');
+                  }
+                } catch (error) {
+                  console.error('[module] Failed to load SCORM package:', error);
+                  window.alert('The SCORM package is not available yet.');
+                } finally {
+                  setScormLoading(false);
+                }
+              }}
+              className={clsx(
+                'rounded-xl p-3 sm:p-4 lg:p-5 min-h-[118px] cursor-pointer transition-all border-2',
+                selectedOption === 'scorm'
+                  ? 'bg-slate-50 border-cyan-500 shadow-lg'
+                  : 'bg-white border-slate-300 hover:border-slate-400'
+              )}
+            >
+              <div className="text-3xl mb-3">📦</div>
+              <div className="font-bold text-slate-900 text-sm">SCORM Course</div>
+              <div className="text-slate-500 text-xs mt-1">{scormLoading ? 'Opening package...' : 'Download for LMS'}</div>
             </div>
           )}
 
@@ -2203,7 +2239,7 @@ function ContentTransformer({
         )}
 
         {/* Placeholder / generated output for other options */}
-        {selectedOption !== 'audio' && selectedOption !== 'video' && (
+        {selectedOption !== 'audio' && selectedOption !== 'video' && selectedOption !== 'scorm' && (
           <div className="text-slate-600 text-sm text-left">
 
                   {selectedOption === 'flashcard' && (

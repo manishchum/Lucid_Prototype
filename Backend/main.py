@@ -73,6 +73,7 @@ from routes.voice_access import router as voice_access_router
 from routes.voice_surveys import router as voice_surveys_router
 from routes.voice_reports import router as voice_reports_router
 from roleplay.route import router as roleplay_router, ws_router as roleplay_ws_router
+from interactive_video.scorm.route import router as scorm_video_router
 
 # Import user routes
 # from routes.users import router as users_router
@@ -439,6 +440,7 @@ app.include_router(learning_style.router)  # learning style router
 app.include_router(training_modules.router)  # training modules router
 app.include_router(employees.router)  # employees bootstrap router
 app.include_router(processed_modules.router)  # processed modules router
+app.include_router(scorm_video_router)
 app.include_router(dispatch.router)  # dispatch router
 app.include_router(module_progress.router)  # module progress router
 app.include_router(employee_assessment.router)  # employee assessment router

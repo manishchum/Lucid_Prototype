@@ -8,6 +8,7 @@ export type Addon =
   | 'lucid_studio_video'
   | 'lucid_studio_video_slides'
   | 'lucid_studio_video_interactive'
+  | 'lucid_studio_video_scorm'
   | 'interactive_video'
   | 'lucid_studio_mindmap'
   | 'lucid_studio_infographic'
@@ -73,6 +74,7 @@ export function useFeatureGating() {
       current.has('lucid_studio_video') ||
       current.has('lucid_studio_video_slides') ||
       current.has('lucid_studio_video_interactive') ||
+      current.has('lucid_studio_video_scorm') ||
       current.has('interactive_video') ||
       current.has('lucid_studio_mindmap') ||
       current.has('lucid_studio_infographic') ||
@@ -96,6 +98,7 @@ export function useFeatureGating() {
       'lucid_studio_video',
       'lucid_studio_video_slides',
       'lucid_studio_video_interactive',
+      'lucid_studio_video_scorm',
       'interactive_video',
       'lucid_studio_mindmap',
       'lucid_studio_infographic',
@@ -124,6 +127,7 @@ export function useFeatureGating() {
       'lucid_studio_video',
       'lucid_studio_video_slides',
       'lucid_studio_video_interactive',
+      'lucid_studio_video_scorm',
       'interactive_video',
       'lucid_studio_mindmap',
       'lucid_studio_infographic',
@@ -138,6 +142,7 @@ export function useFeatureGating() {
     if (
       effectiveAddons.has('lucid_studio_video_slides') ||
       effectiveAddons.has('lucid_studio_video_interactive') ||
+      effectiveAddons.has('lucid_studio_video_scorm') ||
       effectiveAddons.has('interactive_video')
     ) {
       effectiveAddons.add('lucid_studio_video');
@@ -202,6 +207,7 @@ export function useFeatureGating() {
         requiredAddons: ['lucid_studio_video_interactive', 'interactive_video'],
         requiresAnyAddon: true,
       },
+      'lucidStudioVideoScorm': { requiredAddons: ['lucid_studio_video_scorm'] },
       'interactiveVideo': {
         requiredAddons: ['interactive_video', 'lucid_studio_video_interactive'],
         requiresAnyAddon: true,

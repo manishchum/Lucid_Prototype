@@ -115,6 +115,10 @@ class Segment(BaseModel):
     # Simulation
     simulation: Optional[Simulation] = None
 
+    interaction_type: Optional[str] = None
+    branching_rules: List[Dict[str, Any]] = []
+    required_for_completion: bool = True
+
 
 # ---------------------------------------------------------------------------
 # Course Manifest
@@ -134,6 +138,11 @@ class CourseManifest(BaseModel):
     video_url: Optional[str] = None
     video_url_hinglish: Optional[str] = None
     created_at: Optional[str] = None
+    scorm_version: Optional[str] = "1.2"
+    scorm_package_path: Optional[str] = None
+    scorm_package_url: Optional[str] = None
+    avatar_mode: Optional[str] = "template_avatar"
+    completion_threshold: float = 0.8
 
 
 # ---------------------------------------------------------------------------

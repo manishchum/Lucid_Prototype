@@ -63,6 +63,7 @@ ALLOWED_ADDONS = {
     "lucid_studio_video",
     "lucid_studio_video_slides",
     "lucid_studio_video_interactive",
+    "lucid_studio_video_scorm",
     "interactive_video",
     "lucid_studio_mindmap",
     "lucid_studio_infographic",
@@ -447,6 +448,7 @@ async def update_company_route(
             "lucid_studio_video_slides",
             "lucid_studio_video_interactive",
             "interactive_video",
+            "lucid_studio_video_scorm",
         )) and "lucid_studio_video" not in normalized_addons:
             normalized_addons.insert(0, "lucid_studio_video")
 
@@ -458,6 +460,7 @@ async def update_company_route(
             "lucid_studio_video_slides",
             "lucid_studio_video_interactive",
             "interactive_video",
+            "lucid_studio_video_scorm",
             "lucid_studio_mindmap",
             "lucid_studio_infographic",
             "lucid_studio_flashcard",
@@ -496,13 +499,15 @@ async def update_company_route(
                 detail="Only one of 'role_play_openai' or 'role_play_gemini' can be enabled at a time."
             )
 
-        # Ensure mutually exclusive selection between lucid_studio_video_slides and lucid_studio_video_interactive.
+        # Ensure exactly one Lucid Studio video generation mode is selected.
         has_interactive = "lucid_studio_video_interactive" in normalized_addons or "interactive_video" in normalized_addons
         has_slides = "lucid_studio_video_slides" in normalized_addons
-        if has_slides and has_interactive:
+        has_scorm = "lucid_studio_video_scorm" in normalized_addons
+        selected_video_modes = sum((has_slides, has_interactive, has_scorm))
+        if selected_video_modes > 1:
             raise HTTPException(
                 status_code=400,
-                detail="Only one video generation mode ('lucid_studio_video_slides' or 'lucid_studio_video_interactive') can be enabled at a time."
+                detail="Only one video generation mode ('lucid_studio_video_slides', 'lucid_studio_video_interactive', or 'lucid_studio_video_scorm') can be enabled at a time."
             )
 
         # If lucid_studio_video is enabled without a child mode, default to lucid_studio_video_slides
@@ -510,6 +515,7 @@ async def update_company_route(
             "lucid_studio_video_slides",
             "lucid_studio_video_interactive",
             "interactive_video",
+            "lucid_studio_video_scorm",
         )):
             normalized_addons.append("lucid_studio_video_slides")
 
