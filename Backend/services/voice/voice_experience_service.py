@@ -124,11 +124,14 @@ class CallLogItem(BaseModel):
     status: str = "completed"
     attempted_at: Optional[str] = None
     end_time: Optional[str] = None
+    duration_seconds: Optional[float] = None
     language: Optional[str] = None
     message_count: Optional[int] = None
     avg_agent_latency: Optional[float] = None
     avg_user_latency: Optional[float] = None
+    user_name: Optional[str] = None
     user_contact: Optional[str] = None
+    has_report: bool = False
     raw: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -793,11 +796,14 @@ class VoiceExperienceService:
                         status=str(lg.get("status") or "queued"),
                         attempted_at=str(meta.get("attempted_at") or lg.get("created_at") or ""),
                         end_time=meta.get("end_time") or meta.get("ended_at"),
+                        duration_seconds=meta.get("duration_seconds") or meta.get("duration"),
                         language=meta.get("language") or meta.get("initial_language_name"),
                         message_count=meta.get("message_count"),
                         avg_agent_latency=meta.get("avg_agent_latency"),
                         avg_user_latency=meta.get("avg_user_latency"),
+                        user_name=meta.get("user_name"),
                         user_contact=meta.get("user_contact") or meta.get("user_phone_number"),
+                        has_report=bool(meta.get("summary") or meta.get("gemini_report")),
                         raw=meta,
                     )
                 )

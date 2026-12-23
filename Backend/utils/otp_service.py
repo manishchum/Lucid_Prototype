@@ -41,6 +41,37 @@ def normalize_phone_number(raw_phone: str) -> str:
     return f"+91{digits}"
 
 
+def _get_apple_review_config() -> Tuple[bool, str, str]:
+    enabled = os.getenv("APPLE_REVIEW_MODE", "").strip().lower() == "true"
+    phone = normalize_phone_number(os.getenv("APPLE_REVIEW_PHONE", ""))
+    otp = os.getenv("APPLE_REVIEW_OTP", "").strip()
+    return enabled and bool(phone) and bool(otp), phone, otp
+
+
+def is_apple_review_phone(phone: str) -> bool:
+    """
+    Returns True only when APPLE_REVIEW_MODE=true, APPLE_REVIEW_PHONE and APPLE_REVIEW_OTP
+    are configured, and the normalized phone matches APPLE_REVIEW_PHONE.
+    """
+    enabled, review_phone, _ = _get_apple_review_config()
+    if not enabled:
+        return False
+    return normalize_phone_number(phone) == review_phone
+
+
+def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
+    """
+    Constant-time verification against APPLE_REVIEW_OTP for the configured review phone.
+    """
+    enabled, review_phone, review_otp = _get_apple_review_config()
+    if not enabled or normalize_phone_number(phone) != review_phone:
+        return False, "REVIEW_MODE_DISABLED"
+    user_code = str(code or "").strip()
+    if hmac.compare_digest(review_otp.encode("utf-8"), user_code.encode("utf-8")):
+        return True, "SUCCESS"
+    return False, "INVALID_CODE"
+
+
 def check_resend_cooldown(phone: str) -> Tuple[bool, int]:
     """
     Checks if a 30-second resend cooldown is active for the given phone number.
