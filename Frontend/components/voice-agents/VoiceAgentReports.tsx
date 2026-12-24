@@ -389,10 +389,10 @@ export default function VoiceAgentReports() {
       )}
 
       {/* Individual Voice Agent Reports */}
-      <Card className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <Card className="rounded-2xl border border-violet-200/80 bg-white shadow-sm">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <CardTitle className="text-base">Individual Voice Agent Reports</CardTitle>
+            <CardTitle className="text-base text-slate-900">Individual Voice Agent Reports</CardTitle>
             <CardDescription>
               {interactions ? `${interactions.total} individual interaction(s) matching current filters` : 'Loading interactions...'}
             </CardDescription>
@@ -408,7 +408,7 @@ export default function VoiceAgentReports() {
                   setPage(1);
                 }}
                 placeholder="Search interaction, agent, outcome..."
-                className="h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs w-64"
+                className="h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs w-64 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-400"
               />
             </div>
             <Button
@@ -416,7 +416,7 @@ export default function VoiceAgentReports() {
               size="sm"
               onClick={exportCsv}
               disabled={!interactions?.items?.length}
-              className="gap-1.5 rounded-lg"
+              className="gap-1.5 rounded-lg border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
             >
               <Download className="w-3.5 h-3.5" />
               Export CSV
@@ -437,7 +437,7 @@ export default function VoiceAgentReports() {
             <>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
-                  <thead className="border-b border-slate-200 text-slate-500 uppercase">
+                  <thead className="border-b border-violet-100 bg-violet-50/50 text-slate-600 uppercase">
                     <tr>
                       <th className="py-2.5 pr-3">User Name</th>
                       <th className="py-2.5 pr-3">Masked Phone Number</th>
@@ -476,7 +476,7 @@ export default function VoiceAgentReports() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {(interactions?.items || []).map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-50">
+                      <tr key={row.id} className="hover:bg-violet-50/30 transition-colors">
                         <td className="py-3 pr-3 font-medium text-slate-900">
                           {row.user_name || (row.contact_label && !row.contact_label.includes('*') ? row.contact_label : 'Authorized User')}
                         </td>
@@ -525,7 +525,7 @@ export default function VoiceAgentReports() {
                             <Button
                               size="sm"
                               onClick={() => void openDetail(row)}
-                              className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white"
+                              className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-sm"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               View Full Report
@@ -536,7 +536,7 @@ export default function VoiceAgentReports() {
                               disabled={!row.has_summary || downloadingId === row.id}
                               title={!row.has_summary ? 'Report not generated yet' : 'Download PDF report'}
                               onClick={() => void handleDownloadPdf(row)}
-                              className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 disabled:opacity-50"
+                              className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-violet-50/70 hover:bg-violet-100 text-violet-700 border border-violet-200 disabled:opacity-50"
                             >
                               {downloadingId === row.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -596,9 +596,8 @@ export default function VoiceAgentReports() {
                 {detail && (
                   <Button
                     size="sm"
-                    variant="outline"
                     onClick={() => downloadVoiceInteractionPdf(detail)}
-                    className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-200"
+                    className="h-8 px-3 text-xs gap-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-sm"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Download PDF
@@ -619,7 +618,7 @@ export default function VoiceAgentReports() {
 
             {detailLoading ? (
               <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500">
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin text-violet-600" />
                 Loading interaction details...
               </div>
             ) : detailError ? (
@@ -627,26 +626,38 @@ export default function VoiceAgentReports() {
             ) : detail ? (
               <div className="space-y-5 text-xs">
                 {/* 1. Call Information */}
-                <section className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm">1. Call Information</div>
+                <section className="rounded-xl bg-blue-50/40 border border-blue-200/80 p-4 space-y-2.5">
+                  <div className="font-semibold text-blue-950 text-sm">1. Call Information</div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-slate-700">
-                    <div><span className="text-slate-500">Direction: </span><span className="capitalize">{detail.direction}</span></div>
+                    <div><span className="text-slate-500">Direction: </span><span className="capitalize font-medium text-blue-700">{detail.direction}</span></div>
                     <div><span className="text-slate-500">Date/Time: </span>{formatDateTime(detail.created_at)}</div>
-                    <div><span className="text-slate-500">Duration: </span>{formatDuration(detail.duration_seconds)}</div>
-                    <div><span className="text-slate-500">Status: </span><span className="capitalize">{detail.status}</span></div>
-                    <div><span className="text-slate-500">Campaign/Deployment: </span>{detail.campaign_name || detail.deployment_id || '—'}</div>
+                    <div><span className="text-slate-500">Duration: </span><span className="font-medium text-slate-900">{formatDuration(detail.duration_seconds)}</span></div>
+                    <div>
+                      <span className="text-slate-500">Status: </span>
+                      <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {detail.status}
+                      </span>
+                    </div>
+                    <div><span className="text-slate-500">Campaign/Deployment: </span><span className="font-medium text-slate-900">{detail.campaign_name || detail.deployment_id || '—'}</span></div>
                   </div>
                 </section>
 
                 {/* 2. Call Summary */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
-                    <FileText className="w-4 h-4 text-blue-600" />
+                <section className="rounded-xl border border-emerald-200/80 bg-emerald-50/20 p-4 space-y-2.5">
+                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-md bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                      <FileText className="w-3.5 h-3.5" />
+                    </span>
                     2. Call Summary
                   </div>
-                  <div><span className="text-slate-500">Outcome: </span><span className="font-medium capitalize">{detail.outcome || '—'}</span></div>
+                  <div>
+                    <span className="text-slate-500">Outcome: </span>
+                    <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium capitalize bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {detail.outcome || '—'}
+                    </span>
+                  </div>
                   {detail.failure_reason && (
-                    <div className="text-rose-700"><span className="text-slate-500">Failure Reason: </span>{detail.failure_reason}</div>
+                    <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5"><span className="font-medium">Failure Reason: </span>{detail.failure_reason}</div>
                   )}
                   <p className="text-slate-700 leading-relaxed">
                     {detail.summary || 'No AI-generated summary recorded for this interaction.'}
@@ -654,26 +665,33 @@ export default function VoiceAgentReports() {
                 </section>
 
                 {/* 3. Conversation / Transcript */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                <section className="rounded-xl border border-purple-200/80 p-4 space-y-2.5">
                   <div className="font-semibold text-slate-900 text-sm">3. Conversation / Transcript</div>
                   {detail.transcript_turns.length === 0 ? (
                     <p className="text-slate-500">Transcript not available.</p>
                   ) : (
-                    <div className="max-h-60 overflow-y-auto space-y-2 bg-slate-50 rounded-lg p-3">
-                      {detail.transcript_turns.map((t, idx) => (
-                        <div key={idx} className="leading-relaxed">
-                          <span className="font-semibold text-slate-800 capitalize">{t.speaker}: </span>
-                          <span className="text-slate-700">{t.text}</span>
-                        </div>
-                      ))}
+                    <div className="max-h-60 overflow-y-auto space-y-2 bg-slate-50/80 border border-slate-200/70 rounded-lg p-3">
+                      {detail.transcript_turns.map((t, idx) => {
+                        const isAgent = t.speaker.toLowerCase().includes('agent') || t.speaker.toLowerCase().includes('ai') || t.speaker.toLowerCase().includes('bot');
+                        return (
+                          <div key={idx} className="leading-relaxed">
+                            <span className={`font-semibold capitalize ${isAgent ? 'text-violet-700' : 'text-emerald-700'}`}>
+                              {t.speaker}:{' '}
+                            </span>
+                            <span className="text-slate-700">{t.text}</span>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
 
                 {/* 4. Audio Recording */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
-                    <Volume2 className="w-4 h-4 text-indigo-600" />
+                <section className="rounded-xl border border-indigo-200/80 bg-indigo-50/25 p-4 space-y-2">
+                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-md bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </span>
                     4. Audio Recording
                   </div>
                   {detail.recording_signed_url ? (
@@ -684,15 +702,15 @@ export default function VoiceAgentReports() {
                 </section>
 
                 {/* 5. Output Variables */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                <section className="rounded-xl border border-violet-200/80 p-4 space-y-2.5">
                   <div className="font-semibold text-slate-900 text-sm">5. Output Variables</div>
                   {Object.keys(detail.output_variables || {}).length === 0 ? (
                     <p className="text-slate-500">No extracted output variables.</p>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {Object.entries(detail.output_variables).map(([k, v]) => (
-                        <div key={k} className="rounded-lg bg-slate-50 border border-slate-100 p-2.5">
-                          <div className="text-[11px] font-semibold text-slate-500">{k}</div>
+                        <div key={k} className="rounded-lg bg-violet-50/40 border border-violet-200/60 p-2.5">
+                          <div className="text-[11px] font-semibold text-violet-700">{k}</div>
                           <pre className="text-xs text-slate-800 whitespace-pre-wrap break-words mt-0.5 font-sans">
                             {renderDynamicValue(v)}
                           </pre>
@@ -704,10 +722,15 @@ export default function VoiceAgentReports() {
 
                 {/* 6. Evaluation / Performance */}
                 {detail.evaluation && (
-                  <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                  <section className="rounded-xl border border-amber-200/80 bg-amber-50/30 p-4 space-y-2">
                     <div className="font-semibold text-slate-900 text-sm">6. Evaluation / Performance</div>
                     {detail.evaluation.score !== null && (
-                      <div><span className="text-slate-500">Score: </span><span className="font-bold text-slate-900">{detail.evaluation.score}</span></div>
+                      <div>
+                        <span className="text-slate-500">Score: </span>
+                        <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                          {detail.evaluation.score}
+                        </span>
+                      </div>
                     )}
                     {detail.evaluation.feedback && <p className="text-slate-700">{detail.evaluation.feedback}</p>}
                   </section>

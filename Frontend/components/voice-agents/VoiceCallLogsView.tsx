@@ -612,7 +612,7 @@ export const VoiceCallLogsView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-3">
           {canSwitchCompanies && (
-            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+            <div className="flex items-center gap-2 bg-white border border-blue-200/80 rounded-lg px-3 py-1.5 shadow-sm">
               <Building2 className="w-4 h-4 text-blue-600" />
               <select
                 value={selectedCompanyId}
@@ -630,8 +630,8 @@ export const VoiceCallLogsView: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
-            <PhoneOutgoing className="w-4 h-4 text-blue-600" />
+          <div className="flex items-center gap-2 bg-white border border-violet-200/80 rounded-lg px-3 py-1.5 shadow-sm">
+            <PhoneOutgoing className="w-4 h-4 text-violet-600" />
             <select
               value={selectedCampaignId}
               onChange={(e) => setSelectedCampaignId(e.target.value)}
@@ -649,8 +649,8 @@ export const VoiceCallLogsView: React.FC = () => {
             </select>
           </div>
 
-          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
-            <Filter className="w-3.5 h-3.5 text-slate-500" />
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5 shadow-sm">
+            <Filter className="w-3.5 h-3.5 text-purple-600" />
             <select
               value={statusFilter}
               onChange={(e) =>
@@ -674,7 +674,7 @@ export const VoiceCallLogsView: React.FC = () => {
             type="button"
             onClick={() => void handleBulkDownloadExcel()}
             disabled={loading || filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-700 disabled:opacity-50 transition-colors"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Download Excel
           </button>
@@ -683,7 +683,7 @@ export const VoiceCallLogsView: React.FC = () => {
             type="button"
             onClick={() => void loadLogs()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-sm transition-all disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
@@ -695,10 +695,10 @@ export const VoiceCallLogsView: React.FC = () => {
       )}
 
       {/* Call Logs Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-xl border border-violet-200/80 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-xs">
-            <thead className="bg-slate-50 text-slate-500 font-medium">
+            <thead className="bg-violet-50/60 text-slate-600 font-semibold border-b border-violet-100">
               <tr>
                 <th className="px-4 py-3 text-left">Attempted At</th>
                 <th className="px-4 py-3 text-left">User Name</th>
@@ -726,20 +726,20 @@ export const VoiceCallLogsView: React.FC = () => {
                   <tr
                     key={row.id}
                     onClick={() => void openDetail(row)}
-                    className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    className="hover:bg-violet-50/30 cursor-pointer transition-colors"
                   >
-                    <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{formatDateTime(row.attemptedAt)}</td>
-                    <td className="px-4 py-3 text-slate-900 font-medium whitespace-nowrap">{row.userName}</td>
+                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{formatDateTime(row.attemptedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900 font-semibold whitespace-nowrap">{row.userName}</td>
                     <td className="px-4 py-3 text-slate-700 font-mono whitespace-nowrap">{row.userContact}</td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{formatDuration(row.durationSeconds)}</td>
                     <td className="px-4 py-3">
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium uppercase ${
+                        className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${
                           row.status === 'short call'
-                            ? 'bg-amber-50 text-amber-700'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
                             : !row.connected
-                              ? 'bg-rose-50 text-rose-700'
-                              : 'bg-emerald-50 text-emerald-700'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}
                       >
                         {row.status}
@@ -750,7 +750,7 @@ export const VoiceCallLogsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void openDetail(row)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white text-[11px] font-medium shadow-sm transition-all"
                         >
                           <Eye className="w-3.5 h-3.5" />
                           View Report
@@ -759,7 +759,7 @@ export const VoiceCallLogsView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => downloadVoiceInteractionPdf(row.reportDetail!, row.userContact)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-[11px] font-medium transition-colors"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[11px] font-medium transition-colors"
                           >
                             <Download className="w-3.5 h-3.5" />
                             PDF
@@ -798,7 +798,7 @@ export const VoiceCallLogsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => downloadVoiceInteractionPdf(modalDetail, selectedRow.userContact)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-200"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-sm transition-all"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Download PDF
@@ -815,28 +815,40 @@ export const VoiceCallLogsView: React.FC = () => {
 
               <div className="space-y-5 text-xs">
                 {/* 1. Call Information */}
-                <section className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm">1. Call Information</div>
+                <section className="rounded-xl bg-blue-50/40 border border-blue-200/80 p-4 space-y-2.5">
+                  <div className="font-semibold text-blue-950 text-sm">1. Call Information</div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-slate-700">
-                    <div><span className="text-slate-500">User Name: </span>{selectedRow.userName}</div>
-                    <div><span className="text-slate-500">Phone: </span><span className="font-mono">{selectedRow.userContact}</span></div>
-                    <div><span className="text-slate-500">Direction: </span><span className="capitalize">{modalDetail.direction}</span></div>
+                    <div><span className="text-slate-500">User Name: </span><span className="font-medium text-slate-900">{selectedRow.userName}</span></div>
+                    <div><span className="text-slate-500">Phone: </span><span className="font-mono text-slate-900">{selectedRow.userContact}</span></div>
+                    <div><span className="text-slate-500">Direction: </span><span className="capitalize font-medium text-blue-700">{modalDetail.direction}</span></div>
                     <div><span className="text-slate-500">Date/Time: </span>{formatDateTime(modalDetail.created_at)}</div>
-                    <div><span className="text-slate-500">Duration: </span>{formatDuration(modalDetail.duration_seconds)}</div>
-                    <div><span className="text-slate-500">Status: </span><span className="capitalize">{modalDetail.status}</span></div>
-                    <div className="col-span-2"><span className="text-slate-500">Campaign/Deployment: </span>{modalDetail.campaign_name || modalDetail.deployment_id || '—'}</div>
+                    <div><span className="text-slate-500">Duration: </span><span className="font-medium text-slate-900">{formatDuration(modalDetail.duration_seconds)}</span></div>
+                    <div>
+                      <span className="text-slate-500">Status: </span>
+                      <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {modalDetail.status}
+                      </span>
+                    </div>
+                    <div className="col-span-2"><span className="text-slate-500">Campaign/Deployment: </span><span className="font-medium text-slate-900">{modalDetail.campaign_name || modalDetail.deployment_id || '—'}</span></div>
                   </div>
                 </section>
 
                 {/* 2. Call Summary */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
-                    <FileText className="w-4 h-4 text-blue-600" />
+                <section className="rounded-xl border border-emerald-200/80 bg-emerald-50/20 p-4 space-y-2.5">
+                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-md bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                      <FileText className="w-3.5 h-3.5" />
+                    </span>
                     2. Call Summary
                   </div>
-                  <div><span className="text-slate-500">Outcome: </span><span className="font-medium capitalize">{String(gr.call_outcome || modalDetail.outcome || '—')}</span></div>
+                  <div>
+                    <span className="text-slate-500">Outcome: </span>
+                    <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium capitalize bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {String(gr.call_outcome || modalDetail.outcome || '—')}
+                    </span>
+                  </div>
                   {modalDetail.failure_reason && (
-                    <div className="text-rose-700"><span className="text-slate-500">Failure Reason: </span>{modalDetail.failure_reason}</div>
+                    <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5"><span className="font-medium">Failure Reason: </span>{modalDetail.failure_reason}</div>
                   )}
                   <p className="text-slate-700 leading-relaxed whitespace-pre-wrap">
                     {execSummary ? String(execSummary) : 'No AI-generated summary recorded for this interaction.'}
@@ -844,12 +856,12 @@ export const VoiceCallLogsView: React.FC = () => {
                   {Boolean(userIntent) && (
                     <div className="pt-1">
                       <span className="text-slate-500">User Intent: </span>
-                      <span className="text-slate-700">{String(userIntent)}</span>
+                      <span className="text-slate-800 font-medium">{String(userIntent)}</span>
                     </div>
                   )}
                   {keyFindings.length > 0 && (
                     <div className="pt-1">
-                      <div className="text-slate-500 mb-1">Key Findings:</div>
+                      <div className="text-slate-500 font-medium mb-1">Key Findings:</div>
                       <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
                         {keyFindings.map((f, i) => (
                           <li key={i}>{String(f)}</li>
@@ -859,7 +871,7 @@ export const VoiceCallLogsView: React.FC = () => {
                   )}
                   {followUps.length > 0 && (
                     <div className="pt-1">
-                      <div className="text-slate-500 mb-1">Follow-up Recommendations:</div>
+                      <div className="text-slate-500 font-medium mb-1">Follow-up Recommendations:</div>
                       <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
                         {followUps.map((rec, i) => (
                           <li key={i}>{String(rec)}</li>
@@ -870,15 +882,15 @@ export const VoiceCallLogsView: React.FC = () => {
                 </section>
 
                 {/* 3. Output Variables */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                <section className="rounded-xl border border-violet-200/80 p-4 space-y-2.5">
                   <div className="font-semibold text-slate-900 text-sm">3. Output Variables</div>
                   {Object.keys(outputVars).length === 0 ? (
                     <p className="text-slate-500">No extracted output variables.</p>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {Object.entries(outputVars).map(([k, v]) => (
-                        <div key={k} className="rounded-lg bg-slate-50 border border-slate-100 p-2.5">
-                          <div className="text-[11px] font-semibold text-slate-500">{k}</div>
+                        <div key={k} className="rounded-lg bg-violet-50/40 border border-violet-200/60 p-2.5">
+                          <div className="text-[11px] font-semibold text-violet-700">{k}</div>
                           <pre className="text-xs text-slate-800 whitespace-pre-wrap break-words mt-0.5 font-sans">
                             {renderDynamicValue(v)}
                           </pre>
@@ -889,9 +901,11 @@ export const VoiceCallLogsView: React.FC = () => {
                 </section>
 
                 {/* 4. Audio Recording */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
-                    <Volume2 className="w-4 h-4 text-indigo-600" />
+                <section className="rounded-xl border border-indigo-200/80 bg-indigo-50/25 p-4 space-y-2">
+                  <div className="font-semibold text-slate-900 text-sm flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-md bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </span>
                     4. Audio Recording
                   </div>
                   {loadingRecording ? (
@@ -904,30 +918,40 @@ export const VoiceCallLogsView: React.FC = () => {
                 </section>
 
                 {/* 5. Conversation / Transcript */}
-                <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                <section className="rounded-xl border border-purple-200/80 p-4 space-y-2.5">
                   <div className="font-semibold text-slate-900 text-sm">5. Conversation / Transcript</div>
                   {loadingTranscript ? (
                     <p className="text-slate-500">Loading transcript...</p>
                   ) : modalDetail.transcript_turns.length === 0 ? (
                     <p className="text-slate-500">Transcript not available.</p>
                   ) : (
-                    <div className="max-h-60 overflow-y-auto space-y-2 bg-slate-50 rounded-lg p-3">
-                      {modalDetail.transcript_turns.map((t, idx) => (
-                        <div key={idx} className="leading-relaxed">
-                          <span className="font-semibold text-slate-800 capitalize">{t.speaker}: </span>
-                          <span className="text-slate-700">{t.text}</span>
-                        </div>
-                      ))}
+                    <div className="max-h-60 overflow-y-auto space-y-2 bg-slate-50/80 border border-slate-200/70 rounded-lg p-3">
+                      {modalDetail.transcript_turns.map((t, idx) => {
+                        const isAgent = t.speaker.toLowerCase().includes('agent') || t.speaker.toLowerCase().includes('ai') || t.speaker.toLowerCase().includes('bot');
+                        return (
+                          <div key={idx} className="leading-relaxed">
+                            <span className={`font-semibold capitalize ${isAgent ? 'text-violet-700' : 'text-emerald-700'}`}>
+                              {t.speaker}:{' '}
+                            </span>
+                            <span className="text-slate-700">{t.text}</span>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
 
                 {/* 6. Evaluation / Performance */}
                 {modalDetail.evaluation && (
-                  <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                  <section className="rounded-xl border border-amber-200/80 bg-amber-50/30 p-4 space-y-2">
                     <div className="font-semibold text-slate-900 text-sm">6. Evaluation / Performance</div>
                     {modalDetail.evaluation.score !== null && (
-                      <div><span className="text-slate-500">Score: </span><span className="font-bold text-slate-900">{modalDetail.evaluation.score}</span></div>
+                      <div>
+                        <span className="text-slate-500">Score: </span>
+                        <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                          {modalDetail.evaluation.score}
+                        </span>
+                      </div>
                     )}
                     {modalDetail.evaluation.feedback && <p className="text-slate-700">{modalDetail.evaluation.feedback}</p>}
                   </section>

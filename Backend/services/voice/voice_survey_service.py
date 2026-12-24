@@ -377,11 +377,41 @@ def validate_campaign_input_variables(
     }
 
 
+def _coerce_phone_str(raw: Any) -> str:
+    """Convert raw Excel cell value (including int/float) into a trimmed string."""
+    if raw is None:
+        return ""
+    if isinstance(raw, bool):
+        return ""
+    if isinstance(raw, float):
+        if raw.is_integer():
+            return str(int(raw))
+        return str(raw).strip()
+    if isinstance(raw, int):
+        return str(raw)
+    return str(raw).strip()
+
+
+def validate_bulk_phone_10_digit(raw: Any) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Validate a 10-digit phone number for bulk Excel upload.
+
+    Returns (e164_phone, display_10_digit, error_reason).
+    """
+    raw_str = _coerce_phone_str(raw)
+    if not raw_str:
+        return None, None, "Missing phone_number"
+    cleaned = re.sub(r"[\s\-()]+", "", raw_str)
+    if not re.fullmatch(r"\d{10}", cleaned):
+        return None, None, "Invalid phone_number (must be a 10-digit phone number)"
+    return f"+91{cleaned}", cleaned, None
+
+
 def normalize_phone_e164(raw: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
     """Normalize 10-digit Indian or E.164 phone numbers; return (normalized, error_reason)."""
-    if not raw or not str(raw).strip():
+    raw_str = _coerce_phone_str(raw)
+    if not raw_str:
         return None, "Missing phone number"
-    cleaned = re.sub(r"[\s\-()]+", "", str(raw).strip())
+    cleaned = re.sub(r"[\s\-()]+", "", raw_str)
     if re.fullmatch(r"\d{10}", cleaned):
         cleaned = f"+91{cleaned}"
     elif re.fullmatch(r"91\d{10}", cleaned):
@@ -403,6 +433,8 @@ class SurveyExecuteRequest(BaseModel):
 class ExcelRowPayload(BaseModel):
     row_number: int = Field(..., ge=1)
     employee_id: Optional[str] = None
+    user_name: Optional[str] = None
+    phone_number: Optional[str] = None
     excel_variables: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -412,8 +444,11 @@ class ExcelRevalidateRequest(BaseModel):
     batch_id: Optional[str] = None
     row_number: int = Field(..., ge=1)
     employee_id: Optional[str] = None
+    user_name: Optional[str] = None
+    phone_number: Optional[str] = None
     excel_variables: Dict[str, Any] = Field(default_factory=dict)
     existing_valid_employee_ids: List[str] = Field(default_factory=list)
+    existing_valid_phones: List[str] = Field(default_factory=list)
 
 
 class ExcelSubmitRequest(BaseModel):
@@ -1184,7 +1219,7 @@ class VoiceSurveyService:
         is_company_admin: bool,
         is_developer: bool = False,
     ) -> Tuple[bytes, str]:
-        """Generate a campaign-specific .xlsx template pre-populated with authorized employees."""
+        """Generate a campaign-specific bulk .xlsx template with user_name, phone_number, and any campaign variables."""
         self._assert_can_initiate_calls(is_super_admin=is_super_admin, is_developer=is_developer)
         camp, _agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
@@ -1193,34 +1228,18 @@ class VoiceSurveyService:
             is_developer=is_developer,
             is_company_admin=is_company_admin,
         )
-        excel_vars = var_defs
-        if not excel_vars:
-            raise HTTPException(
-                status_code=400,
-                detail="This campaign does not have any active input variables configured.",
-            )
-
-        emp_data = self.list_company_employees(
-            company_id=company_id,
-            user_id=user_id,
-            is_super_admin=is_developer,
-            is_company_admin=is_company_admin,
-        )
-        employees = emp_data.get("items") or []
+        excel_vars = var_defs or []
 
         wb = Workbook()
         ws = wb.active
         ws.title = "Recipients"
 
         header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
-        ref_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
         header_font = Font(color="FFFFFF", bold=True, size=10)
-        ref_font = Font(color="475569", size=10)
 
-        # Col A: protected hidden internal employee reference; Col B-C: locked Name & Phone; Col D+: unlocked campaign variables
-        ref_headers = ["_lucid_employee_id", "Employee Name", "Phone Number"]
+        base_headers = ["user_name", "phone_number"]
         var_headers = [f"{v['label']} *" if v.get("required") else v["label"] for v in excel_vars]
-        all_headers = ref_headers + var_headers
+        all_headers = base_headers + var_headers
 
         ws.append(all_headers)
         for col_idx in range(1, len(all_headers) + 1):
@@ -1228,66 +1247,52 @@ class VoiceSurveyService:
             cell.fill = header_fill
             cell.font = header_font
             cell.alignment = Alignment(horizontal="left", vertical="center")
-            cell.protection = Protection(locked=True)
 
-        max_row = max(len(employees) + 1, 2)
-        for row_offset, emp in enumerate(employees, start=2):
-            ws.cell(row=row_offset, column=1, value=emp["user_id"])
-            ws.cell(row=row_offset, column=2, value=emp["name"])
-            ws.cell(row=row_offset, column=3, value=emp.get("normalized_phone") or emp.get("phone") or "")
-            for c_idx in range(1, 4):
-                c = ws.cell(row=row_offset, column=c_idx)
-                c.fill = ref_fill
-                c.font = ref_font
-                c.protection = Protection(locked=True)
-            for v_offset in range(len(excel_vars)):
-                c = ws.cell(row=row_offset, column=4 + v_offset, value="")
-                c.protection = Protection(locked=False)
-
-        # Hide internal employee reference column A so business users only see locked Name/Phone + editable variables
-        ws.column_dimensions["A"].hidden = True
+        # Format phone_number column as text so Excel preserves leading digits cleanly
+        for r_idx in range(2, 1002):
+            ws.cell(row=r_idx, column=2).number_format = "@"
 
         # Add dropdown data validations for select & boolean columns
         for v_offset, vd in enumerate(excel_vars):
-            col_letter = get_column_letter(4 + v_offset)
+            col_letter = get_column_letter(3 + v_offset)
             if vd["type"] == "select" and vd.get("options"):
                 opts = ",".join(str(o).replace('"', "") for o in vd["options"])
                 dv = DataValidation(type="list", formula1=f'"{opts}"', allow_blank=not vd.get("required"))
                 dv.error = f"Please select a valid option for {vd['label']}."
                 dv.errorTitle = "Invalid Selection"
                 ws.add_data_validation(dv)
-                dv.add(f"{col_letter}2:{col_letter}{max_row}")
+                dv.add(f"{col_letter}2:{col_letter}1001")
             elif vd["type"] == "boolean":
                 dv = DataValidation(type="list", formula1='"true,false"', allow_blank=not vd.get("required"))
                 ws.add_data_validation(dv)
-                dv.add(f"{col_letter}2:{col_letter}{max_row}")
+                dv.add(f"{col_letter}2:{col_letter}1001")
 
-        # Column widths & sheet protection
+        # Column widths & freeze header row
         for col_idx, header_text in enumerate(all_headers, start=1):
             ws.column_dimensions[get_column_letter(col_idx)].width = max(len(header_text) + 6, 22)
-        ws.freeze_panes = "D2"
-        ws.protection.sheet = True
+        ws.freeze_panes = "A2"
 
         # Instructions Sheet
         ws_inst = wb.create_sheet(title="Instructions")
         ws_inst.append(["Campaign", str(camp.get("campaign_name") or "Outbound Campaign")])
-        ws_inst.append(["Instructions", "1. Employee Name and Phone Number are locked. If a phone number is incorrect, update it in Console -> Assign Sprints."])
-        ws_inst.append(["", "2. Fill only the configured campaign input columns in the 'Recipients' sheet."])
+        ws_inst.append(["Instructions", "1. Fill 'user_name' (required) and 'phone_number' (required, 10-digit mobile number, e.g. 9876543210)."])
+        ws_inst.append(["", "2. Fill any additional campaign-specific columns in the 'Recipients' sheet."])
         ws_inst.append(["", "3. Columns marked with * are required."])
-        ws_inst.append(["", "4. Unexpected extra columns are ignored; invalid rows are rejected individually."])
-        ws_inst.append([])
-        ws_inst.append(["Column Header", "Variable Key", "Type", "Required", "Allowed Options", "Description"])
-        for vd in excel_vars:
-            ws_inst.append(
-                [
-                    f"{vd['label']} *" if vd.get("required") else vd["label"],
-                    vd["key"],
-                    vd["type"],
-                    "Yes" if vd.get("required") else "No",
-                    ", ".join(vd.get("options") or []) if vd.get("options") else "—",
-                    vd.get("description") or "—",
-                ]
-            )
+        ws_inst.append(["", "4. Invalid rows (such as non-10-digit phone numbers) will be flagged with validation errors after upload."])
+        if excel_vars:
+            ws_inst.append([])
+            ws_inst.append(["Column Header", "Variable Key", "Type", "Required", "Allowed Options", "Description"])
+            for vd in excel_vars:
+                ws_inst.append(
+                    [
+                        f"{vd['label']} *" if vd.get("required") else vd["label"],
+                        vd["key"],
+                        vd["type"],
+                        "Yes" if vd.get("required") else "No",
+                        ", ".join(vd.get("options") or []) if vd.get("options") else "—",
+                        vd.get("description") or "—",
+                    ]
+                )
         for col_idx in range(1, 7):
             ws_inst.column_dimensions[get_column_letter(col_idx)].width = 28
 
@@ -1352,12 +1357,7 @@ class VoiceSurveyService:
                 detail=f"Campaign '{camp.get('campaign_name')}' (status={camp_status}) is not eligible for cohort streaming.",
             )
 
-        excel_vars = var_defs
-        if not excel_vars:
-            raise HTTPException(
-                status_code=400,
-                detail="This campaign does not have any active input variables configured.",
-            )
+        excel_vars = var_defs or []
 
         try:
             wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
@@ -1376,16 +1376,12 @@ class VoiceSurveyService:
                 return re.sub(r"\s+", " ", str(h or "").replace("*", "").strip()).lower()
 
             header_idx_by_norm: Dict[str, int] = {}
-            editable_header_idx_by_norm: Dict[str, int] = {}
-            fixed_ref_norms = {"_lucid_employee_id", "employee id", "employee_id", "user_id", "employee name", "phone number"}
             for idx, h in enumerate(raw_headers):
                 nh = _norm_header(h)
                 if not nh:
                     continue
                 if nh not in header_idx_by_norm:
                     header_idx_by_norm[nh] = idx
-                if not (idx < 3 and nh in fixed_ref_norms) and nh not in editable_header_idx_by_norm:
-                    editable_header_idx_by_norm[nh] = idx
 
             emp_id_col = header_idx_by_norm.get("_lucid_employee_id")
             if emp_id_col is None:
@@ -1394,8 +1390,37 @@ class VoiceSurveyService:
                 emp_id_col = header_idx_by_norm.get("employee_id")
             if emp_id_col is None:
                 emp_id_col = header_idx_by_norm.get("user_id")
-            if emp_id_col is None:
-                raise HTTPException(status_code=400, detail="Missing required employee identifier column in workbook.")
+
+            user_name_col = header_idx_by_norm.get("user_name")
+            if user_name_col is None:
+                user_name_col = header_idx_by_norm.get("user name")
+            phone_number_col = header_idx_by_norm.get("phone_number")
+            if phone_number_col is None:
+                phone_number_col = header_idx_by_norm.get("phone number")
+
+            is_bulk_contact_mode = emp_id_col is None
+            if is_bulk_contact_mode:
+                if user_name_col is None or phone_number_col is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Missing required columns in workbook: 'user_name' and 'phone_number'.",
+                    )
+                reserved_cols = {user_name_col, phone_number_col}
+            else:
+                fixed_ref_norms = {"_lucid_employee_id", "employee id", "employee_id", "user_id", "employee name", "phone number"}
+                reserved_cols = {
+                    idx
+                    for idx, h in enumerate(raw_headers)
+                    if idx == emp_id_col or (idx < 3 and _norm_header(h) in fixed_ref_norms)
+                }
+
+            editable_header_idx_by_norm: Dict[str, int] = {}
+            for idx, h in enumerate(raw_headers):
+                nh = _norm_header(h)
+                if not nh or idx in reserved_cols:
+                    continue
+                if nh not in editable_header_idx_by_norm:
+                    editable_header_idx_by_norm[nh] = idx
 
             var_col_map: Dict[str, int] = {}
             matched_editable_cols: Set[int] = set()
@@ -1414,11 +1439,7 @@ class VoiceSurveyService:
             unknown_cols: List[str] = []
             for idx, h in enumerate(raw_headers):
                 nh = _norm_header(h)
-                if not nh:
-                    continue
-                if idx < 3 and nh in fixed_ref_norms:
-                    continue
-                if idx == emp_id_col:
+                if not nh or idx in reserved_cols:
                     continue
                 if idx not in matched_editable_cols:
                     unknown_cols.append(str(h).strip())
@@ -1456,30 +1477,49 @@ class VoiceSurveyService:
 
         row_dicts: List[Dict[str, Any]] = []
         for row_num, row_vals in parsed_rows:
-            raw_eid = row_vals[emp_id_col] if emp_id_col < len(row_vals) else None
-            eid = str(raw_eid).strip() if raw_eid is not None else ""
             raw_excel_vars: Dict[str, Any] = {}
             for vd in excel_vars:
                 c_idx = var_col_map.get(vd["key"])
                 raw_excel_vars[vd["key"]] = (
                     row_vals[c_idx] if (c_idx is not None and c_idx < len(row_vals)) else None
                 )
-            row_dicts.append(
-                {
-                    "row_number": row_num,
-                    "employee_id": eid or None,
-                    "excel_variables": raw_excel_vars,
-                }
-            )
+            if is_bulk_contact_mode:
+                raw_uname = row_vals[user_name_col] if (user_name_col is not None and user_name_col < len(row_vals)) else None
+                raw_phone = row_vals[phone_number_col] if (phone_number_col is not None and phone_number_col < len(row_vals)) else None
+                row_dicts.append(
+                    {
+                        "row_number": row_num,
+                        "user_name": str(raw_uname).strip() if raw_uname is not None else "",
+                        "phone_number": _coerce_phone_str(raw_phone),
+                        "excel_variables": raw_excel_vars,
+                    }
+                )
+            else:
+                raw_eid = row_vals[emp_id_col] if (emp_id_col is not None and emp_id_col < len(row_vals)) else None
+                eid = str(raw_eid).strip() if raw_eid is not None else ""
+                row_dicts.append(
+                    {
+                        "row_number": row_num,
+                        "employee_id": eid or None,
+                        "excel_variables": raw_excel_vars,
+                    }
+                )
 
-        all_rows, valid_targets, valid_preview, invalid_rows = self._validate_excel_row_dicts(
-            company_id=company_id,
-            user_id=user_id,
-            is_developer=is_developer,
-            is_company_admin=is_company_admin,
-            excel_vars=excel_vars,
-            row_dicts=row_dicts,
-        )
+        if is_bulk_contact_mode:
+            all_rows, valid_targets, valid_preview, invalid_rows = self._validate_bulk_excel_rows(
+                company_id=company_id,
+                excel_vars=excel_vars,
+                row_dicts=row_dicts,
+            )
+        else:
+            all_rows, valid_targets, valid_preview, invalid_rows = self._validate_excel_row_dicts(
+                company_id=company_id,
+                user_id=user_id,
+                is_developer=is_developer,
+                is_company_admin=is_company_admin,
+                excel_vars=excel_vars,
+                row_dicts=row_dicts,
+            )
 
         if not confirm:
             resolved_batch_name = (batch_name or "").strip() or (
@@ -1739,6 +1779,162 @@ class VoiceSurveyService:
 
         return all_rows, valid_targets, valid_preview, invalid_rows
 
+    def _validate_bulk_excel_rows(
+        self,
+        *,
+        company_id: str,
+        excel_vars: List[Dict[str, Any]],
+        row_dicts: List[Dict[str, Any]],
+        pre_seen_phones: Optional[Set[str]] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Validate bulk Excel rows with user_name, 10-digit phone_number, and optional campaign variables."""
+        seen_phones: Set[str] = set(pre_seen_phones or set())
+        all_rows: List[Dict[str, Any]] = []
+        valid_targets: List[Dict[str, Any]] = []
+        valid_preview: List[Dict[str, Any]] = []
+        invalid_rows: List[Dict[str, Any]] = []
+
+        for r in row_dicts:
+            row_num = int(r.get("row_number") or 0)
+            raw_name = str(r.get("user_name") or "").strip()
+            raw_phone = _coerce_phone_str(r.get("phone_number"))
+            raw_vars = r.get("excel_variables") if isinstance(r.get("excel_variables"), dict) else {}
+
+            def _serialize_raw_vars() -> Dict[str, Any]:
+                out: Dict[str, Any] = {}
+                for vd in excel_vars:
+                    k = vd["key"]
+                    val = raw_vars.get(k)
+                    if isinstance(val, datetime):
+                        out[k] = val.date().isoformat()
+                    elif isinstance(val, date):
+                        out[k] = val.isoformat()
+                    elif isinstance(val, (str, int, float, bool)):
+                        out[k] = val
+                    elif val is not None:
+                        out[k] = str(val)
+                return out
+
+            def _fail(
+                reason: str,
+                stage: str,
+                *,
+                phone_valid: bool = False,
+                phone_error: Optional[str] = None,
+                masked_phone: Optional[str] = None,
+                field_errors: Optional[Dict[str, str]] = None,
+            ) -> None:
+                invalid_rows.append(
+                    {
+                        "row_number": row_num,
+                        "employee_id": None,
+                        "user_name": raw_name or None,
+                        "phone_number": raw_phone or None,
+                        "reason": reason,
+                        "stage": stage,
+                    }
+                )
+                all_rows.append(
+                    {
+                        "row_number": row_num,
+                        "employee_id": None,
+                        "user_name": raw_name,
+                        "phone_number": raw_phone,
+                        "name": raw_name or None,
+                        "masked_phone": masked_phone or (raw_phone or None),
+                        "phone_valid": phone_valid,
+                        "phone_error": phone_error,
+                        "department_name": None,
+                        "excel_variables": _serialize_raw_vars(),
+                        "status": "invalid",
+                        "reason": reason,
+                        "stage": stage,
+                        "field_errors": field_errors or {},
+                    }
+                )
+
+            field_errs: Dict[str, str] = {}
+            reasons: List[str] = []
+            stage = "identity"
+
+            if not raw_name:
+                field_errs["user_name"] = "Missing user_name"
+                reasons.append("Missing user_name")
+
+            norm_phone, display_10, phone_err = validate_bulk_phone_10_digit(raw_phone)
+            if phone_err:
+                field_errs["phone_number"] = phone_err
+                reasons.append(phone_err)
+                if not raw_name:
+                    stage = "identity"
+                else:
+                    stage = "phone"
+            elif norm_phone in seen_phones:
+                dup_msg = "Duplicate phone_number in upload"
+                field_errs["phone_number"] = dup_msg
+                reasons.append(dup_msg)
+                stage = "duplicate"
+
+            excel_vals: Dict[str, Any] = {}
+            if excel_vars:
+                val_res = validate_campaign_input_variables(excel_vars, raw_vars)
+                if not val_res["is_valid"]:
+                    for e in val_res["errors"]:
+                        field_errs[e["field"]] = e["message"]
+                        reasons.append(e["message"])
+                    if not field_errs.get("user_name") and not field_errs.get("phone_number"):
+                        stage = "variable_validation"
+                else:
+                    excel_vals = val_res["validated_data"]
+
+            if reasons:
+                _fail(
+                    "; ".join(reasons),
+                    stage,
+                    phone_valid=norm_phone is not None,
+                    phone_error=phone_err,
+                    masked_phone=mask_phone_number(norm_phone) if norm_phone else (raw_phone or None),
+                    field_errors=field_errs,
+                )
+                continue
+
+            seen_phones.add(norm_phone)  # type: ignore[arg-type]
+            target_info: Dict[str, Any] = {
+                "user_id": None,
+                "name": raw_name,
+                "email": None,
+                "phone": norm_phone,
+                "department_id": None,
+                "department_name": None,
+                "sub_department_name": None,
+                "manager_id": None,
+            }
+            target_info["app_variables"] = self._build_app_variables(
+                excel_vars, target_info, company_id, excel_vars=excel_vals
+            )
+            valid_targets.append(target_info)
+            masked_ph = mask_phone_number(str(norm_phone))
+            preview_row = {
+                "row_number": row_num,
+                "employee_id": None,
+                "user_name": raw_name,
+                "phone_number": display_10,
+                "name": raw_name,
+                "masked_phone": masked_ph,
+                "phone_valid": True,
+                "phone_error": None,
+                "department_name": None,
+                "excel_variables": excel_vals,
+                "status": "valid",
+                "reason": None,
+                "stage": None,
+                "field_errors": {},
+            }
+            valid_preview.append(preview_row)
+            all_rows.append(preview_row)
+
+        return all_rows, valid_targets, valid_preview, invalid_rows
+
     @staticmethod
     def _build_locked_execution_row(
         *,
@@ -1749,9 +1945,10 @@ class VoiceSurveyService:
         user_id: str,
         target: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Build a deterministic voiceagent_call_executions row locked to (batch_id, employee_user_id)."""
+        """Build a deterministic voiceagent_call_executions row."""
         exec_id = str(uuid4())
-        user_identifier = f"lucid-call-{batch_id}-{target['user_id']}"
+        uid_part = target["user_id"] if target.get("user_id") else exec_id
+        user_identifier = f"lucid-call-{batch_id}-{uid_part}"
         app_vars = target.get("app_variables") or {}
         return {
             "id": exec_id,
@@ -1759,9 +1956,9 @@ class VoiceSurveyService:
             "outbound_campaign_id": camp_id,
             "sarvam_campaign_id": sarvam_campaign_id,
             "batch_id": batch_id,
-            "employee_user_id": target["user_id"],
-            "department_id": target["department_id"],
-            "department_name_snapshot": target["department_name"],
+            "employee_user_id": target.get("user_id"),
+            "department_id": target.get("department_id"),
+            "department_name_snapshot": target.get("department_name"),
             "initiated_by_user_id": user_id,
             "recipient_name": target["name"],
             "recipient_phone": target["phone"],
@@ -1900,22 +2097,22 @@ class VoiceSurveyService:
         is_developer: bool = False,
         req: ExcelRevalidateRequest,
     ) -> Dict[str, Any]:
-        """Revalidate a single edited Excel row against Lucid DB, manager scope, and campaign input_variables."""
+        """Revalidate a single edited Excel row against Lucid DB or bulk contact rules and campaign input_variables."""
         self._assert_can_initiate_calls(is_super_admin=is_super_admin, is_developer=is_developer)
-        camp, _agent_row, excel_vars = self._verify_campaign_for_company(
+        camp, _agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=req.campaign_id,
             user_id=user_id,
             is_developer=is_developer,
             is_company_admin=is_company_admin,
         )
-        if not excel_vars:
-            raise HTTPException(status_code=400, detail="This campaign has no active input variables.")
+        excel_vars = var_defs or []
 
         sarvam_campaign_id = str(camp.get("sarvam_campaign_id") or "").strip()
         batch: Optional[Dict[str, Any]] = None
         locked_execs: List[Dict[str, Any]] = []
         locked_emp_ids: Set[str] = set()
+        locked_phones: Set[str] = set()
 
         if req.batch_id:
             batch, locked_execs = self._load_pending_excel_batch(
@@ -1931,6 +2128,11 @@ class VoiceSurveyService:
                 for e in locked_execs
                 if e.get("employee_user_id")
             }
+            locked_phones = {
+                str(e.get("recipient_phone") or "").strip()
+                for e in locked_execs
+                if e.get("recipient_phone")
+            }
             req_eid = str(req.employee_id or "").strip()
             if req_eid and req_eid in locked_emp_ids:
                 raise HTTPException(
@@ -1945,26 +2147,47 @@ class VoiceSurveyService:
                     detail="Row is already validated and locked for this batch and cannot be modified.",
                 )
 
-        pre_seen = set(locked_emp_ids) | {
-            str(eid).strip()
-            for eid in req.existing_valid_employee_ids
-            if str(eid).strip()
-        }
-        all_rows, valid_targets, _vp, _ir = self._validate_excel_row_dicts(
-            company_id=company_id,
-            user_id=user_id,
-            is_developer=is_developer,
-            is_company_admin=is_company_admin,
-            excel_vars=excel_vars,
-            row_dicts=[
-                {
-                    "row_number": req.row_number,
-                    "employee_id": req.employee_id,
-                    "excel_variables": req.excel_variables,
-                }
-            ],
-            pre_seen_emp_ids=pre_seen,
-        )
+        is_bulk_contact = not req.employee_id and (req.user_name is not None or req.phone_number is not None or not locked_emp_ids)
+        if is_bulk_contact:
+            pre_seen_phones = set(locked_phones)
+            for p in req.existing_valid_phones:
+                norm_p, _, _ = validate_bulk_phone_10_digit(p)
+                if norm_p:
+                    pre_seen_phones.add(norm_p)
+            all_rows, valid_targets, _vp, _ir = self._validate_bulk_excel_rows(
+                company_id=company_id,
+                excel_vars=excel_vars,
+                row_dicts=[
+                    {
+                        "row_number": req.row_number,
+                        "user_name": req.user_name or "",
+                        "phone_number": req.phone_number or "",
+                        "excel_variables": req.excel_variables,
+                    }
+                ],
+                pre_seen_phones=pre_seen_phones,
+            )
+        else:
+            pre_seen = set(locked_emp_ids) | {
+                str(eid).strip()
+                for eid in req.existing_valid_employee_ids
+                if str(eid).strip()
+            }
+            all_rows, valid_targets, _vp, _ir = self._validate_excel_row_dicts(
+                company_id=company_id,
+                user_id=user_id,
+                is_developer=is_developer,
+                is_company_admin=is_company_admin,
+                excel_vars=excel_vars,
+                row_dicts=[
+                    {
+                        "row_number": req.row_number,
+                        "employee_id": req.employee_id,
+                        "excel_variables": req.excel_variables,
+                    }
+                ],
+                pre_seen_emp_ids=pre_seen,
+            )
         result_row = all_rows[0]
 
         if batch is not None:
@@ -2040,13 +2263,14 @@ class VoiceSurveyService:
             )
         _recent_survey_requests[dedupe_key] = now_m
 
-        camp, _agent_row, excel_vars = self._verify_campaign_for_company(
+        camp, _agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=req.campaign_id,
             user_id=user_id,
             is_developer=is_developer,
             is_company_admin=is_company_admin,
         )
+        excel_vars = var_defs or []
         camp_status = str(camp.get("campaign_status") or "unknown").lower()
         sarvam_campaign_id = str(camp.get("sarvam_campaign_id") or "").strip()
         if not sarvam_campaign_id or camp_status in _INELIGIBLE_COHORT_STATUSES:
@@ -2054,8 +2278,6 @@ class VoiceSurveyService:
                 status_code=400,
                 detail=f"Campaign '{camp.get('campaign_name')}' (status={camp_status}) is not eligible for cohort streaming.",
             )
-        if not excel_vars:
-            raise HTTPException(status_code=400, detail="This campaign has no active input variables.")
 
         if req.batch_id:
             batch, locked_execs = self._load_pending_excel_batch(
@@ -2071,37 +2293,42 @@ class VoiceSurveyService:
             if not locked_execs:
                 raise HTTPException(
                     status_code=400,
-                    detail="No valid employees remain in batch. Nothing was submitted to Sarvam.",
+                    detail="No valid recipients remain in batch. Nothing was submitted to Sarvam.",
                 )
 
-            # Re-verify persisted locked rows against latest public.users and latest outbound_campaigns.input_variables
-            persisted_row_dicts = [
-                {
-                    "row_number": idx + 1,
-                    "employee_id": ex.get("employee_user_id"),
-                    "excel_variables": {
-                        k: v
-                        for k, v in (ex.get("initial_agent_variables") or {}).items()
-                        if k not in ("name", "department")
-                    },
-                }
-                for idx, ex in enumerate(locked_execs)
-            ]
-            _all_rows, verified_targets, _vp, extra_invalid = self._validate_excel_row_dicts(
-                company_id=company_id,
-                user_id=user_id,
-                is_developer=is_developer,
-                is_company_admin=is_company_admin,
-                excel_vars=excel_vars,
-                row_dicts=persisted_row_dicts,
-            )
-            verified_by_uid = {t["user_id"]: t for t in verified_targets}
+            emp_execs = [ex for ex in locked_execs if ex.get("employee_user_id")]
+            bulk_execs = [ex for ex in locked_execs if not ex.get("employee_user_id")]
+
+            verified_by_uid: Dict[str, Dict[str, Any]] = {}
+            extra_invalid: List[Dict[str, Any]] = []
+            if emp_execs:
+                persisted_row_dicts = [
+                    {
+                        "row_number": idx + 1,
+                        "employee_id": ex.get("employee_user_id"),
+                        "excel_variables": {
+                            k: v
+                            for k, v in (ex.get("initial_agent_variables") or {}).items()
+                            if k not in ("name", "department")
+                        },
+                    }
+                    for idx, ex in enumerate(emp_execs)
+                ]
+                _all_rows, verified_targets, _vp, extra_invalid = self._validate_excel_row_dicts(
+                    company_id=company_id,
+                    user_id=user_id,
+                    is_developer=is_developer,
+                    is_company_admin=is_company_admin,
+                    excel_vars=excel_vars,
+                    row_dicts=persisted_row_dicts,
+                )
+                verified_by_uid = {t["user_id"]: t for t in verified_targets}
+
             execs_to_submit: List[Dict[str, Any]] = []
-            for ex in locked_execs:
+            for ex in emp_execs:
                 uid = str(ex.get("employee_user_id") or "")
                 vt = verified_by_uid.get(uid)
                 if vt:
-                    # Refresh authoritative name, phone, and app_variables from DB
                     supabase_admin.table("voiceagent_call_executions").update(
                         {
                             "recipient_name": vt["name"],
@@ -2119,10 +2346,43 @@ class VoiceSurveyService:
                         {"completion_status": "failed", "failure_reason": "Failed final server-side validation"}
                     ).eq("id", str(ex["id"])).execute()
 
+            if bulk_execs:
+                bulk_row_dicts = []
+                for idx, ex in enumerate(bulk_execs):
+                    raw_ph = str(ex.get("recipient_phone") or "")
+                    ten_digit = raw_ph[3:] if raw_ph.startswith("+91") and len(raw_ph) == 13 else raw_ph
+                    bulk_row_dicts.append(
+                        {
+                            "row_number": idx + 1,
+                            "user_name": ex.get("recipient_name") or "",
+                            "phone_number": ten_digit,
+                            "excel_variables": {
+                                k: v
+                                for k, v in (ex.get("initial_agent_variables") or {}).items()
+                                if k not in ("name", "department")
+                            },
+                        }
+                    )
+                _b_all, bulk_verified, _b_vp, bulk_invalid = self._validate_bulk_excel_rows(
+                    company_id=company_id,
+                    excel_vars=excel_vars,
+                    row_dicts=bulk_row_dicts,
+                )
+                extra_invalid.extend(bulk_invalid)
+                bulk_by_phone = {t["phone"]: t for t in bulk_verified}
+                for ex in bulk_execs:
+                    bt = bulk_by_phone.get(str(ex.get("recipient_phone") or ""))
+                    if bt:
+                        execs_to_submit.append(ex)
+                    else:
+                        supabase_admin.table("voiceagent_call_executions").update(
+                            {"completion_status": "failed", "failure_reason": "Failed final server-side validation"}
+                        ).eq("id", str(ex["id"])).execute()
+
             if not execs_to_submit:
                 raise HTTPException(
                     status_code=400,
-                    detail="No valid employees remain after final server validation. Nothing was submitted to Sarvam.",
+                    detail="No valid recipients remain after final server validation. Nothing was submitted to Sarvam.",
                 )
 
             existing_invalid = batch.get("invalid_rows") if isinstance(batch.get("invalid_rows"), list) else []
@@ -2146,27 +2406,44 @@ class VoiceSurveyService:
         if not req.rows:
             raise HTTPException(status_code=400, detail="No rows provided for submission.")
 
-        row_dicts = [
-            {
-                "row_number": r.row_number,
-                "employee_id": r.employee_id,
-                "excel_variables": r.excel_variables,
-            }
-            for r in req.rows
-        ]
-        _all_rows, valid_targets, _valid_preview, invalid_rows = self._validate_excel_row_dicts(
-            company_id=company_id,
-            user_id=user_id,
-            is_developer=is_developer,
-            is_company_admin=is_company_admin,
-            excel_vars=excel_vars,
-            row_dicts=row_dicts,
-        )
+        has_bulk_rows = any(not r.employee_id for r in req.rows)
+        if has_bulk_rows:
+            row_dicts = [
+                {
+                    "row_number": r.row_number,
+                    "user_name": r.user_name or "",
+                    "phone_number": r.phone_number or "",
+                    "excel_variables": r.excel_variables,
+                }
+                for r in req.rows
+            ]
+            _all_rows, valid_targets, _valid_preview, invalid_rows = self._validate_bulk_excel_rows(
+                company_id=company_id,
+                excel_vars=excel_vars,
+                row_dicts=row_dicts,
+            )
+        else:
+            row_dicts = [
+                {
+                    "row_number": r.row_number,
+                    "employee_id": r.employee_id,
+                    "excel_variables": r.excel_variables,
+                }
+                for r in req.rows
+            ]
+            _all_rows, valid_targets, _valid_preview, invalid_rows = self._validate_excel_row_dicts(
+                company_id=company_id,
+                user_id=user_id,
+                is_developer=is_developer,
+                is_company_admin=is_company_admin,
+                excel_vars=excel_vars,
+                row_dicts=row_dicts,
+            )
 
         if not valid_targets:
             raise HTTPException(
                 status_code=400,
-                detail="No valid employees remain after final server validation. Nothing was submitted to Sarvam.",
+                detail="No valid recipients remain after final server validation. Nothing was submitted to Sarvam.",
             )
 
         resolved_batch_name = (req.batch_name or "").strip() or (

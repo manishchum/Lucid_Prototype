@@ -34,6 +34,19 @@ export default function VoiceAgentsApp() {
                 <PhoneOutgoing className="w-4 h-4" /> Outbound Campaigns
               </button>
             )}
+            {canStartCalling && (
+              <button
+                type="button"
+                onClick={() => setSection('start_calling')}
+                className={`py-3 text-sm font-medium border-b-2 inline-flex items-center gap-2 transition-colors ${
+                  section === 'start_calling'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" /> AI Call Setup
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSection('call_logs')}
@@ -46,16 +59,6 @@ export default function VoiceAgentsApp() {
               <ListOrdered className="w-4 h-4" /> Call Logs
             </button>
           </div>
-
-          {canStartCalling && section !== 'start_calling' && (
-            <button
-              type="button"
-              onClick={() => setSection('start_calling')}
-              className="my-2 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors"
-            >
-              <Sparkles className="w-4 h-4" /> Start AI Calling
-            </button>
-          )}
         </div>
       </div>
 
