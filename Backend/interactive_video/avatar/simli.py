@@ -14,25 +14,39 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ai.cost_calculator import CostCalculator
+from ai.model_manager import ModelManager
+from ai.types import UsageLog
+from ai.usage_tracker import UsageTracker
 from interactive_video.avatar.base import render_avatar_overlay
 from interactive_video.composer import _FFMPEG
+from utils.db.ai_db import supabase
+
+AVATAR_FEATURE = "scorm_avatar_generation"
 
 
-def _key() -> str:
-    value = (os.getenv("SIMLI_API_KEY") or "").strip()
-    if not value:
-        raise RuntimeError("SIMLI_API_KEY is not configured")
-    return value
+def _provider_config():
+    model_config = ModelManager.get(AVATAR_FEATURE, use_cache=False)
+    provider = str(model_config.provider or "").strip().lower()
+    if provider != "simli":
+        raise RuntimeError(f"Unsupported SCORM avatar provider configured in DB: {provider}")
 
-
-def _face_id() -> str:
-    value = (os.getenv("SIMLI_FACE_ID") or "").strip()
-    if not value:
-        raise RuntimeError(
-            "SIMLI_FACE_ID is not configured. Create/select a Simli face and "
-            "add its faceId to Backend/.env."
-        )
-    return value
+    provider_row = (
+        supabase.table("ai_provider_config")
+        .select("api_env_name, settings")
+        .eq("provider_name", provider)
+        .maybe_single()
+        .execute()
+    ).data or {}
+    settings = provider_row.get("settings") or {}
+    api_env_name = provider_row.get("api_env_name") or "SIMLI_API_KEY"
+    api_key = (os.getenv(api_env_name) or "").strip()
+    face_id = str(settings.get("face_id") or "").strip()
+    if not api_key:
+        raise RuntimeError(f"{api_env_name} is not configured")
+    if not face_id:
+        raise RuntimeError("Simli face_id is not configured in ai_provider_config.settings")
+    return model_config, api_key, face_id
 
 
 def _pcm16k_mono(audio_path: str, output_path: str) -> str:
@@ -52,6 +66,7 @@ def _pcm16k_mono(audio_path: str, output_path: str) -> str:
 async def _render_simli(audio_path: str, output_path: str) -> str:
     try:
         from simli import SimliClient, SimliConfig
+        from simli.simli import SimliModels
         import av
     except ImportError as exc:
         raise RuntimeError(
@@ -64,13 +79,19 @@ async def _render_simli(audio_path: str, output_path: str) -> str:
         with open(raw_audio, "rb") as handle:
             audio = handle.read()
 
+        model_config, api_key, face_id = _provider_config()
+        try:
+            simli_model = SimliModels(str(model_config.model).lower())
+        except ValueError as exc:
+            raise RuntimeError(f"Unsupported Simli model configured in DB: {model_config.model}") from exc
         config = SimliConfig(
-            faceId=_face_id(),
+            faceId=face_id,
             maxSessionLength=int(os.getenv("SIMLI_MAX_SESSION_LENGTH", "600")),
             maxIdleTime=int(os.getenv("SIMLI_MAX_IDLE_TIME", "30")),
             audioInputFormat="pcm16",
+            model=simli_model,
         )
-        async with SimliClient(api_key=_key(), config=config) as connection:
+        async with SimliClient(api_key=api_key, config=config) as connection:
             video_task = asyncio.create_task(_collect_video_frames(connection))
             audio_task = asyncio.create_task(_collect_audio_frames(connection))
             await connection.send(audio)
@@ -151,3 +172,42 @@ def render_simli_segment(
         caption_cues=caption_cues,
         layout="side_by_side",
     )
+
+
+def log_simli_usage(
+    company_id: str,
+    user_id: str | None,
+    duration_seconds: float,
+    language: str,
+) -> None:
+    """Record Simli minutes using DB-configured unit pricing."""
+    try:
+        model_config = ModelManager.get(AVATAR_FEATURE, use_cache=False)
+        minutes = max(float(duration_seconds), 0.0) / 60.0
+        cost_usd = minutes * float(model_config.unit_cost_usd or 0.0)
+        cost_inr = cost_usd * float(CostCalculator.get_usd_to_inr_rate())
+        UsageTracker.log(UsageLog(
+            company_id=str(company_id),
+            user_id=str(user_id or "system"),
+            feature_id=model_config.feature_id,
+            provider=model_config.provider,
+            model=model_config.model,
+            route="/api/scorm-video",
+            prompt_version=1,
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+            cost_usd=round(cost_usd, 8),
+            cost_inr=round(cost_inr, 6),
+            latency_ms=0,
+            status="success",
+            usage_quantity=minutes,
+            usage_unit=model_config.usage_unit or "minutes",
+            duration_seconds=float(duration_seconds),
+        ))
+    except Exception:
+        # Usage logging must not destroy a successfully rendered SCORM asset.
+        import logging
+        logging.getLogger("interactive_video.avatar.simli").exception(
+            "Could not record Simli usage for %s/%s", company_id, language
+        )

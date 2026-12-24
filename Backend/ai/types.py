@@ -16,6 +16,8 @@ class ModelConfig:
     max_tokens: int | None = None
     input_cost_per_million: float = 0.0
     output_cost_per_million: float = 0.0
+    unit_cost_usd: float = 0.0
+    usage_unit: str | None = None
     priority: int = 1
     enabled: bool = True
 

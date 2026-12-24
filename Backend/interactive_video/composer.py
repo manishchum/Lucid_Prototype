@@ -17,7 +17,7 @@ import os
 import shutil
 import subprocess
 import logging
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFilter
 from fastapi.concurrency import run_in_threadpool
 
@@ -224,6 +224,7 @@ def concat_videos_sync(segment_video_paths: List[str], out_path: str) -> str:
 async def compose_course_videos(
     manifest: CourseManifest,
     output_dir: str,
+    include_all_languages: bool = False,
 ) -> CourseManifest:
     """
     Composes full MP4 videos for all segments and concatenates them into
@@ -238,8 +239,7 @@ async def compose_course_videos(
     os.makedirs(output_dir, exist_ok=True)
     logger.info(f"[Composer] Starting video composition for {len(manifest.segments)} segments...")
 
-    en_segment_videos: List[str] = []
-    hi_segment_videos: List[str] = []
+    segment_videos_by_language: Dict[str, List[str]] = {}
 
     for i, seg in enumerate(manifest.segments):
         seg_id = seg.id or f"seg_{i + 1}"
@@ -252,51 +252,37 @@ async def compose_course_videos(
         bg_plate_path = os.path.join(output_dir, f"bg_{seg_id}.png")
         await run_in_threadpool(render_background_plate, bg_plate_path, i)
 
-        # 1. Compose English segment
-        if seg.audio_en_path and os.path.exists(seg.audio_en_path):
-            en_dur = seg.duration_en or seg.duration or 30.0
-            out_en = os.path.join(output_dir, f"seg_{i+1:03d}_{seg_id}_en.mp4")
-            await run_in_threadpool(
-                compose_segment_sync,
-                bg_plate_path,
-                slide_path,
-                seg.audio_en_path,
-                out_en,
-                en_dur,
-            )
-            seg.video_en_path = out_en
-            en_segment_videos.append(out_en)
-            logger.info(f"[Composer] Segment {i + 1} EN video rendered: {out_en} ({en_dur:.1f}s)")
+        # Compose every language selected for the company. EN/HI aliases are
+        # retained for existing callers.
+        language_audio = (seg.audio_paths or {}) if include_all_languages else {}
+        if not language_audio:
+            language_audio = {"en": seg.audio_en_path, "hi": seg.audio_hi_path}
+        seg.video_paths = {}
+        for language, audio_path in language_audio.items():
+            if not audio_path or not os.path.exists(audio_path):
+                continue
+            duration = (seg.duration_by_language or {}).get(language) or seg.duration or 30.0
+            out_path = os.path.join(output_dir, f"seg_{i+1:03d}_{seg_id}_{language}.mp4")
+            await run_in_threadpool(compose_segment_sync, bg_plate_path, slide_path, audio_path, out_path, duration)
+            seg.video_paths[language] = out_path
+            segment_videos_by_language.setdefault(language, []).append(out_path)
+            if language == "en":
+                seg.video_en_path = out_path
+            elif language == "hi":
+                seg.video_hi_path = out_path
+            logger.info("[Composer] Segment %d %s video rendered: %s (%.1fs)", i + 1, language, out_path, duration)
 
-        # 2. Compose Hinglish segment (if available)
-        if seg.audio_hi_path and os.path.exists(seg.audio_hi_path):
-            hi_dur = seg.duration_hi or seg.duration or 30.0
-            out_hi = os.path.join(output_dir, f"seg_{i+1:03d}_{seg_id}_hi.mp4")
-            await run_in_threadpool(
-                compose_segment_sync,
-                bg_plate_path,
-                slide_path,
-                seg.audio_hi_path,
-                out_hi,
-                hi_dur,
-            )
-            seg.video_hi_path = out_hi
-            hi_segment_videos.append(out_hi)
-            logger.info(f"[Composer] Segment {i + 1} HI video rendered: {out_hi} ({hi_dur:.1f}s)")
-
-    # 3. Concatenate final English video
-    if en_segment_videos:
-        final_en = os.path.join(output_dir, "final_en.mp4")
-        logger.info(f"[Composer] Concatenating {len(en_segment_videos)} segments into {final_en}...")
-        await run_in_threadpool(concat_videos_sync, en_segment_videos, final_en)
-        manifest.final_video_en_path = final_en
-
-    # 4. Concatenate final Hinglish video
-    if hi_segment_videos:
-        final_hi = os.path.join(output_dir, "final_hinglish.mp4")
-        logger.info(f"[Composer] Concatenating {len(hi_segment_videos)} segments into {final_hi}...")
-        await run_in_threadpool(concat_videos_sync, hi_segment_videos, final_hi)
-        manifest.final_video_hi_path = final_hi
+    # Concatenate one final video per selected language.
+    manifest.final_video_paths = {}
+    for language, segment_paths in segment_videos_by_language.items():
+        final_path = os.path.join(output_dir, f"final_{language}.mp4")
+        logger.info("[Composer] Concatenating %d %s segments into %s...", len(segment_paths), language, final_path)
+        await run_in_threadpool(concat_videos_sync, segment_paths, final_path)
+        manifest.final_video_paths[language] = final_path
+        if language == "en":
+            manifest.final_video_en_path = final_path
+        elif language == "hi":
+            manifest.final_video_hi_path = final_path
 
     logger.info("[Composer] Course video composition completed successfully.")
     return manifest

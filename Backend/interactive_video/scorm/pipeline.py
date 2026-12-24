@@ -14,13 +14,13 @@ from interactive_video.avatar import render_avatar_overlay, resolve_avatar_asset
 # HeyGen is intentionally retained for a future paid-provider switch, but is
 # disabled while the project uses Simli credits.
 # from interactive_video.avatar.heygen import render_heygen_segment
-from interactive_video.avatar.simli import render_simli_segment
+from interactive_video.avatar.simli import log_simli_usage, render_simli_segment
 from interactive_video.document_parser import parse_document_context
 from interactive_video.planner import generate_course_manifest
 from interactive_video.slide_renderer import render_course_slides_async
 from interactive_video.voice_generator import synthesize_course_audio
-from interactive_video.composer import compose_course_videos
-from interactive_video.publisher import ensure_bucket_exists_sync
+from interactive_video.composer import compose_course_videos, concat_videos_sync
+from interactive_video.publisher import ensure_bucket_exists_sync, upload_file_sync
 from interactive_video.models import CourseManifest
 from interactive_video.scorm.package_builder import build_scorm_package
 from utils.supabase_client import supabase_admin
@@ -89,9 +89,19 @@ async def run_scorm_pipeline(
         _update_job(job_id, "rendering_slides", 30)
         manifest = await render_course_slides_async(manifest, context, output_dir=os.path.join(tmp_dir, "slides"), enable_usage_logging=True)
         _update_job(job_id, "synthesizing_voice", 45)
-        manifest = await synthesize_course_audio(manifest, context, output_dir=os.path.join(tmp_dir, "audio"), enable_usage_logging=True)
+        manifest = await synthesize_course_audio(
+            manifest,
+            context,
+            output_dir=os.path.join(tmp_dir, "audio"),
+            enable_usage_logging=True,
+            include_all_languages=True,
+        )
         _update_job(job_id, "composing_video", 60)
-        manifest = await compose_course_videos(manifest, output_dir=os.path.join(tmp_dir, "video"))
+        manifest = await compose_course_videos(
+            manifest,
+            output_dir=os.path.join(tmp_dir, "video"),
+            include_all_languages=True,
+        )
 
         _update_job(job_id, "rendering_avatar", 70)
         if avatar_mode == "heygen_avatar":
@@ -102,22 +112,25 @@ async def run_scorm_pipeline(
             avatar_mode = "simli_avatar"
         if avatar_mode == "simli_avatar":
             for segment in manifest.segments:
-                if segment.video_en_path and segment.audio_en_path and os.path.exists(segment.video_en_path) and os.path.exists(segment.audio_en_path):
-                    output = os.path.join(tmp_dir, "video", f"{segment.id}_simli_en.mp4")
+                for language, base_video in list((segment.video_paths or {}).items()):
+                    audio_path = (segment.audio_paths or {}).get(language)
+                    if not base_video or not audio_path or not os.path.exists(base_video) or not os.path.exists(audio_path):
+                        continue
+                    output = os.path.join(tmp_dir, "video", f"{segment.id}_simli_{language}.mp4")
+                    cues = (segment.subtitle_cues_by_language or {}).get(language, [])
+                    await run_in_threadpool(render_simli_segment, base_video, audio_path, output, cues)
                     await run_in_threadpool(
-                        render_simli_segment,
-                        segment.video_en_path, segment.audio_en_path, output,
-                        segment.subtitles_en,
+                        log_simli_usage,
+                        context.company_id,
+                        context.uploaded_by,
+                        (segment.duration_by_language or {}).get(language, segment.duration),
+                        language,
                     )
-                    segment.video_en_path = output
-                if segment.video_hi_path and segment.audio_hi_path and os.path.exists(segment.video_hi_path) and os.path.exists(segment.audio_hi_path):
-                    output = os.path.join(tmp_dir, "video", f"{segment.id}_simli_hi.mp4")
-                    await run_in_threadpool(
-                        render_simli_segment,
-                        segment.video_hi_path, segment.audio_hi_path, output,
-                        segment.subtitles_hi,
-                    )
-                    segment.video_hi_path = output
+                    segment.video_paths[language] = output
+                    if language == "en":
+                        segment.video_en_path = output
+                    elif language == "hi":
+                        segment.video_hi_path = output
         elif avatar_mode != "none":
             avatar_asset = resolve_avatar_asset()
             if not avatar_asset:
@@ -126,20 +139,49 @@ async def run_scorm_pipeline(
                     "or include Frontend/app/employee/avatar/Instructor.png."
                 )
             for segment in manifest.segments:
-                if segment.video_en_path and os.path.exists(segment.video_en_path):
-                    output = os.path.join(tmp_dir, "video", f"{segment.id}_avatar_en.mp4")
-                    render_avatar_overlay(segment.video_en_path, output, avatar_asset)
-                    segment.video_en_path = output
-                if segment.video_hi_path and os.path.exists(segment.video_hi_path):
-                    output = os.path.join(tmp_dir, "video", f"{segment.id}_avatar_hi.mp4")
-                    render_avatar_overlay(segment.video_hi_path, output, avatar_asset)
-                    segment.video_hi_path = output
+                for language, base_video in list((segment.video_paths or {}).items()):
+                    if not base_video or not os.path.exists(base_video):
+                        continue
+                    output = os.path.join(tmp_dir, "video", f"{segment.id}_avatar_{language}.mp4")
+                    render_avatar_overlay(base_video, output, avatar_asset)
+                    segment.video_paths[language] = output
+                    if language == "en":
+                        segment.video_en_path = output
+                    elif language == "hi":
+                        segment.video_hi_path = output
+
+        # Build and publish language-specific avatar videos. Only EN and HI
+        # update legacy processed_modules columns; other languages remain in
+        # the SCORM manifest/assets until dedicated columns are introduced.
+        language_segments: dict[str, list[str]] = {}
+        for segment in manifest.segments:
+            for language, video_path in (segment.video_paths or {}).items():
+                if video_path and os.path.exists(video_path):
+                    language_segments.setdefault(language, []).append(video_path)
+        manifest.final_video_paths = {}
+        language_urls: dict[str, str] = {}
+        for language, paths in language_segments.items():
+            final_path = os.path.join(tmp_dir, "video", f"final_{language}.mp4")
+            await run_in_threadpool(concat_videos_sync, paths, final_path)
+            manifest.final_video_paths[language] = final_path
+            if language == "en":
+                manifest.final_video_en_path = final_path
+            elif language == "hi":
+                manifest.final_video_hi_path = final_path
 
         _update_job(job_id, "building_package", 82)
         package_path = await run_in_threadpool(build_scorm_package, manifest, tmp_dir)
         _update_job(job_id, "publishing_package", 92)
         await run_in_threadpool(ensure_bucket_exists_sync)
         package_url = await run_in_threadpool(_upload_package, package_path, processed_module_id, manifest.course_id)
+        for language, final_path in manifest.final_video_paths.items():
+            language_urls[language] = await run_in_threadpool(
+                upload_file_sync,
+                final_path,
+                f"{processed_module_id}/scorm/{manifest.course_id}_{language}.mp4",
+            )
+        manifest.video_url = language_urls.get("en")
+        manifest.video_url_hinglish = language_urls.get("hi")
         manifest.scorm_package_path = package_path
         manifest.scorm_package_url = package_url
 
@@ -163,12 +205,20 @@ async def run_scorm_pipeline(
             "scorm_package_url": package_url,
             "scorm_generated_at": now,
         }
+        if language_urls.get("en"):
+            module_update.update({"video_url": language_urls["en"], "video_status": "completed", "video_generated_at": now})
+        if language_urls.get("hi"):
+            module_update["video_url_hinglish"] = language_urls["hi"]
         if package_id:
             module_update["scorm_package_id"] = package_id
         supabase_admin.table("processed_modules").update(module_update).eq("processed_module_id", processed_module_id).execute()
         supabase_admin.table("scorm_video_jobs").update({
             "status": "completed", "progress": 100, "current_stage": "completed",
-            "job_metadata": {"package_url": package_url, "course_id": manifest.course_id},
+            "job_metadata": {
+                "package_url": package_url,
+                "course_id": manifest.course_id,
+                "language_video_urls": language_urls,
+            },
             "updated_at": now,
         }).eq("id", job_id).execute()
         return True

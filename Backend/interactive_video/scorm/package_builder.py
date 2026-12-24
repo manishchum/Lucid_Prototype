@@ -57,14 +57,16 @@ def _runtime() -> str:
 def _html(course: Dict[str, Any]) -> str:
     return r'''<!doctype html>
 <html><head><meta charset="utf-8"><title>''' + escape(course.get("title", "Lucid Course")) + r'''</title>
-<style>body{font-family:Arial,sans-serif;background:#0f172a;color:#fff;margin:0}main{max-width:1100px;margin:auto;padding:24px}video{width:100%;background:#000;border-radius:12px}.actions{display:flex;gap:8px;margin:12px 0}button{padding:10px 16px;border:0;border-radius:8px;cursor:pointer}#quiz{background:#1e293b;padding:16px;border-radius:12px;margin-top:16px}</style>
-</head><body><main><h1 id="title"></h1><video id="player" controls></video><div class="actions"><button id="back">Previous</button><button id="next">Next</button><button id="complete">Complete</button></div><div id="quiz"></div></main>
+<style>body{font-family:Arial,sans-serif;background:#0f172a;color:#fff;margin:0}main{max-width:1100px;margin:auto;padding:24px}video{width:100%;background:#000;border-radius:12px}.toolbar{display:flex;gap:8px;align-items:center;margin:12px 0}.actions{display:flex;gap:8px}button,select{padding:10px 16px;border:0;border-radius:8px;cursor:pointer}#quiz{background:#1e293b;padding:16px;border-radius:12px;margin-top:16px}</style>
+</head><body><main><h1 id="title"></h1><div class="toolbar"><label for="language">Language:</label><select id="language"></select></div><video id="player" controls></video><div class="actions"><button id="back">Previous</button><button id="next">Next</button><button id="complete">Complete</button></div><div id="quiz"></div></main>
 <script src="runtime.js"></script><script>
 (async function(){
   var course = await fetch('course.json').then(function(r){return r.json()});
-  var title=document.getElementById('title'), player=document.getElementById('player'), quiz=document.getElementById('quiz'), i=0;
+  var title=document.getElementById('title'), player=document.getElementById('player'), quiz=document.getElementById('quiz'), language=document.getElementById('language'), i=0;
   title.textContent=course.title;
-  function show(){var seg=course.segments[i]; player.src=seg.video_url_en || seg.video_url_hi || ''; quiz.innerHTML=''; if(seg.quiz && seg.quiz.questions){var q=seg.quiz.questions[0]; quiz.innerHTML='<h3>'+q.text+'</h3>'+q.options.map(function(o,n){return '<label><input type="radio" name="q" value="'+n+'"> '+o+'</label><br>'}).join('');} window.LucidScorm.save({location:i});}
+  (course.languages || ['en']).forEach(function(code){var option=document.createElement('option'); option.value=code; option.textContent=code === 'en' ? 'English' : (code === 'hi' ? 'Hindi' : code.toUpperCase()); language.appendChild(option);});
+  function show(){var seg=course.segments[i], code=language.value || 'en'; player.src=seg['video_url_'+code] || ''; quiz.innerHTML=''; if(seg.quiz && seg.quiz.questions){var q=seg.quiz.questions[0]; quiz.innerHTML='<h3>'+q.text+'</h3>'+q.options.map(function(o,n){return '<label><input type="radio" name="q" value="'+n+'"> '+o+'</label><br/>'}).join('');} window.LucidScorm.save({location:i});}
+  language.onchange=show;
   document.getElementById('back').onclick=function(){i=Math.max(0,i-1);show()}; document.getElementById('next').onclick=function(){i=Math.min(course.segments.length-1,i+1);show()};
   document.getElementById('complete').onclick=function(){window.LucidScorm.complete(1); alert('Course completed')}; window.LucidScorm.init(); show();
 })();</script></body></html>'''
@@ -88,17 +90,22 @@ def build_scorm_package(manifest: CourseManifest, output_dir: str) -> str:
     course = manifest.model_dump(mode="json")
     package_segments = []
     asset_names = []
+    languages = set()
     for segment in manifest.segments:
         copied = dict(segment.model_dump(mode="json"))
-        for lang, field in (("en", "video_en_path"), ("hi", "video_hi_path")):
-            source = getattr(segment, field, None)
+        paths = dict(getattr(segment, "video_paths", {}) or {})
+        if not paths:
+            paths = {"en": segment.video_en_path, "hi": segment.video_hi_path}
+        for lang, source in paths.items():
             if source and os.path.exists(source):
                 name = f"{segment.id}_{lang}.mp4"
                 shutil.copyfile(source, assets / name)
                 copied[f"video_url_{lang}"] = f"assets/{name}"
+                languages.add(lang)
                 asset_names.append(name)
         package_segments.append(copied)
     course["segments"] = package_segments
+    course["languages"] = sorted(languages) or ["en"]
     (root / "course.json").write_text(json.dumps(course, ensure_ascii=False), encoding="utf-8")
     (root / "index.html").write_text(_html(course), encoding="utf-8")
     (root / "runtime.js").write_text(_runtime(), encoding="utf-8")

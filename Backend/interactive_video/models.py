@@ -98,6 +98,12 @@ class Segment(BaseModel):
     duration_hi: float = 0.0
     subtitles_en: List[SubtitleCue] = []
     subtitles_hi: List[SubtitleCue] = []
+    # Generic language maps. The legacy EN/HI fields remain the compatibility
+    # contract for existing interactive-video code and processed_modules.
+    audio_paths: Dict[str, str] = {}
+    video_paths: Dict[str, str] = {}
+    subtitle_cues_by_language: Dict[str, List[SubtitleCue]] = {}
+    duration_by_language: Dict[str, float] = {}
     duration: float = 0.0          # seconds
 
     # Slide content (rendered to video)
@@ -137,6 +143,7 @@ class CourseManifest(BaseModel):
     final_video_hi_path: Optional[str] = None
     video_url: Optional[str] = None
     video_url_hinglish: Optional[str] = None
+    final_video_paths: Dict[str, str] = {}
     created_at: Optional[str] = None
     scorm_version: Optional[str] = "1.2"
     scorm_package_path: Optional[str] = None

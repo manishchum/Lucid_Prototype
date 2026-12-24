@@ -36,9 +36,10 @@ from dotenv import load_dotenv
 from fastapi.concurrency import run_in_threadpool
 from google.cloud import texttospeech
 
+from ai.ai_gateway import AI
 from ai.cost_calculator import CostCalculator
 from ai.model_manager import ModelManager
-from ai.types import UsageLog
+from ai.types import AIRequest, UsageLog
 from ai.usage_tracker import UsageTracker
 from interactive_video.models import CourseManifest, ParsedDocumentContext, Segment, SubtitleCue
 
@@ -70,22 +71,40 @@ except Exception as _exc:
 # TTS Voice Profiles
 # ---------------------------------------------------------------------------
 
+LANGUAGE_ALIASES = {
+    "english": "en", "en-us": "en", "en-in": "en",
+    "hindi": "hi", "hinglish": "hi", "hi-in": "hi",
+    "german": "de", "russian": "ru", "french": "fr",
+    "italian": "it", "spanish": "es", "polish": "pl",
+    "ukrainian": "uk", "ukraine": "uk", "romanian": "ro",
+    "dutch": "nl", "bengali": "bn", "tamil": "ta",
+    "telugu": "te", "marathi": "mr", "kannada": "kn",
+    "punjabi": "pa", "gujarati": "gu", "urdu": "ur", "odia": "or",
+}
+
+LANGUAGE_LOCALES = {
+    "en": "en-IN", "hi": "hi-IN", "de": "de-DE", "ru": "ru-RU",
+    "fr": "fr-FR", "it": "it-IT", "es": "es-ES", "pl": "pl-PL",
+    "uk": "uk-UA", "ro": "ro-RO", "nl": "nl-NL", "bn": "bn-IN",
+    "ta": "ta-IN", "te": "te-IN", "mr": "mr-IN", "kn": "kn-IN",
+    "pa": "pa-IN", "gu": "gu-IN", "ur": "ur-IN", "or": "or-IN",
+}
+
+LANGUAGE_NAMES = {
+    "en": "English", "hi": "Hindi", "de": "German", "ru": "Russian",
+    "fr": "French", "it": "Italian", "es": "Spanish", "pl": "Polish",
+    "uk": "Ukrainian", "ro": "Romanian", "nl": "Dutch", "bn": "Bengali",
+    "ta": "Tamil", "te": "Telugu", "mr": "Marathi", "kn": "Kannada",
+    "pa": "Punjabi", "gu": "Gujarati", "ur": "Urdu", "or": "Odia",
+}
+
 VOICE_CONFIGS: Dict[str, Dict[str, str]] = {
-    "en": {
-        "language_code": "en-IN",
-        "name": "en-IN-Chirp3-HD-Callirrhoe",
-        "fallback_name": "en-IN-Neural2-A",
-    },
-    "hi": {
-        "language_code": "hi-IN",
-        "name": "hi-IN-Chirp3-HD-Callirrhoe",
-        "fallback_name": "hi-IN-Neural2-A",
-    },
-    "hinglish": {
-        "language_code": "hi-IN",
-        "name": "hi-IN-Chirp3-HD-Callirrhoe",
-        "fallback_name": "hi-IN-Neural2-A",
-    },
+    code: {
+        "language_code": locale,
+        "name": f"{locale}-Chirp3-HD-Callirrhoe",
+        "fallback_name": f"{locale}-Neural2-A",
+    }
+    for code, locale in LANGUAGE_LOCALES.items()
 }
 
 _TTS_CLIENT: Optional[texttospeech.TextToSpeechClient] = None
@@ -302,22 +321,39 @@ def synthesize_text_to_mp3(
 
 def resolve_allowed_languages(subscription_addons: Optional[List[str]]) -> Set[str]:
     """
-    Checks company subscription_addons for allowed languages.
-    Always includes English ('en'), and includes Hinglish ('hi') by default
-    unless explicitly disabled.
+    Reads language codes/names saved by Company Access in subscription_addons.
+    The existing default remains EN + HI only when no language is configured.
     """
-    allowed = {"en", "hi"}
-    if not subscription_addons:
-        return allowed
+    selected = set()
+    for raw in subscription_addons or []:
+        value = str(raw or "").strip().lower().replace("_", "-")
+        code = LANGUAGE_ALIASES.get(value, value)
+        if code in LANGUAGE_LOCALES:
+            selected.add(code)
+    return selected or {"en", "hi"}
 
-    normalized = {str(a).strip().lower() for a in subscription_addons if a}
 
-    # If specific language restrictions exist
-    has_hinglish = any(k in normalized for k in ("hi", "hinglish", "hindi", "lucid_studio_video_interactive", "lucid_studio_video"))
-    if has_hinglish:
-        allowed.add("hi")
-
-    return allowed
+async def _translate_script(script: str, language: str, ctx: ParsedDocumentContext) -> str:
+    if not script or language == "en":
+        return script
+    response = await AI.execute(AIRequest(
+        feature="video_script_translation",
+        company_id=str(ctx.company_id or "system"),
+        user_id=str(ctx.uploaded_by or "system"),
+        route=ROUTE,
+        prompt_type="default",
+        variables={"languageName": LANGUAGE_NAMES.get(language, language), "script": script},
+        response_format="text",
+    ))
+    translated = str(response.content or "").strip()
+    if translated.startswith("{"):
+        try:
+            translated = str(json.loads(translated).get("translation", "")).strip()
+        except Exception:
+            pass
+    if not translated:
+        raise RuntimeError(f"Translation returned empty text for language '{language}'")
+    return translated
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +365,7 @@ async def synthesize_course_audio(
     ctx: ParsedDocumentContext,
     output_dir: Optional[str] = None,
     enable_usage_logging: bool = False,
+    include_all_languages: bool = False,
 ) -> CourseManifest:
     """
     Day 6 Milestone: Synthesizes multi-language narration audio (EN + Hinglish)
@@ -348,7 +385,7 @@ async def synthesize_course_audio(
         output_dir = tempfile.mkdtemp(prefix=f"audio_{manifest.processed_module_id[:8]}_")
     os.makedirs(output_dir, exist_ok=True)
 
-    allowed_langs = resolve_allowed_languages(ctx.subscription_addons)
+    allowed_langs = resolve_allowed_languages(ctx.subscription_addons) if include_all_languages else {"en", "hi"}
     logger.info(
         "[VoiceGenerator] Synthesizing audio for '%s' (%d segments, allowed_langs=%s) into %s",
         manifest.title,
@@ -371,39 +408,41 @@ async def synthesize_course_audio(
     total_characters_synthesized = 0
     start_time = time.time()
 
-    # 2. Synthesize each segment
+    # 2. Synthesize each selected language for every segment
     for i, seg in enumerate(manifest.segments):
         seg_id = seg.id
         script_en = seg.script_en or seg.title
         script_hi = seg.script_hi or script_en
+        seg.audio_paths = {}
+        seg.subtitle_cues_by_language = {}
+        seg.duration_by_language = {}
 
-        dur_en = 0.0
-        dur_hi = 0.0
+        for language in sorted(allowed_langs):
+            if language == "en":
+                script = script_en
+            elif language == "hi":
+                script = script_hi
+            else:
+                script = await _translate_script(script_en, language, ctx)
 
-        # English Track
-        if "en" in allowed_langs:
-            out_en = os.path.join(output_dir, f"audio_en_{i + 1:03d}_{seg_id}.mp3")
-            chars = await run_in_threadpool(synthesize_text_to_mp3, script_en, out_en, "en")
+            out_audio = os.path.join(output_dir, f"audio_{language}_{i + 1:03d}_{seg_id}.mp3")
+            chars = await run_in_threadpool(synthesize_text_to_mp3, script, out_audio, language)
             total_characters_synthesized += chars
-            dur_en = await run_in_threadpool(get_audio_duration, out_en)
-            seg.audio_en_path = out_en
-            seg.duration_en = dur_en
-            seg.subtitles_en = build_subtitle_cues(script_en, dur_en)
-            logger.info("[VoiceGenerator] Segment %d EN audio: %.2fs (%d chars)", i + 1, dur_en, chars)
+            duration = await run_in_threadpool(get_audio_duration, out_audio)
+            cues = build_subtitle_cues(script, duration)
+            seg.audio_paths[language] = out_audio
+            seg.subtitle_cues_by_language[language] = cues
+            seg.duration_by_language[language] = duration
 
-        # Hinglish Track
-        if "hi" in allowed_langs or "hinglish" in allowed_langs:
-            out_hi = os.path.join(output_dir, f"audio_hi_{i + 1:03d}_{seg_id}.mp3")
-            chars = await run_in_threadpool(synthesize_text_to_mp3, script_hi, out_hi, "hi")
-            total_characters_synthesized += chars
-            dur_hi = await run_in_threadpool(get_audio_duration, out_hi)
-            seg.audio_hi_path = out_hi
-            seg.duration_hi = dur_hi
-            seg.subtitles_hi = build_subtitle_cues(script_hi, dur_hi)
-            logger.info("[VoiceGenerator] Segment %d HI audio: %.2fs (%d chars)", i + 1, dur_hi, chars)
+            # Preserve the existing fields used by current interactive video
+            # and processed_modules consumers.
+            if language == "en":
+                seg.audio_en_path, seg.duration_en, seg.subtitles_en = out_audio, duration, cues
+            elif language == "hi":
+                seg.audio_hi_path, seg.duration_hi, seg.subtitles_hi = out_audio, duration, cues
+            logger.info("[VoiceGenerator] Segment %d %s audio: %.2fs (%d chars)", i + 1, language, duration, chars)
 
-        # Keep segment duration synchronized (max of both tracks, at least 5s)
-        seg.duration = max(dur_en, dur_hi, 5.0)
+        seg.duration = max(seg.duration_by_language.values(), default=5.0)
 
     # 3. Update CourseManifest estimated duration
     total_sec = sum(s.duration for s in manifest.segments)

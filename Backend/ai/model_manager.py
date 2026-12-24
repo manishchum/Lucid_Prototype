@@ -72,6 +72,8 @@ class ModelManager:
                 "output_cost_per_million",
                 0.0
             ),
+            unit_cost_usd=model.get("unit_cost_usd", 0.0),
+            usage_unit=model.get("usage_unit"),
             priority=model.get("priority", 1),
             enabled=model.get("enabled", True),
         )
