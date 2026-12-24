@@ -793,7 +793,6 @@ export const VoiceCallLogsView: React.FC = () => {
               <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">Interaction Report Detail</h2>
-                  <p className="text-xs font-mono text-slate-500 mt-0.5">{modalDetail.interaction_id}</p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -821,7 +820,6 @@ export const VoiceCallLogsView: React.FC = () => {
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-slate-700">
                     <div><span className="text-slate-500">User Name: </span>{selectedRow.userName}</div>
                     <div><span className="text-slate-500">Phone: </span><span className="font-mono">{selectedRow.userContact}</span></div>
-                    <div><span className="text-slate-500">Agent: </span>{modalDetail.agent_name}</div>
                     <div><span className="text-slate-500">Direction: </span><span className="capitalize">{modalDetail.direction}</span></div>
                     <div><span className="text-slate-500">Date/Time: </span>{formatDateTime(modalDetail.created_at)}</div>
                     <div><span className="text-slate-500">Duration: </span>{formatDuration(modalDetail.duration_seconds)}</div>

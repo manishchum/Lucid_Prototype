@@ -591,7 +591,6 @@ export default function VoiceAgentReports() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">Interaction Report Detail</h2>
-                {detail && <p className="text-xs font-mono text-slate-500 mt-0.5">{detail.interaction_id}</p>}
               </div>
               <div className="flex items-center gap-2">
                 {detail && (
@@ -631,7 +630,6 @@ export default function VoiceAgentReports() {
                 <section className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
                   <div className="font-semibold text-slate-900 text-sm">1. Call Information</div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-slate-700">
-                    <div><span className="text-slate-500">Agent: </span>{detail.agent_name}</div>
                     <div><span className="text-slate-500">Direction: </span><span className="capitalize">{detail.direction}</span></div>
                     <div><span className="text-slate-500">Date/Time: </span>{formatDateTime(detail.created_at)}</div>
                     <div><span className="text-slate-500">Duration: </span>{formatDuration(detail.duration_seconds)}</div>

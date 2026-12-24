@@ -147,8 +147,6 @@ export function downloadVoiceInteractionPdf(
     body: [
       ['User Name', scrubPiiText(resolvedUserName)],
       ['Phone Number (Masked)', resolvedMaskedPhone],
-      ['Interaction ID', detail.interaction_id],
-      ['Voice Agent', detail.agent_name],
       ['Call Direction', detail.direction === 'inbound' ? 'Inbound' : 'Outbound'],
       ['Call Date & Time', formatDateTime(detail.created_at)],
       ['Call Duration', formatDuration(detail.duration_seconds)],
