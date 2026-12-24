@@ -1,20 +1,27 @@
 "use client";
 
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  Bot,
   Calendar,
   Clock,
-  Link2,
-  Link2Off,
-  Phone,
+  Edit3,
+  Loader2,
+  MessageSquare,
   RefreshCw,
-  Settings,
   AlertCircle,
-  Users,
-  Code2,
+  Save,
+  Trash2,
+  X,
 } from 'lucide-react';
+import { useAuth } from '@/contexts/auth-context';
+import {
+  deleteCampaignScenario,
+  fetchCampaignScenario,
+  saveCampaignScenario,
+  type VoiceScenarioRecord,
+  type VoiceScenarioUpsertInput,
+} from '@/lib/voice/experience-api';
 import type { OutboundCampaignDetail } from '@/types/outbound-campaigns';
 
 interface OutboundCampaignDetailViewProps {
@@ -32,6 +39,48 @@ function formatTimestamp(ts: string | null): string {
   return d.toLocaleString();
 }
 
+function formatRetryLabel(key: string): string {
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function renderRetryRows(retryConfig: Record<string, unknown>) {
+  const retryOn = retryConfig.retry_on;
+  const rows: Array<{ label: string; value: string }> = [];
+  const hiddenKeys = new Set([
+    'retry_on',
+    'retry_interval_minutes',
+    'prioritize_fewer_retries',
+    'provider_error',
+  ]);
+
+  if (retryOn && typeof retryOn === 'object' && !Array.isArray(retryOn)) {
+    for (const [condition, cfg] of Object.entries(retryOn as Record<string, unknown>)) {
+      if (condition.toLowerCase().includes('provider')) continue;
+      if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+        const obj = cfg as Record<string, unknown>;
+        const enabled = obj.enabled === true;
+        const details: string[] = [enabled ? 'Enabled' : 'Disabled'];
+        if (enabled && obj.max_retries != null) details.push(`Max retries: ${obj.max_retries}`);
+        rows.push({ label: formatRetryLabel(condition), value: details.join(' · ') });
+      } else {
+        rows.push({ label: formatRetryLabel(condition), value: String(cfg ?? '—') });
+      }
+    }
+  }
+
+  for (const [k, v] of Object.entries(retryConfig)) {
+    if (hiddenKeys.has(k.toLowerCase()) || k.toLowerCase().includes('provider')) continue;
+    if (v === null || v === undefined) continue;
+    if (typeof v !== 'object') {
+      rows.push({ label: formatRetryLabel(k), value: String(v) });
+    }
+  }
+
+  return rows;
+}
+
 export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProps> = ({
   campaign,
   loading,
@@ -39,9 +88,91 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
   onBack,
   onRetry,
 }) => {
+  const { isDeveloper } = useAuth();
+  const [scenario, setScenario] = useState<VoiceScenarioRecord | null>(null);
+  const [scenarioLoading, setScenarioLoading] = useState<boolean>(false);
+  const [editingScenario, setEditingScenario] = useState<boolean>(false);
+  const [savingScenario, setSavingScenario] = useState<boolean>(false);
+  const [deletingScenario, setDeletingScenario] = useState<boolean>(false);
+  const [scenarioError, setScenarioError] = useState<string | null>(null);
+  const [draftScenario, setDraftScenario] = useState<VoiceScenarioUpsertInput | null>(null);
+
+  const loadScenario = useCallback(async (cid: string) => {
+    setScenarioLoading(true);
+    setScenarioError(null);
+    try {
+      const res = await fetchCampaignScenario(cid);
+      setScenario(res);
+    } catch {
+      setScenario(null);
+    } finally {
+      setScenarioLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const cid = campaign?.campaign_id;
+    if (!cid) {
+      setScenario(null);
+      setEditingScenario(false);
+      return;
+    }
+    void loadScenario(cid);
+  }, [campaign?.campaign_id, loadScenario]);
+
+  const openScenarioEditor = () => {
+    if (!campaign) return;
+    setScenarioError(null);
+    setDraftScenario({
+      title: scenario?.title || campaign.name,
+      description: scenario?.description || '',
+      learner_brief: scenario?.learner_brief || '',
+      ai_role: scenario?.ai_role && !/-[0-9a-f]{4,}/i.test(scenario.ai_role) ? scenario.ai_role : 'AI Voice Agent',
+      user_role: scenario?.user_role || 'Team Member / Caller',
+      ai_personality: scenario?.ai_personality || '',
+      simulation_rules: scenario?.simulation_rules || '',
+      evaluation_criteria: scenario?.evaluation_criteria || [],
+      difficulty: (scenario?.difficulty as 'Easy' | 'Medium' | 'Hard') || 'Medium',
+      tone: scenario?.tone || 'Neutral',
+      max_duration_minutes: scenario?.max_duration_minutes || 10,
+    });
+    setEditingScenario(true);
+  };
+
+  const handleSaveScenario = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!campaign || !draftScenario || savingScenario) return;
+    setSavingScenario(true);
+    setScenarioError(null);
+    try {
+      const saved = await saveCampaignScenario(campaign.campaign_id, draftScenario);
+      setScenario(saved);
+      setEditingScenario(false);
+    } catch (err) {
+      setScenarioError(err instanceof Error ? err.message : 'Failed to save scenario.');
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleDeleteScenario = async () => {
+    if (!campaign || !scenario?.scenario_id || deletingScenario) return;
+    setDeletingScenario(true);
+    setScenarioError(null);
+    try {
+      await deleteCampaignScenario(campaign.campaign_id);
+      setEditingScenario(false);
+      await loadScenario(campaign.campaign_id);
+    } catch (err) {
+      setScenarioError(err instanceof Error ? err.message : 'Failed to delete scenario.');
+    } finally {
+      setDeletingScenario(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="p-6 max-w-6xl mx-auto">
+      <div className="p-6 max-w-5xl mx-auto">
         <button
           onClick={onBack}
           className="inline-flex items-center gap-2 text-sm text-slate-600 hover:text-slate-900 mb-6"
@@ -51,7 +182,7 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
         </button>
         <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3">
           <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm text-slate-500">Loading campaign details from Sarvam...</p>
+          <p className="text-sm text-slate-500">Loading campaign details...</p>
         </div>
       </div>
     );
@@ -59,7 +190,7 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
 
   if (error || !campaign) {
     return (
-      <div className="p-6 max-w-6xl mx-auto">
+      <div className="p-6 max-w-5xl mx-auto">
         <button
           onClick={onBack}
           className="inline-flex items-center gap-2 text-sm text-slate-600 hover:text-slate-900 mb-6"
@@ -86,9 +217,10 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
   }
 
   const schedule = campaign.allowed_schedule;
+  const retryRows = renderRetryRows(campaign.retry_config || {});
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-6">
+    <div className="p-6 max-w-5xl mx-auto space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <button
@@ -105,9 +237,6 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
                 {campaign.status}
               </span>
             </div>
-            {campaign.description && (
-              <p className="text-sm text-slate-500 mt-0.5">{campaign.description}</p>
-            )}
           </div>
         </div>
         <button
@@ -120,102 +249,11 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Campaign Overview & External IDs */}
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Settings className="w-4 h-4 text-slate-500" />
-            Campaign Overview &amp; External IDs
-          </div>
-          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div>
-              <dt className="text-xs text-slate-500">External Campaign ID</dt>
-              <dd className="font-mono text-xs text-slate-800 mt-0.5 break-all">{campaign.campaign_id}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Provider</dt>
-              <dd className="text-slate-800 capitalize mt-0.5">{campaign.provider}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Start Timestamp</dt>
-              <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.start_timestamp)}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">End Timestamp</dt>
-              <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.end_timestamp)}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Created At</dt>
-              <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.created_at)}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Last Updated</dt>
-              <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.updated_at)}</dd>
-            </div>
-          </dl>
-        </section>
-
-        {/* Linked Agent Information */}
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Bot className="w-4 h-4 text-slate-500" />
-              Linked Voice Agent
-            </div>
-            {campaign.is_agent_linked ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <Link2 className="w-3 h-3" />
-                Linked in Lucid
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
-                <Link2Off className="w-3 h-3" />
-                Unlinked
-              </span>
-            )}
-          </div>
-          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div>
-              <dt className="text-xs text-slate-500">Sarvam App ID</dt>
-              <dd className="font-mono text-xs text-slate-800 mt-0.5 break-all">
-                {campaign.app_id || '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">App Version</dt>
-              <dd className="text-slate-800 mt-0.5">
-                {campaign.app_version !== null ? `v${campaign.app_version}` : '—'}
-              </dd>
-            </div>
-            {campaign.linked_agent ? (
-              <>
-                <div>
-                  <dt className="text-xs text-slate-500">Lucid Agent Name</dt>
-                  <dd className="text-slate-900 font-medium mt-0.5">
-                    {campaign.linked_agent.external_agent_name}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-500">Lucid Record ID</dt>
-                  <dd className="font-mono text-xs text-slate-800 mt-0.5 break-all">
-                    {campaign.linked_agent.id}
-                  </dd>
-                </div>
-              </>
-            ) : (
-              <div className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                No matching record found in <code className="font-mono">outbound_agents</code> for this
-                Sarvam <code className="font-mono">app_id</code>. Use <strong>Sync Agents</strong> on
-                the dashboard to import and link it.
-              </div>
-            )}
-          </dl>
-        </section>
-
-        {/* Schedule Configuration */}
+        {/* Working Window & Days */}
         <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <Calendar className="w-4 h-4 text-slate-500" />
-            Schedule Configuration
+            Working Window &amp; Days
           </div>
           {schedule ? (
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -224,12 +262,20 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
                 <dd className="text-slate-800 mt-0.5">{schedule.timezone || '—'}</dd>
               </div>
               <div>
-                <dt className="text-xs text-slate-500">Dialing Window</dt>
+                <dt className="text-xs text-slate-500">Working Window</dt>
                 <dd className="text-slate-800 mt-0.5">
                   {schedule.allowed_start_time && schedule.allowed_end_time
                     ? `${schedule.allowed_start_time} – ${schedule.allowed_end_time}`
                     : '—'}
                 </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Start Date</dt>
+                <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.start_timestamp)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">End Date</dt>
+                <dd className="text-slate-800 mt-0.5">{formatTimestamp(campaign.end_timestamp)}</dd>
               </div>
               <div className="sm:col-span-2">
                 <dt className="text-xs text-slate-500">Allowed Days</dt>
@@ -250,141 +296,238 @@ export const OutboundCampaignDetailView: React.FC<OutboundCampaignDetailViewProp
               </div>
             </dl>
           ) : (
-            <p className="text-sm text-slate-500">No schedule configuration returned by Sarvam.</p>
+            <p className="text-sm text-slate-500">No schedule configuration set for this campaign.</p>
           )}
         </section>
 
-        {/* Connection & Sarvam Config */}
+        {/* Retries */}
         <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Phone className="w-4 h-4 text-slate-500" />
-            Connection &amp; Dialing Configuration
+            <Clock className="w-4 h-4 text-slate-500" />
+            Retries
           </div>
-          <dl className="space-y-3 text-sm">
-            <div>
-              <dt className="text-xs text-slate-500">Attempts Per Second</dt>
-              <dd className="text-slate-800 mt-0.5">
-                {campaign.attempts_per_second !== null ? campaign.attempts_per_second : '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 mb-1">Connections</dt>
-              {campaign.connection_configs.length > 0 ? (
-                <div className="space-y-2">
-                  {campaign.connection_configs.map((conn, idx) => (
-                    <div
-                      key={`${conn.connection_id || idx}`}
-                      className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1"
-                    >
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Connection ID:</span>
-                        <span className="font-mono text-slate-800">{conn.connection_id || '—'}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Numbers ({conn.phone_numbers_count}):</span>
-                        <span className="font-mono text-slate-800">
-                          {conn.masked_phone_numbers.join(', ') || '—'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+          {retryRows.length > 0 ? (
+            <dl className="divide-y divide-slate-100 text-sm">
+              {retryRows.map((row) => (
+                <div key={row.label} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-4">
+                  <dt className="text-xs font-medium text-slate-500">{row.label}</dt>
+                  <dd className="text-xs text-slate-800 text-right">{row.value}</dd>
                 </div>
-              ) : (
-                <p className="text-slate-500">No connection configs returned.</p>
-              )}
-            </div>
-            {Object.keys(campaign.retry_config || {}).length > 0 && (
-              <div>
-                <dt className="text-xs text-slate-500 flex items-center gap-1 mb-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  Retry Configuration
-                </dt>
-                <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-2.5 overflow-x-auto text-slate-700">
-                  {JSON.stringify(campaign.retry_config, null, 2)}
-                </pre>
-              </div>
-            )}
-          </dl>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-sm text-slate-500">No retry configuration set for this campaign.</p>
+          )}
         </section>
       </div>
 
-      {/* Cohort & Audience Summary */}
-      {(campaign.cohorts?.length || Object.keys(campaign.stats || {}).length > 0) && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Users className="w-4 h-4 text-slate-500" />
-              Cohort &amp; Audience Summary
-            </div>
-            {typeof campaign.stats?.total_users === 'number' && (
-              <span className="text-xs font-medium text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
-                Total Users: {campaign.stats.total_users}
+      {/* Scenario & Simulation Rules (set by Developer) */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <MessageSquare className="w-4 h-4 text-slate-500" />
+            Scenario &amp; Simulation Rules
+            {scenario?.scenario_id && scenario.difficulty && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                {scenario.difficulty} Difficulty
               </span>
             )}
           </div>
-          {campaign.cohorts && campaign.cohorts.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500">
-                    <th className="py-2 pr-4">Cohort Name</th>
-                    <th className="py-2 pr-4">Cohort ID</th>
-                    <th className="py-2 pr-4">Status</th>
-                    <th className="py-2 pr-4">Records</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {campaign.cohorts.map((coh, idx) => {
-                    const result = (coh.result as Record<string, unknown> | undefined) || {};
-                    return (
-                      <tr key={String(coh.cohort_id || idx)}>
-                        <td className="py-2 pr-4 font-medium text-slate-800">{String(coh.name || '—')}</td>
-                        <td className="py-2 pr-4 font-mono text-slate-600">{String(coh.cohort_id || '—')}</td>
-                        <td className="py-2 pr-4 capitalize text-slate-700">{String(coh.status || '—')}</td>
-                        <td className="py-2 pr-4 text-slate-600">
-                          {typeof result.total_records === 'number'
-                            ? `${result.valid_records ?? 0}/${result.total_records} valid`
-                            : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          {isDeveloper && !editingScenario && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openScenarioEditor}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                {scenario?.scenario_id ? 'Edit Scenario & Rules' : 'Configure Scenario & Rules'}
+              </button>
+              {scenario?.scenario_id && (
+                <button
+                  type="button"
+                  disabled={deletingScenario}
+                  onClick={() => void handleDeleteScenario()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingScenario ? 'Deleting...' : 'Delete'}
+                </button>
+              )}
             </div>
-          ) : (
-            <p className="text-xs text-slate-500">No cohort records synced for this campaign.</p>
           )}
-        </section>
-      )}
+        </div>
 
-      {/* Expandable Technical Details */}
-      {(campaign.raw_sarvam_response || Object.keys(campaign.provider_metadata || {}).length > 0) && (
-        <details className="bg-white rounded-xl border border-slate-200 p-5">
-          <summary className="cursor-pointer flex items-center gap-2 text-sm font-semibold text-slate-800 select-none">
-            <Code2 className="w-4 h-4 text-slate-500" />
-            Technical Details (Persisted Provider Metadata &amp; Raw Sarvam Response)
-          </summary>
-          <div className="mt-4 space-y-4">
-            {Object.keys(campaign.provider_metadata || {}).length > 0 && (
+        {scenarioError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {scenarioError}
+          </div>
+        )}
+
+        {editingScenario && draftScenario ? (
+          <form onSubmit={handleSaveScenario} className="space-y-4 border-t border-slate-100 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <h4 className="text-xs font-medium text-slate-500 mb-1">Provider Metadata</h4>
-                <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-x-auto text-slate-700">
-                  {JSON.stringify(campaign.provider_metadata, null, 2)}
-                </pre>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Title</label>
+                <input
+                  type="text"
+                  required
+                  value={draftScenario.title}
+                  onChange={(e) => setDraftScenario({ ...draftScenario, title: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Difficulty</label>
+                <select
+                  value={draftScenario.difficulty}
+                  onChange={(e) =>
+                    setDraftScenario({
+                      ...draftScenario,
+                      difficulty: e.target.value as 'Easy' | 'Medium' | 'Hard',
+                    })
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm bg-white"
+                >
+                  <option value="Easy">Easy</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Tone</label>
+                <input
+                  type="text"
+                  value={draftScenario.tone}
+                  onChange={(e) => setDraftScenario({ ...draftScenario, tone: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">AI Partner Plays</label>
+                <input
+                  type="text"
+                  value={draftScenario.ai_role}
+                  onChange={(e) => setDraftScenario({ ...draftScenario, ai_role: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">You Play As</label>
+                <input
+                  type="text"
+                  value={draftScenario.user_role}
+                  onChange={(e) => setDraftScenario({ ...draftScenario, user_role: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Scenario Description</label>
+              <textarea
+                rows={2}
+                value={draftScenario.description || ''}
+                onChange={(e) => setDraftScenario({ ...draftScenario, description: e.target.value })}
+                placeholder="Describe the voice agent scenario shown to users..."
+                className="w-full p-3 rounded-lg border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Learner Brief</label>
+              <textarea
+                rows={2}
+                value={draftScenario.learner_brief}
+                onChange={(e) => setDraftScenario({ ...draftScenario, learner_brief: e.target.value })}
+                placeholder="Optional brief or context for the participant..."
+                className="w-full p-3 rounded-lg border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Simulation Rules</label>
+              <textarea
+                rows={4}
+                value={draftScenario.simulation_rules}
+                onChange={(e) => setDraftScenario({ ...draftScenario, simulation_rules: e.target.value })}
+                placeholder="Enter simulation rules, guardrails, and instructions..."
+                className="w-full p-3 rounded-lg border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingScenario}
+                onClick={() => setEditingScenario(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingScenario}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+              >
+                {savingScenario ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                {savingScenario ? 'Saving...' : 'Save Scenario & Rules'}
+              </button>
+            </div>
+          </form>
+        ) : scenarioLoading ? (
+          <p className="text-sm text-slate-500">Loading scenario and simulation rules...</p>
+        ) : scenario?.scenario_id ? (
+          <div className="space-y-4 text-sm">
+            {scenario.description && (
+              <div>
+                <h4 className="text-xs font-medium text-slate-500 mb-1">Scenario Description</h4>
+                <p className="text-slate-700 whitespace-pre-wrap">{scenario.description}</p>
               </div>
             )}
-            {campaign.raw_sarvam_response && (
+            {scenario.learner_brief && (
               <div>
-                <h4 className="text-xs font-medium text-slate-500 mb-1">Raw Sarvam Response</h4>
-                <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-x-auto text-slate-700 max-h-96">
-                  {JSON.stringify(campaign.raw_sarvam_response, null, 2)}
-                </pre>
+                <h4 className="text-xs font-medium text-slate-500 mb-1">Brief</h4>
+                <p className="text-slate-700 whitespace-pre-wrap">{scenario.learner_brief}</p>
+              </div>
+            )}
+            <div>
+              <h4 className="text-xs font-medium text-slate-500 mb-1">Simulation Rules</h4>
+              {scenario.simulation_rules ? (
+                <p className="text-slate-700 whitespace-pre-wrap bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  {scenario.simulation_rules}
+                </p>
+              ) : (
+                <p className="text-slate-500">No simulation rules configured.</p>
+              )}
+            </div>
+            {scenario.evaluation_criteria && scenario.evaluation_criteria.length > 0 && (
+              <div>
+                <h4 className="text-xs font-medium text-slate-500 mb-1.5">Evaluation Criteria</h4>
+                <ul className="space-y-1.5">
+                  {scenario.evaluation_criteria.map((c, idx) => (
+                    <li
+                      key={`${c.name}-${idx}`}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+                    >
+                      <span className="font-semibold text-slate-900">{c.name}</span>
+                      {c.description ? ` — ${c.description}` : ''}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
-        </details>
-      )}
+        ) : (
+          <p className="text-sm text-slate-500">
+            No scenario or simulation rules have been configured for this campaign yet.
+          </p>
+        )}
+      </section>
     </div>
   );
 };

@@ -74,12 +74,14 @@ export const OutboundCampaignsDashboard: React.FC = () => {
   // Developer-only Campaign Input Variables editor
   const [varModalCampaign, setVarModalCampaign] = useState<GlobalCatalogCampaignItem | null>(null);
   const [draftVars, setDraftVars] = useState<Array<CampaignInputVariable & { optionsText: string }>>([]);
+  const [expandedVarIdx, setExpandedVarIdx] = useState<number | null>(null);
   const [savingVars, setSavingVars] = useState<boolean>(false);
   const [varError, setVarError] = useState<string | null>(null);
 
   const openVarModal = (camp: GlobalCatalogCampaignItem) => {
     setVarError(null);
     setVarModalCampaign(camp);
+    setExpandedVarIdx(null);
     setDraftVars(
       (camp.input_variables || []).map((v) => ({
         key: v.key,
@@ -96,6 +98,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
   };
 
   const addDraftVar = () => {
+    setExpandedVarIdx(draftVars.length);
     setDraftVars((prev) => [
       ...prev,
       {
@@ -294,41 +297,24 @@ export const OutboundCampaignsDashboard: React.FC = () => {
     void loadData();
   }, [loadData, syncAndLoad]);
 
-  const openAssignDropdown = (camp: GlobalCatalogCampaignItem) => {
-    if (openDropdownId === camp.id) {
-      setOpenDropdownId(null);
-      return;
-    }
-    setOpenDropdownId(camp.id);
-    setCompanySearch('');
-    setDraftCompanyIds(new Set(camp.allocated_companies.map((c) => c.company_id)));
-  };
-
-  const toggleCompany = (companyId: string) => {
-    setDraftCompanyIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(companyId)) next.delete(companyId);
-      else next.add(companyId);
-      return next;
-    });
-  };
-
-  const handleSaveCompanies = async (camp: GlobalCatalogCampaignItem) => {
+  const handleSelectCompany = async (camp: GlobalCatalogCampaignItem, companyId: string) => {
     setSavingCampaignId(camp.id);
     setError(null);
     setNotice(null);
     try {
       const updated = await saveCampaignCompanyAllocations(
         camp.id,
-        Array.from(draftCompanyIds)
+        companyId ? [companyId] : []
       );
       setCampaigns((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      const assignedName = updated.allocated_companies[0]?.company_name;
       setNotice(
-        `Updated company assignments for "${camp.campaign_name}" (${updated.allocated_company_count} assigned).`
+        assignedName
+          ? `Assigned "${camp.campaign_name}" to ${assignedName}.`
+          : `Cleared company assignment for "${camp.campaign_name}".`
       );
-      setOpenDropdownId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update company assignments.');
+      setError(err instanceof Error ? err.message : 'Failed to update company assignment.');
     } finally {
       setSavingCampaignId(null);
     }
@@ -361,12 +347,12 @@ export const OutboundCampaignsDashboard: React.FC = () => {
         return false;
       }
       if (q) {
-        const hay = `${c.campaign_name} ${c.sarvam_campaign_id} ${c.agent_name || ''}`.toLowerCase();
+        const hay = `${c.campaign_name} ${c.agent_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [campaigns, companyFilter, searchQuery, statusFilter]);
+  }, [campaigns, companyFilter, searchQuery, statusFilter, isDeveloper]);
 
   const filteredCompanyOptions = useMemo(() => {
     const q = companySearch.trim().toLowerCase();
@@ -405,7 +391,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Outbound Campaigns</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Manage global Sarvam outbound campaigns and assign them to companies.
+            Manage global outbound voice campaigns and assign them to companies.
           </p>
         </div>
         <button
@@ -483,7 +469,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by campaign name, Sarvam ID, or agent..."
+            placeholder="Search by campaign name or agent..."
             className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
           />
         </div>
@@ -526,7 +512,7 @@ export const OutboundCampaignsDashboard: React.FC = () => {
             <PhoneOutgoing className="w-8 h-8 text-slate-300 mx-auto" />
             <h3 className="text-sm font-medium text-slate-900">No outbound campaigns found</h3>
             <p className="text-xs text-slate-500">
-              Try clearing your filters or click Refresh to sync from Sarvam.
+              Try clearing your filters or click Refresh to sync voice campaigns.
             </p>
           </div>
         ) : (
@@ -535,9 +521,8 @@ export const OutboundCampaignsDashboard: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Campaign Name</th>
-                  <th className="py-3 px-4">Sarvam Mapping</th>
                   <th className="py-3 px-4">Status</th>
-                  {canManageGlobalCatalog && <th className="py-3 px-4">Assigned Companies</th>}
+                  {canManageGlobalCatalog && <th className="py-3 px-4">Assigned Company</th>}
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -552,16 +537,10 @@ export const OutboundCampaignsDashboard: React.FC = () => {
                     <tr key={camp.id} className="hover:bg-slate-50/60 align-top">
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{camp.campaign_name}</div>
-                        {camp.description && (
+                        {isDeveloper && camp.description && (
                           <div className="text-xs text-slate-500 line-clamp-1 max-w-xs">
                             {camp.description}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                        <div>{camp.sarvam_campaign_id}</div>
-                        {camp.agent_name && (
-                          <div className="text-slate-400 font-sans mt-0.5">{camp.agent_name}</div>
                         )}
                       </td>
                       <td className="py-3 px-4">
@@ -572,88 +551,26 @@ export const OutboundCampaignsDashboard: React.FC = () => {
                         </span>
                       </td>
                       {canManageGlobalCatalog && (
-                      <td className="py-3 px-4 relative">
-                        <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                          {camp.allocated_companies.length === 0 ? (
-                            <span className="text-xs text-slate-400">None assigned</span>
-                          ) : (
-                            camp.allocated_companies.map((c) => (
-                              <span
-                                key={c.company_id}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-blue-50 text-blue-700 border border-blue-100"
-                              >
-                                <Building2 className="w-3 h-3" />
-                                {c.company_name}
-                              </span>
-                            ))
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={camp.allocated_companies[0]?.company_id || ''}
+                            disabled={savingCampaignId === camp.id}
+                            onChange={(e) => void handleSelectCompany(camp, e.target.value)}
+                            aria-label={`Assign company for ${camp.campaign_name}`}
+                            className="h-8 min-w-[180px] max-w-[240px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+                          >
+                            <option value="">Unassigned</option>
+                            {companies.map((co) => (
+                              <option key={co.company_id} value={co.company_id}>
+                                {co.name}
+                              </option>
+                            ))}
+                          </select>
+                          {savingCampaignId === camp.id && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
                           )}
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => openAssignDropdown(camp)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          Assign Companies ({camp.allocated_company_count})
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                        </button>
-
-                        {isOpen && (
-                          <div className="mt-2 w-72 bg-white rounded-xl border border-slate-200 shadow-lg p-3 space-y-2.5 z-30 relative">
-                            <div className="relative">
-                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                              <input
-                                type="text"
-                                value={companySearch}
-                                onChange={(e) => setCompanySearch(e.target.value)}
-                                placeholder="Search companies..."
-                                className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
-                              />
-                            </div>
-                            <div className="max-h-44 overflow-y-auto divide-y divide-slate-100">
-                              {filteredCompanyOptions.length === 0 ? (
-                                <div className="py-3 text-center text-xs text-slate-400">
-                                  No companies found
-                                </div>
-                              ) : (
-                                filteredCompanyOptions.map((co) => (
-                                  <label
-                                    key={co.company_id}
-                                    className="flex items-center gap-2 py-1.5 px-1 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={draftCompanyIds.has(co.company_id)}
-                                      onChange={() => toggleCompany(co.company_id)}
-                                      className="rounded border-slate-300 text-blue-600"
-                                    />
-                                    <span className="truncate">{co.name}</span>
-                                  </label>
-                                ))
-                              )}
-                            </div>
-                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                              <button
-                                type="button"
-                                onClick={() => setOpenDropdownId(null)}
-                                className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingCampaignId === camp.id}
-                                onClick={() => void handleSaveCompanies(camp)}
-                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
-                              >
-                                {savingCampaignId === camp.id && (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                )}
-                                Save
-                              </button>
-                            </div>
-                          </div>
-                        )}
                       </td>
                       )}
                       <td className="py-3 px-4 text-right">
@@ -687,304 +604,400 @@ export const OutboundCampaignsDashboard: React.FC = () => {
       </div>
 
       {isDeveloper && varModalCampaign && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-xl">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-200">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
                   Campaign Input Variables — {varModalCampaign.campaign_name}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Stored in outbound_campaigns.input_variables. Campaigns with active variables use Excel upload in Start AI Calling.
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure supplementary Excel fields and validation rules for this campaign.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => !savingVars && setVarModalCampaign(null)}
-                className="text-slate-400 hover:text-slate-700"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-3 flex-1">
+            <div className="p-5 overflow-y-auto space-y-2.5 flex-1 bg-slate-50/40">
               {varError && (
-                <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">
+                <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs">
                   {varError}
                 </div>
               )}
 
               {draftVars.length === 0 ? (
-                <div className="text-center py-6 text-sm text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                <div className="text-center py-8 text-sm text-slate-500 bg-white border border-dashed border-slate-200 rounded-xl">
                   No input variables configured. Managers will use standard employee selection (no Excel required).
                 </div>
               ) : (
-                draftVars.map((v, idx) => (
-                  <div key={idx} className="border border-slate-200 rounded-lg p-3 space-y-2.5 bg-slate-50/50">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">Key (Sarvam app_variables)</label>
-                        <input
-                          type="text"
-                          value={v.key}
-                          onChange={(e) =>
-                            setDraftVars((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it))
-                            )
-                          }
-                          placeholder="marital_status"
-                          className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">Display Label</label>
-                        <input
-                          type="text"
-                          value={v.label}
-                          onChange={(e) =>
-                            setDraftVars((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, label: e.target.value } : it))
-                            )
-                          }
-                          placeholder="Marital Status"
-                          className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">Data Type</label>
-                        <select
-                          value={v.type}
-                          onChange={(e) => {
-                            const nextType = e.target.value as CampaignInputVariable['type'];
-                            setDraftVars((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, type: nextType, validation: {} } : it))
-                            );
-                          }}
-                          className="w-full h-8 px-2 text-xs border border-slate-200 rounded-md bg-white"
-                        >
-                          <option value="text">text</option>
-                          <option value="number">number</option>
-                          <option value="select">select</option>
-                          <option value="boolean">boolean</option>
-                          <option value="date">date</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {v.type === 'select' && (
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Allowed Options (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={v.optionsText}
-                          onChange={(e) =>
-                            setDraftVars((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, optionsText: e.target.value } : it))
-                            )
-                          }
-                          placeholder="Single, Married, Other"
-                          className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                        />
-                      </div>
-                    )}
-
-                      <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Description / Instructions</label>
-                      <input
-                        type="text"
-                        value={v.description || ''}
-                        onChange={(e) =>
-                          setDraftVars((prev) =>
-                            prev.map((it, i) => (i === idx ? { ...it, description: e.target.value } : it))
-                          )
-                        }
-                        placeholder="Instructions shown in the Excel template"
-                        className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                      />
-                    </div>
-
-                    {/* Dynamic Validation Rules per variable type */}
-                    {v.type === 'text' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-200/70">
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Min Length</label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={v.validation?.min_length ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                min_length: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="e.g. 2"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Max Length</label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={v.validation?.max_length ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                max_length: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="e.g. 100"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Regex Pattern</label>
-                          <input
-                            type="text"
-                            value={v.validation?.pattern ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                pattern: e.target.value === '' ? null : e.target.value,
-                              })
-                            }
-                            placeholder="e.g. ^[A-Za-z ]+$"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {v.type === 'number' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-200/70 items-end">
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Min Value</label>
-                          <input
-                            type="number"
-                            value={v.validation?.min ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                min: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="e.g. 1"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Max Value</label>
-                          <input
-                            type="number"
-                            value={v.validation?.max ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                max: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="e.g. 20"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white"
-                          />
-                        </div>
-                        <label className="inline-flex items-center gap-1.5 h-8 text-xs text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(v.validation?.integer_only)}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, { integer_only: e.target.checked })
-                            }
-                          />
-                          Integer only
-                        </label>
-                      </div>
-                    )}
-
-                    {v.type === 'date' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-200/70">
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Date Format</label>
-                          <input
-                            type="text"
-                            value="YYYY-MM-DD"
-                            readOnly
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-slate-100 text-slate-500 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Min Date (or &quot;today&quot;)</label>
-                          <input
-                            type="text"
-                            value={v.validation?.min_date ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                min_date: e.target.value === '' ? null : e.target.value,
-                              })
-                            }
-                            placeholder="today or YYYY-MM-DD"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Max Date (or &quot;today&quot;)</label>
-                          <input
-                            type="text"
-                            value={v.validation?.max_date ?? ''}
-                            onChange={(e) =>
-                              updateDraftValidation(idx, {
-                                max_date: e.target.value === '' ? null : e.target.value,
-                              })
-                            }
-                            placeholder="YYYY-MM-DD or empty"
-                            className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {v.type === 'boolean' && (
-                      <div className="pt-1 border-t border-slate-200/70 text-[11px] text-slate-500">
-                        Accepts true/false, yes/no, or 1/0 and normalizes to boolean.
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between pt-1">
-                      <div className="flex items-center gap-4 text-xs text-slate-700">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={v.required}
-                            onChange={(e) =>
-                              setDraftVars((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, required: e.target.checked } : it))
-                              )
-                            }
-                          />
-                          Required
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={v.active}
-                            onChange={(e) =>
-                              setDraftVars((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, active: e.target.checked } : it))
-                              )
-                            }
-                          />
-                          Active
-                        </label>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDraftVars((prev) => prev.filter((_, i) => i !== idx))}
-                        className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-800"
+                draftVars.map((v, idx) => {
+                  const isExpanded = expandedVarIdx === idx;
+                  return (
+                    <div
+                      key={idx}
+                      className="border border-slate-200 rounded-xl bg-white shadow-xs overflow-hidden"
+                    >
+                      <div
+                        onClick={() => setExpandedVarIdx(isExpanded ? null : idx)}
+                        className="px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/80 transition-colors"
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> Remove
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold flex items-center justify-center shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-medium text-slate-900 truncate">
+                                {v.label || v.key || 'New Variable'}
+                              </span>
+                              {v.key && (
+                                <code className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
+                                  {v.key}
+                                </code>
+                              )}
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">
+                                {v.type}
+                              </span>
+                              {v.required && (
+                                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium">
+                                  Required
+                                </span>
+                              )}
+                              {!v.active && (
+                                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
 
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDraftVars((prev) => prev.filter((_, i) => i !== idx));
+                              if (expandedVarIdx === idx) setExpandedVarIdx(null);
+                              else if (expandedVarIdx !== null && expandedVarIdx > idx) {
+                                setExpandedVarIdx(expandedVarIdx - 1);
+                              }
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                            title="Remove variable"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <ChevronDown
+                            className={`w-4 h-4 text-slate-400 transition-transform ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="px-4 pb-4 pt-3 border-t border-slate-100 space-y-3 bg-slate-50/40">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Key (app_variables)
+                              </label>
+                              <input
+                                type="text"
+                                value={v.key}
+                                onChange={(e) =>
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it))
+                                  )
+                                }
+                                placeholder="marital_status"
+                                className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Display Label
+                              </label>
+                              <input
+                                type="text"
+                                value={v.label}
+                                onChange={(e) =>
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) => (i === idx ? { ...it, label: e.target.value } : it))
+                                  )
+                                }
+                                placeholder="Marital Status"
+                                className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Data Type
+                              </label>
+                              <select
+                                value={v.type}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as CampaignInputVariable['type'];
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx ? { ...it, type: nextType, validation: {} } : it
+                                    )
+                                  );
+                                }}
+                                className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                              >
+                                <option value="text">text</option>
+                                <option value="number">number</option>
+                                <option value="select">select</option>
+                                <option value="boolean">boolean</option>
+                                <option value="date">date</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {v.type === 'select' && (
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Allowed Options (comma-separated)
+                              </label>
+                              <input
+                                type="text"
+                                value={v.optionsText}
+                                onChange={(e) =>
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx ? { ...it, optionsText: e.target.value } : it
+                                    )
+                                  )
+                                }
+                                placeholder="Single, Married, Other"
+                                className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                              />
+                            </div>
+                          )}
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Description / Instructions
+                            </label>
+                            <input
+                              type="text"
+                              value={v.description || ''}
+                              onChange={(e) =>
+                                setDraftVars((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, description: e.target.value } : it
+                                  )
+                                )
+                              }
+                              placeholder="Instructions shown in the Excel template"
+                              className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                            />
+                          </div>
+
+                          {/* Dynamic Validation Rules per variable type */}
+                          {v.type === 'text' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70">
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Min Length
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={v.validation?.min_length ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      min_length: e.target.value === '' ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 2"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Max Length
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={v.validation?.max_length ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      max_length: e.target.value === '' ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 100"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Regex Pattern
+                                </label>
+                                <input
+                                  type="text"
+                                  value={v.validation?.pattern ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      pattern: e.target.value === '' ? null : e.target.value,
+                                    })
+                                  }
+                                  placeholder="e.g. ^[A-Za-z ]+$"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {v.type === 'number' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70 items-end">
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Min Value
+                                </label>
+                                <input
+                                  type="number"
+                                  value={v.validation?.min ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      min: e.target.value === '' ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 1"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Max Value
+                                </label>
+                                <input
+                                  type="number"
+                                  value={v.validation?.max ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      max: e.target.value === '' ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 20"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white"
+                                />
+                              </div>
+                              <label className="inline-flex items-center gap-2 h-9 text-xs text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(v.validation?.integer_only)}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, { integer_only: e.target.checked })
+                                  }
+                                />
+                                Integer only
+                              </label>
+                            </div>
+                          )}
+
+                          {v.type === 'date' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70">
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Date Format
+                                </label>
+                                <input
+                                  type="text"
+                                  value="YYYY-MM-DD"
+                                  readOnly
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-slate-100 text-slate-500 font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Min Date (or &quot;today&quot;)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={v.validation?.min_date ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      min_date: e.target.value === '' ? null : e.target.value,
+                                    })
+                                  }
+                                  placeholder="today or YYYY-MM-DD"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Max Date (or &quot;today&quot;)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={v.validation?.max_date ?? ''}
+                                  onChange={(e) =>
+                                    updateDraftValidation(idx, {
+                                      max_date: e.target.value === '' ? null : e.target.value,
+                                    })
+                                  }
+                                  placeholder="YYYY-MM-DD or empty"
+                                  className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {v.type === 'boolean' && (
+                            <div className="pt-2 border-t border-slate-200/70 text-[11px] text-slate-500">
+                              Accepts true/false, yes/no, or 1/0 and normalizes to boolean.
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-5 pt-2 border-t border-slate-200/70 text-xs text-slate-700">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={v.required}
+                                onChange={(e) =>
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx ? { ...it, required: e.target.checked } : it
+                                    )
+                                  )
+                                }
+                              />
+                              Required
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={v.active}
+                                onChange={(e) =>
+                                  setDraftVars((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx ? { ...it, active: e.target.checked } : it
+                                    )
+                                  )
+                                }
+                              />
+                              Active
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-slate-200 flex items-center justify-between gap-2 bg-white rounded-b-2xl">
               <button
                 type="button"
                 onClick={addDraftVar}
@@ -992,26 +1005,25 @@ export const OutboundCampaignsDashboard: React.FC = () => {
               >
                 <Plus className="w-3.5 h-3.5" /> Add Input Variable
               </button>
-            </div>
-
-            <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={savingVars}
-                onClick={() => setVarModalCampaign(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingVars}
-                onClick={() => void handleSaveVars()}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
-              >
-                {savingVars && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Save Variables
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingVars}
+                  onClick={() => setVarModalCampaign(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingVars}
+                  onClick={() => void handleSaveVars()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingVars && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Variables
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -30,6 +30,7 @@ export interface VoiceExperienceCampaignCard {
   agent_role: string | null;
   supported_languages: string[];
   estimated_duration_minutes: number | null;
+  difficulty?: string | null;
   is_execution_ready: boolean;
   created_at: string | null;
   updated_at: string | null;
@@ -266,6 +267,16 @@ export async function saveCampaignScenario(
     }
   );
   return parseJsonOrThrow<VoiceScenarioRecord>(res);
+}
+
+export async function deleteCampaignScenario(
+  campaignId: string
+): Promise<{ success: boolean; campaign_id: string }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/experience/campaigns/${encodeURIComponent(campaignId)}/scenario`,
+    { method: 'DELETE' }
+  );
+  return parseJsonOrThrow<{ success: boolean; campaign_id: string }>(res);
 }
 
 export async function startPracticeCall(

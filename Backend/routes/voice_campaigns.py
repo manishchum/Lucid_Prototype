@@ -17,11 +17,25 @@ from utils.auth import (
     require_addon,
     require_company_admin,
 )
+from utils.db.permissions import check_user_permission
+
+_addon_dep = require_addon("voice_agent")
+
+
+async def _require_voice_agent_or_platform_admin(
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    company_id: str = Depends(get_effective_company_id),
+) -> None:
+    uid = str(auth_ctx.user_id or "")
+    if uid and (await check_user_permission(uid, "developer") or await check_user_permission(uid, "super_admin")):
+        return
+    await _addon_dep(company_id=company_id)
+
 
 router = APIRouter(
     prefix="/api/voice/campaigns",
     tags=["Voice Campaigns"],
-    dependencies=[Depends(require_addon("voice_agent"))],
+    dependencies=[Depends(_require_voice_agent_or_platform_admin)],
 )
 
 
@@ -50,26 +64,44 @@ async def list_outbound_campaigns(
 async def get_outbound_campaign(
     campaign_id: str,
     company_id: str = Depends(get_effective_company_id),
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ) -> OutboundCampaignDetail:
     """Retrieve full details for a single Sarvam outbound campaign."""
+    uid = str(auth_ctx.user_id or "")
+    is_dev_or_sa = bool(
+        uid and (await check_user_permission(uid, "developer") or await check_user_permission(uid, "super_admin"))
+    )
     service = VoiceService()
-    return await service.get_campaign(company_id=company_id, campaign_id=campaign_id)
+    return await service.get_campaign(
+        company_id=company_id,
+        campaign_id=campaign_id,
+        allow_any_company=is_dev_or_sa,
+    )
 
 
 @router.get("/{campaign_id}/agent", response_model=CampaignLinkedAgentResponse)
 async def get_outbound_campaign_agent(
     campaign_id: str,
     company_id: str = Depends(get_effective_company_id),
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ) -> CampaignLinkedAgentResponse:
     """Retrieve the linked Lucid/Sarvam agent for an outbound campaign from Supabase."""
+    uid = str(auth_ctx.user_id or "")
+    is_dev_or_sa = bool(
+        uid and (await check_user_permission(uid, "developer") or await check_user_permission(uid, "super_admin"))
+    )
     service = VoiceService()
-    return await service.get_campaign_agent(company_id=company_id, campaign_id=campaign_id)
+    return await service.get_campaign_agent(
+        company_id=company_id,
+        campaign_id=campaign_id,
+        allow_any_company=is_dev_or_sa,
+    )
 
 
 sync_router = APIRouter(
     prefix="/api/voice",
     tags=["Voice Sync"],
-    dependencies=[Depends(require_addon("voice_agent"))],
+    dependencies=[Depends(_require_voice_agent_or_platform_admin)],
 )
 
 

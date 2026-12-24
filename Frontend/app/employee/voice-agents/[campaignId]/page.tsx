@@ -14,12 +14,14 @@ import {
   Save,
   Sparkles,
   Target,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/auth-context';
 import {
+  deleteCampaignScenario,
   fetchCampaignScenario,
   saveCampaignScenario,
   startPracticeCall,
@@ -67,6 +69,7 @@ export default function EmployeeVoiceAgentDetailPage() {
   // Scenario editor (Developer only)
   const [editingScenario, setEditingScenario] = useState<boolean>(false);
   const [savingScenario, setSavingScenario] = useState<boolean>(false);
+  const [deletingScenario, setDeletingScenario] = useState<boolean>(false);
   const [draftScenario, setDraftScenario] = useState<VoiceScenarioUpsertInput | null>(null);
 
   // Simplified Session Setup
@@ -124,6 +127,21 @@ export default function EmployeeVoiceAgentDetailPage() {
       setError(err instanceof Error ? err.message : 'Failed to save scenario.');
     } finally {
       setSavingScenario(false);
+    }
+  };
+
+  const handleDeleteScenario = async () => {
+    if (!scenario?.scenario_id || deletingScenario) return;
+    setDeletingScenario(true);
+    setError(null);
+    try {
+      await deleteCampaignScenario(campaignId);
+      setEditingScenario(false);
+      await loadScenario();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete scenario.');
+    } finally {
+      setDeletingScenario(false);
     }
   };
 
@@ -185,16 +203,31 @@ export default function EmployeeVoiceAgentDetailPage() {
 
           <div className="flex items-center gap-3">
             {isDeveloper && scenario && !editingScenario && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={openEditor}
-                className="rounded-lg border-slate-200 gap-1.5 text-xs"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                {scenario.scenario_id ? 'Edit Scenario' : 'Configure Scenario'}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={openEditor}
+                  className="rounded-lg border-slate-200 gap-1.5 text-xs"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  {scenario.scenario_id ? 'Edit Scenario' : 'Configure Scenario'}
+                </Button>
+                {scenario.scenario_id && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={deletingScenario}
+                    onClick={() => void handleDeleteScenario()}
+                    className="rounded-lg border-red-200 text-red-600 hover:bg-red-50 gap-1.5 text-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {deletingScenario ? 'Deleting...' : 'Delete'}
+                  </Button>
+                )}
+              </div>
             )}
             <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
               <span
@@ -393,7 +426,9 @@ export default function EmployeeVoiceAgentDetailPage() {
                             AI Partner Plays
                           </span>
                           <h3 className="font-bold text-slate-900 text-base mt-0.5">
-                            {scenario.ai_role}
+                            {scenario.ai_role && !/-[0-9a-f]{4,}/i.test(scenario.ai_role)
+                              ? scenario.ai_role
+                              : 'AI Voice Agent'}
                           </h3>
                           <p className="text-xs text-slate-500 mt-1">
                             Mode: <span className="font-medium text-slate-700">{scenario.tone}</span>

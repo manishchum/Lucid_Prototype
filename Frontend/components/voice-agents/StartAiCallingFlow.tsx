@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
+import { useAuth } from '@/contexts/auth-context';
 import { useTenant } from '@/contexts/tenant-context';
 import {
   downloadVoiceSurveyTemplate,
@@ -43,6 +44,7 @@ interface StartAiCallingFlowProps {
 }
 
 export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewResults }) => {
+  const { isDeveloper } = useAuth();
   const { availableCompanies, activeCompanyId, setActiveCompanyId } = useTenant();
 
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>(activeCompanyId || '');
@@ -288,7 +290,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
       return;
     }
     if (!selectedCampaign) {
-      setError('Please select an assigned Sarvam campaign.');
+      setError('Please select an assigned voice campaign.');
       return;
     }
     if (!selectedCampaign.eligible_for_cohort_streaming) {
@@ -360,7 +362,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Start AI Calling</h1>
           <p className="text-sm text-slate-500">
-            Select a company, choose an assigned Sarvam campaign, pick employees, and launch AI Evaluation calls.
+            Choose an assigned voice campaign, pick employees, and launch AI Evaluation calls.
           </p>
         </div>
         <Button
@@ -422,7 +424,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
       )}
 
       {/* Step 1 & Step 2: Company & Campaign */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-white border border-slate-200 rounded-xl p-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-white border border-slate-200 rounded-xl p-4">
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1.5">
             <Building2 className="w-3.5 h-3.5 inline mr-1" />
@@ -444,7 +446,7 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1.5">
             <PhoneOutgoing className="w-3.5 h-3.5 inline mr-1" />
-            2. Assigned Sarvam Campaign
+            2. Assigned Voice Campaign
           </label>
           {campaignsLoading ? (
             <div className="h-9 flex items-center text-sm text-slate-500 gap-2">
@@ -459,24 +461,11 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
               {campaigns.length === 0 && <option value="">No assigned campaigns</option>}
               {campaigns.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.campaign_name} ({c.agent_name || 'Agent'} · {c.campaign_status})
+                  {c.campaign_name} ({c.campaign_status})
                 </option>
               ))}
             </select>
           )}
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1.5">
-            Batch Name (Optional)
-          </label>
-          <input
-            type="text"
-            value={batchName}
-            onChange={(e) => setBatchName(e.target.value)}
-            placeholder="e.g. Health Survey — Q4"
-            className="w-full h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900"
-          />
         </div>
       </div>
 
@@ -748,18 +737,6 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
                 className="h-9 pl-8 pr-3 rounded-md border border-slate-200 text-sm w-56"
               />
             </div>
-            <select
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm"
-            >
-              <option value="all">All Departments</option>
-              {departments.map((d) => (
-                <option key={d.department_id} value={d.department_id}>
-                  {d.department_name}
-                </option>
-              ))}
-            </select>
           </div>
         </div>
 
@@ -791,7 +768,6 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
                   <th className="px-4 py-3">Department</th>
                   <th className="px-4 py-3">Sub-department</th>
                   <th className="px-4 py-3">Manager</th>
-                  <th className="px-4 py-3">Call Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -820,15 +796,6 @@ export const StartAiCallingFlow: React.FC<StartAiCallingFlowProps> = ({ onViewRe
                     <td className="px-4 py-3">{emp.department_name || '—'}</td>
                     <td className="px-4 py-3">{emp.sub_department_name || '—'}</td>
                     <td className="px-4 py-3">{emp.manager_name || '—'}</td>
-                    <td className="px-4 py-3">
-                      {emp.latest_call_status ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-700">
-                          {emp.latest_call_status}
-                        </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
                   </tr>
                 ))}
               </tbody>

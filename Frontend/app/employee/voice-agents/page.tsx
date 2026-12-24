@@ -32,6 +32,12 @@ const STATUS_BADGE: Record<string, string> = {
   cancelled: 'bg-red-50 text-red-700 border-red-200',
 };
 
+const DIFFICULTY_BADGE: Record<string, string> = {
+  Easy: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Medium: 'bg-amber-50 text-amber-700 border-amber-200',
+  Hard: 'bg-red-50 text-red-700 border-red-200',
+};
+
 export default function EmployeeVoiceAgentsPage() {
   const { isDeveloper } = useAuth();
   const { activeCompanyId } = useTenant();
@@ -105,14 +111,13 @@ export default function EmployeeVoiceAgentsPage() {
             <div className="space-y-3 max-w-2xl">
               {/* <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-100 text-xs font-medium text-purple-700">
                 <Sparkles className="w-3.5 h-3.5" />
-                Outbound Voice Campaigns Powered by Sarvam AI
+                Outbound Voice Campaigns
               </div> */}
               <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
                 Voice Agents
               </h1>
               <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                Browse authorized outbound voice campaigns, review calling details, and execute
-                live outbound calling batches.
+                Browse authorized outbound voice campaigns and review your calling details
               </p>
             </div>
 
@@ -138,7 +143,7 @@ export default function EmployeeVoiceAgentsPage() {
 
           {/* Campaign Overview Stats (only when backend data is available) */}
           {overview && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-6 pt-6 border-t border-slate-100">
               <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                   <span>Total Available Campaigns</span>
@@ -157,7 +162,7 @@ export default function EmployeeVoiceAgentsPage() {
                   {overview.active_campaigns}
                 </div>
               </div>
-              <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-4">
+              {/* <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                   <span>Ready for Execution</span>
                   <Headset className="w-4 h-4 text-purple-600" />
@@ -165,8 +170,8 @@ export default function EmployeeVoiceAgentsPage() {
                 <div className="text-2xl font-semibold text-slate-900 mt-1.5">
                   {overview.ready_for_execution}
                 </div>
-              </div>
-              <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-4">
+              </div> */}
+              {/* <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                   <span>Recently Added</span>
                   <Clock className="w-4 h-4 text-slate-500" />
@@ -174,7 +179,7 @@ export default function EmployeeVoiceAgentsPage() {
                 <div className="text-2xl font-semibold text-slate-900 mt-1.5">
                   {overview.recently_added}
                 </div>
-              </div>
+              </div> */}
             </div>
           )}
         </section>
@@ -219,7 +224,7 @@ export default function EmployeeVoiceAgentsPage() {
               <option value="scheduled">Scheduled</option>
             </select>
 
-            <select
+            {/* <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as 'recent' | 'alphabetical')}
               aria-label="Sort campaigns"
@@ -227,7 +232,7 @@ export default function EmployeeVoiceAgentsPage() {
             >
               <option value="recent">Recently Added</option>
               <option value="alphabetical">Alphabetical (A–Z)</option>
-            </select>
+            </select> */}
 
             <button
               type="button"
@@ -308,11 +313,23 @@ export default function EmployeeVoiceAgentsPage() {
                       <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
                         <Headset className="w-5 h-5 text-blue-600" />
                       </div>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-xs font-medium capitalize border ${statusStyle}`}
-                      >
-                        {camp.status}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-xs font-medium capitalize border ${statusStyle}`}
+                        >
+                          {camp.status}
+                        </span>
+                        {camp.difficulty && (
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                              DIFFICULTY_BADGE[camp.difficulty] ||
+                              'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {camp.difficulty} Difficulty
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div>
@@ -322,34 +339,29 @@ export default function EmployeeVoiceAgentsPage() {
                       <h2 className="text-base font-semibold text-slate-900 line-clamp-1">
                         {camp.name}
                       </h2>
-                      <p className="text-sm text-slate-600 mt-1.5 line-clamp-2 min-h-[2.5rem]">
-                        {camp.description || 'Interactive AI voice conversation experience.'}
-                      </p>
+                      {camp.description && (
+                        <p className="text-sm text-slate-600 mt-1.5 line-clamp-2 min-h-[2.5rem]">
+                          {camp.description}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="space-y-2 pt-3 border-t border-slate-100 text-xs text-slate-600">
-                      <div className="flex items-center gap-2">
-                        <Bot className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="truncate">
-                          <strong className="font-medium text-slate-800">
-                            {camp.agent_name || 'AI Voice Agent'}
-                          </strong>
-                          {camp.agent_role ? ` · ${camp.agent_role}` : ''}
-                        </span>
+                    {(camp.supported_languages.length > 0 || camp.estimated_duration_minutes) && (
+                      <div className="space-y-2 pt-3 border-t border-slate-100 text-xs text-slate-600">
+                        {camp.supported_languages.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{camp.supported_languages.join(', ')}</span>
+                          </div>
+                        )}
+                        {camp.estimated_duration_minutes && (
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>~{camp.estimated_duration_minutes} min conversation</span>
+                          </div>
+                        )}
                       </div>
-                      {camp.supported_languages.length > 0 && (
-                        <div className="flex items-center gap-2">
-                          <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate">{camp.supported_languages.join(', ')}</span>
-                        </div>
-                      )}
-                      {camp.estimated_duration_minutes && (
-                        <div className="flex items-center gap-2">
-                          <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>~{camp.estimated_duration_minutes} min conversation</span>
-                        </div>
-                      )}
-                    </div>
+                    )}
                   </div>
 
                   <div className="pt-5 mt-5 border-t border-slate-100">
