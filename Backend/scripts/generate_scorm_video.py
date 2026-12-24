@@ -24,7 +24,7 @@ from interactive_video.scorm.pipeline import run_scorm_pipeline
 from utils.supabase_client import supabase_admin
 
 
-async def main(processed_module_id: str) -> int:
+async def main(processed_module_id: str, segment_limit: int | None = None) -> int:
     try:
         module = (
             supabase_admin.table("processed_modules")
@@ -81,16 +81,22 @@ async def main(processed_module_id: str) -> int:
 
     job_id = job.data[0]["id"]
     print(f"Starting SCORM job {job_id} for {processed_module_id}")
-    success = await run_scorm_pipeline(job_id, processed_module_id, "simli_avatar")
+    success = await run_scorm_pipeline(job_id, processed_module_id, "simli_avatar", segment_limit)
     return 0 if success else 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate a SCORM package for one processed module")
     parser.add_argument("processed_module_id")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Development mode: render only the first N segments (for example --limit 1)",
+    )
     args = parser.parse_args()
     try:
-        raise SystemExit(asyncio.run(main(args.processed_module_id)))
+        raise SystemExit(asyncio.run(main(args.processed_module_id, args.limit)))
     except Exception as exc:
         print(f"SCORM CLI failed: {exc}", file=sys.stderr)
         raise SystemExit(1)

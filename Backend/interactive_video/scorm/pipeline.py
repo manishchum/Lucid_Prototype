@@ -65,7 +65,12 @@ def _upload_package(path: str, module_id: str, course_id: str) -> str:
     return str(value)
 
 
-async def run_scorm_pipeline(job_id: str, processed_module_id: str, avatar_mode: str = "simli_avatar") -> bool:
+async def run_scorm_pipeline(
+    job_id: str,
+    processed_module_id: str,
+    avatar_mode: str = "simli_avatar",
+    segment_limit: int | None = None,
+) -> bool:
     tmp_dir = tempfile.mkdtemp(prefix=f"scorm_video_{job_id}_")
     try:
         _update_job(job_id, "parsing_document", 5)
@@ -73,6 +78,11 @@ async def run_scorm_pipeline(job_id: str, processed_module_id: str, avatar_mode:
 
         _update_job(job_id, "planning_course", 15)
         manifest = await generate_course_manifest(context)
+        if segment_limit and segment_limit > 0:
+            manifest.segments = manifest.segments[:segment_limit]
+            manifest.total_segments = len(manifest.segments)
+            manifest.quiz_gates = sum(1 for item in manifest.segments if item.type == "quiz_gate")
+            logger.info("SCORM development limit enabled: rendering %s segment(s)", manifest.total_segments)
         manifest.avatar_mode = avatar_mode
         manifest.scorm_version = "1.2"
 
@@ -97,6 +107,7 @@ async def run_scorm_pipeline(job_id: str, processed_module_id: str, avatar_mode:
                     await run_in_threadpool(
                         render_simli_segment,
                         segment.video_en_path, segment.audio_en_path, output,
+                        segment.subtitles_en,
                     )
                     segment.video_en_path = output
                 if segment.video_hi_path and segment.audio_hi_path and os.path.exists(segment.video_hi_path) and os.path.exists(segment.audio_hi_path):
@@ -104,6 +115,7 @@ async def run_scorm_pipeline(job_id: str, processed_module_id: str, avatar_mode:
                     await run_in_threadpool(
                         render_simli_segment,
                         segment.video_hi_path, segment.audio_hi_path, output,
+                        segment.subtitles_hi,
                     )
                     segment.video_hi_path = output
         elif avatar_mode != "none":

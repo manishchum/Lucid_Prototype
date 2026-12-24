@@ -139,8 +139,15 @@ def render_simli_segment(
     base_video_path: str,
     audio_path: str,
     output_path: str,
+    caption_cues=None,
 ) -> str:
     """Render a Simli talking avatar and overlay it on the slide video."""
     avatar_video = f"{output_path}.simli.mp4"
     asyncio.run(_render_simli(audio_path, avatar_video))
-    return render_avatar_overlay(base_video_path, output_path, avatar_video)
+    return render_avatar_overlay(
+        base_video_path,
+        output_path,
+        avatar_video,
+        caption_cues=caption_cues,
+        layout="side_by_side",
+    )
