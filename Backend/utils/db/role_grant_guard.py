@@ -6,10 +6,10 @@ Used by every path that creates or reactivates a user_role_assignments row.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional, Tuple
 
 from ..auth_bridge import get_service_supabase_client
-from .permissions import check_user_permission
 
 DEVELOPER_LEVEL = 6
 
@@ -32,32 +32,68 @@ def _effective_level(level, name) -> int:
     return lvl
 
 
+def _is_live(assignment: dict, now: datetime) -> bool:
+    """Active and not expired. An unparseable expiry counts as expired (fail closed)."""
+    if assignment.get("is_active") is False:
+        return False
+    exp = assignment.get("expires_at")
+    if exp in (None, ""):
+        return True
+    try:
+        dt = datetime.fromisoformat(str(exp).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt > now
+    except Exception:
+        return False
+
+
+def requester_max_level(db, requesting_user_id: str, now: Optional[datetime] = None) -> int:
+    """
+    Highest level among the requester's live (active, unexpired) role assignments.
+    Read fresh (no cache) so a just-expired or revoked role cannot still be used to grant roles.
+    """
+    now = now or datetime.now(timezone.utc)
+    resp = (
+        db.table("user_role_assignments")
+        .select("is_active, expires_at, role:roles(level, name)")
+        .eq("user_id", requesting_user_id)
+        .execute()
+    )
+    best = 0
+    for a in getattr(resp, "data", None) or []:
+        if not _is_live(a, now):
+            continue
+        node = a.get("role") or {}
+        if isinstance(node, list):
+            node = node[0] if node else {}
+        if not isinstance(node, dict):
+            node = {}
+        best = max(best, _effective_level(node.get("level"), node.get("name")))
+    return best
+
+
 async def can_grant_role(requesting_user_id: str, role_id: Optional[str]) -> Tuple[bool, Optional[str]]:
     """Return (allowed, error_message). Fails closed on any lookup problem."""
     if not role_id:
         return False, "role_id is required"
     try:
-        resp = (
-            get_service_supabase_client()
-            .table("roles")
-            .select("level, name")
-            .eq("role_id", role_id)
-            .maybe_single()
-            .execute()
-        )
+        db = get_service_supabase_client()
+        resp = db.table("roles").select("level, name").eq("role_id", role_id).maybe_single().execute()
         role = getattr(resp, "data", None)
+        if not role:
+            return False, "Role not found"
+        my_level = requester_max_level(db, requesting_user_id)
     except Exception:
         return False, "Could not verify the role being granted"
-    if not role:
-        return False, "Role not found"
 
     level = _effective_level(role.get("level"), role.get("name"))
 
     if level >= DEVELOPER_LEVEL:
-        if not await check_user_permission(requesting_user_id, "developer"):
+        if my_level < DEVELOPER_LEVEL:
             return False, "Permission denied: only a developer can grant the DEVELOPER role"
         return True, None
 
-    if level > 0 and not await check_user_permission(requesting_user_id, str(level)):
+    if level > my_level:
         return False, "Permission denied: you cannot grant a role above your own level"
     return True, None

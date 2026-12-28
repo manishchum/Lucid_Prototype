@@ -36,10 +36,12 @@ def _lookup_db_email(user_id: str) -> Optional[str]:
 
 async def _is_internal_staff(auth_ctx: RequestAuth) -> bool:
     """
-    Defence in depth on top of the DEVELOPER role: the verified token email AND the email stored for
-    the user must both be in the internal domain, so a wrongly granted role is not enough.
+    Defence in depth on top of the DEVELOPER role: the provider-verified token email AND the email
+    stored for the user must both be in the internal domain, so a wrongly granted role is not enough.
     """
-    if auth_ctx.claims and auth_ctx.claims.get("email_verified") is False:
+    # Fail closed: a verified token is required, and its email must be verified by the provider
+    # (an unverified address can be typed by anyone). The stored email below is only a second check.
+    if not auth_ctx.claims or auth_ctx.claims.get("email_verified") is not True:
         return False
     if not _email_in_allowed_domain(auth_ctx.email):
         return False
