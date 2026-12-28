@@ -229,6 +229,31 @@ async def get_all_role_assignments(
         return {"data": None, "error": str(e)}
 
 
+def _expiry_is_extended(new_value, old_value) -> bool:
+    """
+    True when an expires_at change keeps the role alive longer (a later date, or no expiry at all).
+    Unparseable values count as an extension (fail closed). Setting an earlier expiry is not.
+    """
+    from datetime import datetime, timezone
+
+    def _parse(v):
+        dt = datetime.fromisoformat(str(v).strip().replace('Z', '+00:00'))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    if new_value is None or str(new_value).strip() == '':
+        return old_value is not None          # clearing an existing expiry extends; None -> None does not
+    try:
+        new_dt = _parse(new_value)
+    except Exception:
+        return True
+    if old_value is None:
+        return False                          # adding an expiry to a never-expiring grant shortens it
+    try:
+        return new_dt > _parse(old_value)
+    except Exception:
+        return True
+
+
 async def update_role_assignment(
     requesting_user_id: str,
     assignment_id: str,
@@ -277,16 +302,23 @@ async def update_role_assignment(
         # Reactivating an assignment is a grant: apply the same role-level rules.
         # Fail closed: is_active must be a real boolean (a string/int like "true"/1 must not skip the
         # gate and still be coerced to true by the database); only an explicit False skips the guard.
+        needs_grant_check = False
         if 'is_active' in filtered_updates:
             if not isinstance(filtered_updates['is_active'], bool):
                 return {"data": None, "error": "is_active must be a boolean"}
-            if filtered_updates['is_active']:
-                from .role_grant_guard import can_grant_role
-                grant_ok, grant_err = await can_grant_role(
-                    requesting_user_id, assignment_resp.data.get('role_id')
-                )
-                if not grant_ok:
-                    return {"data": None, "error": grant_err}
+            needs_grant_check = filtered_updates['is_active']
+        # Extending (or removing) the expiry also prolongs the role, so it is a grant too.
+        if 'expires_at' in filtered_updates and _expiry_is_extended(
+            filtered_updates['expires_at'], assignment_resp.data.get('expires_at')
+        ):
+            needs_grant_check = True
+        if needs_grant_check:
+            from .role_grant_guard import can_grant_role
+            grant_ok, grant_err = await can_grant_role(
+                requesting_user_id, assignment_resp.data.get('role_id')
+            )
+            if not grant_ok:
+                return {"data": None, "error": grant_err}
         
         # Update the assignment
         resp = service_supabase.table('user_role_assignments').update(
