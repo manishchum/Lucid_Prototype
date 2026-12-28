@@ -275,13 +275,18 @@ async def update_role_assignment(
             return {"data": None, "error": "No valid fields to update"}
 
         # Reactivating an assignment is a grant: apply the same role-level rules.
-        if filtered_updates.get('is_active') is True:
-            from .role_grant_guard import can_grant_role
-            grant_ok, grant_err = await can_grant_role(
-                requesting_user_id, assignment_resp.data.get('role_id')
-            )
-            if not grant_ok:
-                return {"data": None, "error": grant_err}
+        # Fail closed: is_active must be a real boolean (a string/int like "true"/1 must not skip the
+        # gate and still be coerced to true by the database); only an explicit False skips the guard.
+        if 'is_active' in filtered_updates:
+            if not isinstance(filtered_updates['is_active'], bool):
+                return {"data": None, "error": "is_active must be a boolean"}
+            if filtered_updates['is_active']:
+                from .role_grant_guard import can_grant_role
+                grant_ok, grant_err = await can_grant_role(
+                    requesting_user_id, assignment_resp.data.get('role_id')
+                )
+                if not grant_ok:
+                    return {"data": None, "error": grant_err}
         
         # Update the assignment
         resp = service_supabase.table('user_role_assignments').update(
