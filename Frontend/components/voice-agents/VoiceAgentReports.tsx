@@ -41,9 +41,17 @@ function formatDuration(seconds: number | null | undefined): string {
   return `${m}m ${rem}s`;
 }
 
+function parseUtcAwareDate(ts: string): Date {
+  const trimmed = ts.trim();
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed)) {
+    return new Date(`${trimmed.replace(' ', 'T')}Z`);
+  }
+  return new Date(trimmed);
+}
+
 function formatDateTime(ts: string | null | undefined): string {
   if (!ts) return '—';
-  const d = new Date(ts);
+  const d = parseUtcAwareDate(ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleString(undefined, {
     month: 'short',

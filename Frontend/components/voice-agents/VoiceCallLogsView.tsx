@@ -56,9 +56,18 @@ interface NormalizedCallLogRow {
   raw: Record<string, unknown>;
 }
 
+function parseUtcAwareDate(ts: string): Date {
+  const trimmed = ts.trim();
+  // Naive ISO timestamps (without Z or ±HH:MM offset) from backend/Sarvam are UTC
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed)) {
+    return new Date(`${trimmed.replace(' ', 'T')}Z`);
+  }
+  return new Date(trimmed);
+}
+
 function formatDateTime(ts: string | null | undefined): string {
   if (!ts) return '—';
-  const d = new Date(ts);
+  const d = parseUtcAwareDate(ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleString(undefined, {
     month: 'short',
@@ -182,7 +191,7 @@ function pickNested(
 
 function toTimestampMs(ts: string | null | undefined): number {
   if (!ts) return 0;
-  const ms = Date.parse(ts);
+  const ms = parseUtcAwareDate(ts).getTime();
   return Number.isNaN(ms) ? 0 : ms;
 }
 
