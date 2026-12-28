@@ -10,10 +10,10 @@ import { formatDateRange } from "@/lib/insights-format"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Skeleton } from "@/components/ui/skeleton"
 import { ComparisonCharts } from "@/components/developer-insights/ComparisonCharts"
 import { ConsumptionSection } from "@/components/developer-insights/ConsumptionSection"
 import { DurationSection } from "@/components/developer-insights/DurationSection"
+import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
 import { MeasureNote } from "@/components/developer-insights/MeasureNote"
 import { OutcomesSection } from "@/components/developer-insights/OutcomesSection"
@@ -40,18 +40,6 @@ function AccessDenied({ onHome }: { onHome: () => void }) {
           <Button onClick={onHome} className="w-full">Go back</Button>
         </CardContent>
       </Card>
-    </div>
-  )
-}
-
-function LoadingSkeleton() {
-  return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading insights">
-      <div className="grid gap-4 md:grid-cols-3">
-        {[0, 1, 2].map((i) => <Skeleton key={i} className="h-40 rounded-xl" />)}
-      </div>
-      <Skeleton className="h-64 rounded-xl" />
-      <Skeleton className="h-64 rounded-xl" />
     </div>
   )
 }
@@ -115,12 +103,14 @@ export default function DeveloperInsightsPage() {
   }, [allowed, query, load])
 
   if (authLoading) {
-    return <div className="mx-auto max-w-7xl p-6"><LoadingSkeleton /></div>
+    return <div className="mx-auto max-w-7xl p-6"><InsightsSkeleton /></div>
   }
   if (!allowed || state === "forbidden") {
     return <AccessDenied onHome={() => router.replace("/")} />
   }
 
+  // Skeleton on the very first render too (state is "idle" for one tick), and on every refetch.
+  const showSkeleton = state === "loading" || (state === "idle" && !data)
   const empty = state === "ready" && data !== null && data.summary.all.sessions === 0
 
   return (
@@ -161,10 +151,10 @@ export default function DeveloperInsightsPage() {
           </Alert>
         )}
 
-        {state === "loading" && !data && <LoadingSkeleton />}
+        {showSkeleton && <InsightsSkeleton />}
 
-        {data && state !== "error" && (
-          <div className={state === "loading" ? "space-y-8 opacity-60 transition-opacity" : "space-y-8"}>
+        {data && state === "ready" && (
+          <div className="space-y-8">
             {empty ? (
               <Card className="border-slate-200">
                 <CardContent className="p-8 text-center text-sm text-slate-600">
