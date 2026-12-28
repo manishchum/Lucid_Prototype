@@ -75,6 +75,7 @@ export const managerGroups: NavGroup[] = [
     items: [
       { key: 'analytics', label: 'Analytics', icon: BarChart3, href: MANAGE_HOME_HREF },
       { key: 'company-access', label: 'Company Access', icon: Building2, href: '/admin/dashboard/company-access', visibleWhen: (c) => c.isDeveloper },
+      { key: 'content-insights', label: 'Content Insights', icon: BarChart3, href: '/developer/insights', visibleWhen: (c) => c.isDeveloper },
       { key: 'tasks', label: 'Task Management', icon: ListChecks, href: '/task-manager', visibleWhen: (c) => c.hasFeature(FEATURES.TASK_MANAGEMENT) },
       { key: 'assignments', label: 'Assign Sprints', icon: Users, href: '/admin/dashboard/employees', visibleWhen: (c) => c.isAdminTier },
       { key: 'sprint-manager', label: 'Sprint Manager', icon: Upload, href: '/admin/dashboard/uploads', visibleWhen: (c) => c.isAdminTier },
