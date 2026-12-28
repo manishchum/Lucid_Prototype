@@ -976,14 +976,14 @@ class VoiceService:
             try:
                 detail_obj = await self.sarvam.get_campaign(ext_id)
             except SarvamAPIError as exc:
-                logger.warning("Failed to fetch Sarvam detail for campaign_id=%s: %s", ext_id, exc)
+                logger.warning("Failed to fetch campaign detail for campaign_id=%s: %s", ext_id, exc)
                 detail_obj = None
 
             cohorts: List[Dict[str, Any]] = []
             try:
                 cohorts = await self.sarvam.list_campaign_cohorts(ext_id)
             except SarvamAPIError as exc:
-                logger.warning("Failed to fetch Sarvam cohorts for campaign_id=%s: %s", ext_id, exc)
+                logger.warning("Failed to fetch campaign cohorts for campaign_id=%s: %s", ext_id, exc)
                 cohorts = []
 
             source = detail_obj or camp

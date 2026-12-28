@@ -536,7 +536,24 @@ class VoiceSurveyService:
 
     @staticmethod
     def _extract_agent_input_variable_names(agent_row: Optional[Dict[str, Any]]) -> Optional[Set[str]]:
-        """Legacy helper retained for backwards compatibility; campaign input_variables live on outbound_campaigns."""
+        """Extract declared input/app variable names from outbound_agents.agent_config if present."""
+        if not agent_row or not isinstance(agent_row.get("agent_config"), dict):
+            return None
+        cfg = agent_row["agent_config"]
+        for field in ("app_variables", "input_variables", "variables"):
+            raw = cfg.get(field)
+            if isinstance(raw, dict):
+                return {str(k).strip() for k in raw.keys() if str(k).strip()}
+            if isinstance(raw, list):
+                names: Set[str] = set()
+                for item in raw:
+                    if isinstance(item, str) and item.strip():
+                        names.add(item.strip())
+                    elif isinstance(item, dict):
+                        n = str(item.get("name") or item.get("key") or "").strip()
+                        if n:
+                            names.add(n)
+                return names
         return None
 
     @staticmethod
@@ -638,20 +655,30 @@ class VoiceSurveyService:
         var_defs = parse_campaign_input_variables(camp, active_only=True)
         return camp, agent_row, var_defs
 
-    @staticmethod
+    @classmethod
     def _build_app_variables(
+        cls,
         var_defs: List[Dict[str, Any]],
         target: Dict[str, Any],
         company_id: str,
         excel_vars: Optional[Dict[str, Any]] = None,
+        agent_row: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Construct Sarvam app_variables dynamically by merging Lucid employee attributes and validated Excel inputs."""
+        """Construct Sarvam app_variables from configured campaign/agent variables only."""
         app_vars: Dict[str, Any] = {}
-        if target.get("name"):
-            app_vars["name"] = target["name"]
-        if target.get("department_name"):
-            app_vars["department"] = target["department_name"]
         excel_map = excel_vars or {}
+        var_keys = {vd["key"] for vd in var_defs}
+        agent_allowed = cls._extract_agent_input_variable_names(agent_row)
+
+        if target.get("name") and (
+            "name" in var_keys or (agent_allowed is not None and "name" in agent_allowed)
+        ):
+            app_vars["name"] = target["name"]
+        if target.get("department_name") and (
+            "department" in var_keys or (agent_allowed is not None and "department" in agent_allowed)
+        ):
+            app_vars["department"] = target["department_name"]
+
         for vd in var_defs:
             key = vd["key"]
             if key in excel_map and excel_map[key] is not None:
@@ -910,7 +937,7 @@ class VoiceSurveyService:
             )
         _recent_survey_requests[dedupe_key] = now_m
 
-        camp, _agent_row, var_defs = self._verify_campaign_for_company(
+        camp, agent_row, var_defs = self._verify_campaign_for_company(
             company_id=target_company_id,
             campaign_id=req.campaign_id,
             user_id=user_id,
@@ -976,7 +1003,9 @@ class VoiceSurveyService:
                 "sub_department_name": str(sub_obj.get("sub_function_name") or "") or None,
                 "manager_id": str(u["manager_id"]) if u.get("manager_id") else None,
             }
-            target_info["app_variables"] = self._build_app_variables(var_defs, target_info, target_company_id)
+            target_info["app_variables"] = self._build_app_variables(
+                var_defs, target_info, target_company_id, agent_row=agent_row
+            )
             valid_targets.append(target_info)
 
         if not valid_targets:
@@ -1137,7 +1166,7 @@ class VoiceSurveyService:
                             supabase_admin.table("voiceagent_call_executions").update(
                                 {
                                     "completion_status": "failed",
-                                    "failure_reason": str(ur.get("reason") or "Rejected by provider")[:500],
+                                    "failure_reason": str(ur.get("reason") or "Rejected during cohort submission")[:500],
                                 }
                             ).eq("id", rej_exec_id).execute()
 
@@ -1188,7 +1217,7 @@ class VoiceSurveyService:
         if accepted_count == 0:
             raise HTTPException(
                 status_code=502,
-                detail=f"Sarvam rejected cohort submission: {'; '.join(chunk_errors) or 'All recipients rejected by provider'}",
+                detail=f"Campaign cohort submission rejected: {'; '.join(chunk_errors) or 'All recipients were rejected'}",
             )
 
         return {
@@ -1221,7 +1250,7 @@ class VoiceSurveyService:
     ) -> Tuple[bytes, str]:
         """Generate a campaign-specific bulk .xlsx template with user_name, phone_number, and any campaign variables."""
         self._assert_can_initiate_calls(is_super_admin=is_super_admin, is_developer=is_developer)
-        camp, _agent_row, var_defs = self._verify_campaign_for_company(
+        camp, agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=campaign_id,
             user_id=user_id,
@@ -1342,7 +1371,7 @@ class VoiceSurveyService:
                 )
             _recent_survey_requests[dedupe_key] = now_m
 
-        camp, _agent_row, var_defs = self._verify_campaign_for_company(
+        camp, agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=campaign_id,
             user_id=user_id,
@@ -1510,6 +1539,7 @@ class VoiceSurveyService:
                 company_id=company_id,
                 excel_vars=excel_vars,
                 row_dicts=row_dicts,
+                agent_row=agent_row,
             )
         else:
             all_rows, valid_targets, valid_preview, invalid_rows = self._validate_excel_row_dicts(
@@ -1519,6 +1549,7 @@ class VoiceSurveyService:
                 is_company_admin=is_company_admin,
                 excel_vars=excel_vars,
                 row_dicts=row_dicts,
+                agent_row=agent_row,
             )
 
         if not confirm:
@@ -1554,7 +1585,7 @@ class VoiceSurveyService:
         if not valid_targets:
             raise HTTPException(
                 status_code=400,
-                detail="No valid employees found in workbook. Nothing was submitted to Sarvam.",
+                detail="No valid employees found in workbook. Nothing was submitted to campaign cohort.",
             )
 
         resolved_batch_name = (batch_name or "").strip() or (
@@ -1584,6 +1615,7 @@ class VoiceSurveyService:
         excel_vars: List[Dict[str, Any]],
         row_dicts: List[Dict[str, Any]],
         pre_seen_emp_ids: Optional[Set[str]] = None,
+        agent_row: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Server-side validation of Excel rows against public.users, manager scope, and campaign input_variables."""
         candidate_ids = list(
@@ -1757,7 +1789,7 @@ class VoiceSurveyService:
                 "manager_id": str(u["manager_id"]) if u.get("manager_id") else None,
             }
             target_info["app_variables"] = self._build_app_variables(
-                excel_vars, target_info, company_id, excel_vars=excel_vals
+                excel_vars, target_info, company_id, excel_vars=excel_vals, agent_row=agent_row
             )
             valid_targets.append(target_info)
             preview_row = {
@@ -1786,6 +1818,7 @@ class VoiceSurveyService:
         excel_vars: List[Dict[str, Any]],
         row_dicts: List[Dict[str, Any]],
         pre_seen_phones: Optional[Set[str]] = None,
+        agent_row: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Validate bulk Excel rows with user_name, 10-digit phone_number, and optional campaign variables."""
         seen_phones: Set[str] = set(pre_seen_phones or set())
@@ -1910,7 +1943,7 @@ class VoiceSurveyService:
                 "manager_id": None,
             }
             target_info["app_variables"] = self._build_app_variables(
-                excel_vars, target_info, company_id, excel_vars=excel_vals
+                excel_vars, target_info, company_id, excel_vars=excel_vals, agent_row=agent_row
             )
             valid_targets.append(target_info)
             masked_ph = mask_phone_number(str(norm_phone))
@@ -2099,7 +2132,7 @@ class VoiceSurveyService:
     ) -> Dict[str, Any]:
         """Revalidate a single edited Excel row against Lucid DB or bulk contact rules and campaign input_variables."""
         self._assert_can_initiate_calls(is_super_admin=is_super_admin, is_developer=is_developer)
-        camp, _agent_row, var_defs = self._verify_campaign_for_company(
+        camp, agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=req.campaign_id,
             user_id=user_id,
@@ -2166,6 +2199,7 @@ class VoiceSurveyService:
                     }
                 ],
                 pre_seen_phones=pre_seen_phones,
+                agent_row=agent_row,
             )
         else:
             pre_seen = set(locked_emp_ids) | {
@@ -2187,6 +2221,7 @@ class VoiceSurveyService:
                     }
                 ],
                 pre_seen_emp_ids=pre_seen,
+                agent_row=agent_row,
             )
         result_row = all_rows[0]
 
@@ -2263,7 +2298,7 @@ class VoiceSurveyService:
             )
         _recent_survey_requests[dedupe_key] = now_m
 
-        camp, _agent_row, var_defs = self._verify_campaign_for_company(
+        camp, agent_row, var_defs = self._verify_campaign_for_company(
             company_id=company_id,
             campaign_id=req.campaign_id,
             user_id=user_id,
@@ -2293,7 +2328,7 @@ class VoiceSurveyService:
             if not locked_execs:
                 raise HTTPException(
                     status_code=400,
-                    detail="No valid recipients remain in batch. Nothing was submitted to Sarvam.",
+                    detail="No valid recipients remain in batch. Nothing was submitted to campaign cohort.",
                 )
 
             emp_execs = [ex for ex in locked_execs if ex.get("employee_user_id")]
@@ -2367,13 +2402,19 @@ class VoiceSurveyService:
                     company_id=company_id,
                     excel_vars=excel_vars,
                     row_dicts=bulk_row_dicts,
+                    agent_row=agent_row,
                 )
                 extra_invalid.extend(bulk_invalid)
                 bulk_by_phone = {t["phone"]: t for t in bulk_verified}
                 for ex in bulk_execs:
                     bt = bulk_by_phone.get(str(ex.get("recipient_phone") or ""))
                     if bt:
-                        execs_to_submit.append(ex)
+                        supabase_admin.table("voiceagent_call_executions").update(
+                            {"initial_agent_variables": bt.get("app_variables") or None}
+                        ).eq("id", str(ex["id"])).execute()
+                        ex_copy = dict(ex)
+                        ex_copy["initial_agent_variables"] = bt.get("app_variables") or None
+                        execs_to_submit.append(ex_copy)
                     else:
                         supabase_admin.table("voiceagent_call_executions").update(
                             {"completion_status": "failed", "failure_reason": "Failed final server-side validation"}
@@ -2382,7 +2423,7 @@ class VoiceSurveyService:
             if not execs_to_submit:
                 raise HTTPException(
                     status_code=400,
-                    detail="No valid recipients remain after final server validation. Nothing was submitted to Sarvam.",
+                    detail="No valid recipients remain after final server validation. Nothing was submitted to campaign cohort.",
                 )
 
             existing_invalid = batch.get("invalid_rows") if isinstance(batch.get("invalid_rows"), list) else []
@@ -2421,6 +2462,7 @@ class VoiceSurveyService:
                 company_id=company_id,
                 excel_vars=excel_vars,
                 row_dicts=row_dicts,
+                agent_row=agent_row,
             )
         else:
             row_dicts = [
@@ -2438,6 +2480,7 @@ class VoiceSurveyService:
                 is_company_admin=is_company_admin,
                 excel_vars=excel_vars,
                 row_dicts=row_dicts,
+                agent_row=agent_row,
             )
 
         if not valid_targets:
@@ -2526,7 +2569,7 @@ class VoiceSurveyService:
                             supabase_admin.table("voiceagent_call_executions").update(
                                 {
                                     "completion_status": "failed",
-                                    "failure_reason": str(ur.get("reason") or "Rejected by provider")[:500],
+                                    "failure_reason": str(ur.get("reason") or "Rejected during cohort submission")[:500],
                                 }
                             ).eq("id", rej_exec_id).execute()
 
@@ -2556,7 +2599,7 @@ class VoiceSurveyService:
         if accepted_count == 0:
             raise HTTPException(
                 status_code=502,
-                detail=f"Sarvam rejected cohort submission: {'; '.join(chunk_errors) or 'All recipients rejected by provider'}",
+                detail=f"Campaign cohort submission rejected: {'; '.join(chunk_errors) or 'All recipients were rejected'}",
             )
 
         return {

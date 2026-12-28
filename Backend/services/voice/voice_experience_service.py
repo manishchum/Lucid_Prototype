@@ -1058,7 +1058,7 @@ class VoiceExperienceService:
         if not sarvam_campaign_id:
             raise HTTPException(
                 status_code=400,
-                detail="This campaign does not have a valid Sarvam campaign ID configured.",
+                detail="This campaign does not have a valid external campaign ID configured.",
             )
 
         cooldown_key = f"call:{company_id}:{user_id}:{row['id']}"

@@ -33,22 +33,22 @@ class SarvamAPIError(Exception):
 
 
 class SarvamConfigError(SarvamAPIError):
-    def __init__(self, message: str = "Voice provider configuration is incomplete."):
+    def __init__(self, message: str = "Voice service configuration is incomplete."):
         super().__init__(message, status_code=503)
 
 
 class SarvamAuthError(SarvamAPIError):
-    def __init__(self, message: str = "Voice provider authentication failed."):
+    def __init__(self, message: str = "Voice service authentication failed."):
         super().__init__(message, status_code=502)
 
 
 class SarvamRateLimitError(SarvamAPIError):
-    def __init__(self, message: str = "Voice provider rate limit exceeded."):
+    def __init__(self, message: str = "Voice service rate limit exceeded."):
         super().__init__(message, status_code=429)
 
 
 class SarvamTimeoutError(SarvamAPIError):
-    def __init__(self, message: str = "Voice provider request timed out."):
+    def __init__(self, message: str = "Voice service request timed out."):
         super().__init__(message, status_code=504)
 
 
@@ -119,7 +119,7 @@ class SarvamService:
         ]
         if missing:
             raise SarvamConfigError(
-                f"Voice provider integration is not configured on the server (missing: {', '.join(missing)})."
+                f"Voice service is not configured on the server (missing: {', '.join(missing)})."
             )
 
     def _headers(self) -> Dict[str, str]:
@@ -152,7 +152,7 @@ class SarvamService:
                     )
 
                 if response.status_code in (401, 403):
-                    raise SarvamAuthError("Voice provider rejected the configured credentials.")
+                    raise SarvamAuthError("Voice service rejected the configured credentials.")
                 if response.status_code == 404:
                     raise SarvamAPIError("Requested voice resource was not found.", status_code=404)
                 if response.status_code == 429:
@@ -165,20 +165,20 @@ class SarvamService:
                         await asyncio.sleep(0.5 * (2**attempt))
                         continue
                     raise SarvamAPIError(
-                        f"Voice provider upstream error ({response.status_code}).",
+                        f"Voice service error ({response.status_code}).",
                         status_code=502,
                     )
                 if response.status_code >= 400:
-                    detail_msg = f"Voice provider request failed with status {response.status_code}."
+                    detail_msg = f"Voice service request failed with status {response.status_code}."
                     try:
                         err_json = response.json()
                         if isinstance(err_json, dict):
                             raw_detail = err_json.get("detail") or err_json.get("message") or err_json.get("error")
                             if raw_detail:
-                                detail_msg = f"Voice provider ({response.status_code}): {str(raw_detail)[:300]}"
+                                detail_msg = f"Voice service ({response.status_code}): {str(raw_detail)[:300]}"
                     except Exception:
                         if response.text:
-                            detail_msg = f"Voice provider ({response.status_code}): {response.text[:300]}"
+                            detail_msg = f"Voice service ({response.status_code}): {response.text[:300]}"
                     raise SarvamAPIError(
                         detail_msg,
                         status_code=response.status_code if response.status_code in (400, 409, 422) else 502,
@@ -200,9 +200,9 @@ class SarvamService:
                 if attempt < self.max_retries:
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
-                raise SarvamAPIError("Failed to communicate with voice provider.", status_code=502) from exc
+                raise SarvamAPIError("Failed to communicate with voice service.", status_code=502) from exc
 
-        raise SarvamAPIError(f"Voice provider request failed: {last_exc}", status_code=502)
+        raise SarvamAPIError(f"Voice service request failed: {last_exc}", status_code=502)
 
     async def _request_bytes(self, path: str) -> Optional[bytes]:
         self._validate_config()
@@ -213,19 +213,19 @@ class SarvamService:
             if response.status_code == 404:
                 return None
             if response.status_code in (401, 403):
-                raise SarvamAuthError("Voice provider rejected the configured credentials.")
+                raise SarvamAuthError("Voice service rejected the configured credentials.")
             if response.status_code == 429:
                 raise SarvamRateLimitError()
             if response.status_code >= 400:
                 raise SarvamAPIError(
-                    f"Voice provider binary fetch failed with status {response.status_code}.",
+                    f"Voice recording fetch failed with status {response.status_code}.",
                     status_code=502,
                 )
             return response.content
         except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise SarvamTimeoutError() from exc
         except httpx.HTTPError as exc:
-            raise SarvamAPIError("Failed to fetch binary resource from voice provider.", status_code=502) from exc
+            raise SarvamAPIError("Failed to fetch binary resource from voice service.", status_code=502) from exc
 
     @staticmethod
     def _normalize_schedule(raw: Optional[Dict[str, Any]]) -> Optional[SarvamScheduleConfig]:
@@ -598,7 +598,7 @@ class SarvamService:
                         "agent_phone_number": str(endpoints[0]["phone_number"]),
                     }
         except Exception as exc:
-            logger.debug("Could not auto-resolve Sarvam telephony connection: %s", exc)
+            logger.debug("Could not auto-resolve voice telephony connection: %s", exc)
         return None
 
     async def place_phone_test_call(
@@ -614,19 +614,29 @@ class SarvamService:
         conn_cfg = connection_config or await self._resolve_default_connection_config()
         if not conn_cfg:
             raise SarvamConfigError(
-                "No active telephony connection/endpoint found in the Sarvam workspace for instant outbound calls. "
-                "Use campaign cohort streaming or configure a telephony connection in Sarvam."
+                "No active telephony connection/endpoint found in the voice workspace for instant outbound calls. "
+                "Use campaign cohort streaming or configure a telephony connection in the voice workspace."
             )
 
         app_cfg: Dict[str, Any] = {"app_id": app_id, "connection_config": conn_cfg}
         if app_version is not None:
             app_cfg["app_version"] = app_version
 
+        normalized_app_vars = (
+            {
+                str(k): (str(v).lower() if isinstance(v, bool) else str(v))
+                for k, v in app_variables.items()
+                if v is not None
+            }
+            if app_variables
+            else None
+        )
+
         results: List[Dict[str, Any]] = []
         for phone in phone_numbers:
             user_cfg: Dict[str, Any] = {"user_phone_number": phone}
-            if app_variables:
-                user_cfg["app_variables"] = app_variables
+            if normalized_app_vars:
+                user_cfg["app_variables"] = normalized_app_vars
             body: Dict[str, Any] = {
                 "app_config": app_cfg,
                 "user_config": user_cfg,
@@ -703,7 +713,7 @@ class SarvamService:
             raise SarvamAPIError("At least one user is required for cohort streaming.", status_code=400)
         if len(users) > 1000:
             raise SarvamAPIError(
-                f"Sarvam cohorts/stream accepts at most 1000 users per request (received {len(users)}).",
+                f"Campaign cohort streaming accepts at most 1000 users per request (received {len(users)}).",
                 status_code=400,
             )
         safe_name = self._sanitize_cohort_name(name)
@@ -723,7 +733,7 @@ class SarvamService:
                 entry["user_identifier"] = str(u["user_identifier"]).strip()
             if isinstance(u.get("app_variables"), dict) and u["app_variables"]:
                 entry["app_variables"] = {
-                    str(k): (v if isinstance(v, (int, float, bool)) else str(v))
+                    str(k): (str(v).lower() if isinstance(v, bool) else str(v))
                     for k, v in u["app_variables"].items()
                     if v is not None
                 }
@@ -740,7 +750,7 @@ class SarvamService:
             for u in normalized_users
         ]
         logger.info(
-            "Sarvam cohorts/stream request: org=%s workspace=%s campaign_id=%s cohort_name=%s user_count=%d payload=%s",
+            "Campaign cohorts/stream request: org=%s workspace=%s campaign_id=%s cohort_name=%s user_count=%d payload=%s",
             self.org_id,
             self.workspace_id,
             campaign_id,
@@ -751,7 +761,7 @@ class SarvamService:
         data = await self._request_json("POST", path, json_body={"name": safe_name, "users": normalized_users})
         sanitized_resp = sanitize_provider_payload(data)
         logger.info(
-            "Sarvam cohorts/stream response: campaign_id=%s cohort_id=%s status=%s response=%s",
+            "Campaign cohorts/stream response: campaign_id=%s cohort_id=%s status=%s response=%s",
             campaign_id,
             sanitized_resp.get("cohort_id") or sanitized_resp.get("id"),
             sanitized_resp.get("status"),
@@ -774,7 +784,7 @@ class SarvamService:
                 if isinstance(item, dict):
                     phone = str(item.get("user_phone_number") or item.get("phone_number") or "").strip()
                     ident = str(item.get("user_identifier") or "").strip()
-                    reason = str(item.get("reason") or item.get("error") or item.get("message") or "Rejected by provider")
+                    reason = str(item.get("reason") or item.get("error") or item.get("message") or "Rejected during cohort submission")
                     if phone:
                         rejected_by_key[phone] = reason
                     if ident:
@@ -926,7 +936,7 @@ class SarvamService:
         if not clean_url.startswith("https://") or len(clean_url) > 2048:
             raise SarvamAPIError("Webhook url must be a valid https:// URL (max 2048 chars).", status_code=400)
         if custom_headers and len(custom_headers) > 10:
-            raise SarvamAPIError("Sarvam allows at most 10 custom_headers per webhook.", status_code=400)
+            raise SarvamAPIError("At most 10 custom_headers are allowed per webhook.", status_code=400)
         path = f"/scheduling/v1/orgs/{self.org_id}/workspaces/{self.workspace_id}/webhooks"
         body: Dict[str, Any] = {"name": clean_name, "url": clean_url}
         if custom_headers:
