@@ -85,6 +85,13 @@ async def assign_user_role(
                 "data": None,
                 "error": "Permission denied: Only company admins can assign roles"
             }
+
+        # Never grant a role above the requester's own level (DEVELOPER: developers only).
+        # Covers both a new assignment and the reactivation of an inactive one below.
+        from .role_grant_guard import can_grant_role
+        grant_ok, grant_err = await can_grant_role(requesting_user_id, role_id)
+        if not grant_ok:
+            return {"data": None, "error": grant_err}
         
         # Build assignment object
         assignment = {
@@ -266,6 +273,15 @@ async def update_role_assignment(
         
         if not filtered_updates:
             return {"data": None, "error": "No valid fields to update"}
+
+        # Reactivating an assignment is a grant: apply the same role-level rules.
+        if filtered_updates.get('is_active') is True:
+            from .role_grant_guard import can_grant_role
+            grant_ok, grant_err = await can_grant_role(
+                requesting_user_id, assignment_resp.data.get('role_id')
+            )
+            if not grant_ok:
+                return {"data": None, "error": grant_err}
         
         # Update the assignment
         resp = service_supabase.table('user_role_assignments').update(

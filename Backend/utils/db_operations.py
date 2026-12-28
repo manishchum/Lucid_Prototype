@@ -549,6 +549,11 @@ async def assign_user_role(requesting_user_id: str, target_user_id: str, role_da
         if not has_perm or not has_access:
             return {"data": None, "error": "Permission denied: Only company admins can assign roles"}
 
+        from utils.db.role_grant_guard import can_grant_role
+        grant_ok, grant_err = await can_grant_role(requesting_user_id, role_data.get('role_id'))
+        if not grant_ok:
+            return {"data": None, "error": grant_err}
+
         assignment = {
             "user_id": target_user_id,
             "assigned_by": requesting_user_id,
