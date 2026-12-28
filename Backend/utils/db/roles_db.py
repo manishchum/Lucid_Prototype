@@ -229,27 +229,26 @@ async def get_all_role_assignments(
         return {"data": None, "error": str(e)}
 
 
+def _parse_expiry(value):
+    """Parse once to a timezone-aware UTC datetime. Naive values are taken as UTC. Raises ValueError."""
+    from datetime import datetime, timezone
+
+    dt = datetime.fromisoformat(str(value).strip().replace('Z', '+00:00'))
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
 def _expiry_is_extended(new_value, old_value) -> bool:
     """
     True when an expires_at change keeps the role alive longer (a later date, or no expiry at all).
-    Unparseable values count as an extension (fail closed). Setting an earlier expiry is not.
+    `new_value` must already be canonical (None or an aware UTC datetime). An unparseable stored value
+    counts as an extension (fail closed). Setting an earlier expiry is not an extension.
     """
-    from datetime import datetime, timezone
-
-    def _parse(v):
-        dt = datetime.fromisoformat(str(v).strip().replace('Z', '+00:00'))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-    if new_value is None or str(new_value).strip() == '':
+    if new_value is None:
         return old_value is not None          # clearing an existing expiry extends; None -> None does not
-    try:
-        new_dt = _parse(new_value)
-    except Exception:
-        return True
     if old_value is None:
         return False                          # adding an expiry to a never-expiring grant shortens it
     try:
-        return new_dt > _parse(old_value)
+        return new_value > _parse_expiry(old_value)
     except Exception:
         return True
 
@@ -308,10 +307,20 @@ async def update_role_assignment(
                 return {"data": None, "error": "is_active must be a boolean"}
             needs_grant_check = filtered_updates['is_active']
         # Extending (or removing) the expiry also prolongs the role, so it is a grant too.
-        if 'expires_at' in filtered_updates and _expiry_is_extended(
-            filtered_updates['expires_at'], assignment_resp.data.get('expires_at')
-        ):
-            needs_grant_check = True
+        # Parse once and write that same canonical UTC value, so the value we compared is exactly
+        # the value the database stores (no parser differences between Python and Postgres).
+        if 'expires_at' in filtered_updates:
+            raw_expiry = filtered_updates['expires_at']
+            if raw_expiry is None or (isinstance(raw_expiry, str) and raw_expiry.strip() == ''):
+                canonical_expiry = None
+            else:
+                try:
+                    canonical_expiry = _parse_expiry(raw_expiry)
+                except Exception:
+                    return {"data": None, "error": "expires_at must be an ISO-8601 timestamp"}
+            if _expiry_is_extended(canonical_expiry, assignment_resp.data.get('expires_at')):
+                needs_grant_check = True
+            filtered_updates['expires_at'] = canonical_expiry.isoformat() if canonical_expiry else None
         if needs_grant_check:
             if str(target_user_id) == str(requesting_user_id):
                 return {"data": None, "error": "Permission denied: you cannot extend or reactivate your own role assignment"}
