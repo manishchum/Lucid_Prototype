@@ -154,7 +154,7 @@ export const OutboundExecutionModal: React.FC<OutboundExecutionModalProps> = ({
               <div className="flex justify-between">
                 <span className="text-slate-500">Agent</span>
                 <span className="font-medium text-slate-900">
-                  {campaign.agent_name || 'Sarvam Voice Agent'}
+                  {campaign.agent_name || 'Voice Agent'}
                 </span>
               </div>
               {campaign.schedule_summary && (
