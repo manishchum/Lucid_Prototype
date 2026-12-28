@@ -14,7 +14,8 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
   ]
   const percents = [
     { metric: "Completed", podcast: podcast.completion_pct ?? 0, video: video.completion_pct ?? 0 },
-    { metric: "Avg % consumed", podcast: podcast.avg_progress_pct ?? 0, video: video.avg_progress_pct ?? 0 },
+    { metric: "Avg % watched", podcast: podcast.avg_watched_pct ?? 0, video: video.avg_watched_pct ?? 0 },
+    { metric: "Avg furthest point", podcast: podcast.avg_progress_pct ?? 0, video: video.avg_progress_pct ?? 0 },
   ]
 
   if (!hasData) return null

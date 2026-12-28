@@ -42,7 +42,8 @@ def shape_content_response(
             "sessions": r.get("sessions", 0),
             "total_seconds": r.get("total_seconds", 0),
             "avg_seconds": r.get("avg_seconds"),
-            "avg_progress_pct": r.get("avg_progress_pct"),
+            "avg_progress_pct": r.get("avg_progress_pct"),   # furthest point reached (skips raise it)
+            "avg_watched_pct": r.get("avg_watched_pct"),     # time actually played (skips do not)
             "completion_pct": r.get("completion_pct"),
             "completed_sessions": r.get("completed_sessions", 0),
             "avg_content_seconds": r.get("avg_content_seconds"),
@@ -81,10 +82,11 @@ def shape_content_response(
                 "total_seconds": r.get("total_seconds", 0),
                 "avg_seconds": r.get("avg_seconds"),
                 "avg_progress_pct": r.get("avg_progress_pct"),
+                "avg_watched_pct": r.get("avg_watched_pct"),
                 "completion_pct": r.get("completion_pct"),
             }
     zero = {"sessions": 0, "learners": 0, "total_seconds": 0, "avg_seconds": None,
-            "avg_progress_pct": None, "completion_pct": None}
+            "avg_progress_pct": None, "avg_watched_pct": None, "completion_pct": None}
     for k in summary_by_type:
         summary_by_type[k] = summary_by_type[k] or dict(zero)
 

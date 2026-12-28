@@ -6,7 +6,8 @@ export interface FormatStats {
   sessions: number
   total_seconds: number
   avg_seconds: number | null
-  avg_progress_pct: number | null
+  avg_progress_pct: number | null // furthest point reached (skipping ahead raises it)
+  avg_watched_pct: number | null // time actually played (skipping ahead does not)
   completion_pct: number | null
   completed_sessions: number
   avg_content_seconds: number | null
@@ -27,6 +28,7 @@ export interface SummaryStats {
   total_seconds: number
   avg_seconds: number | null
   avg_progress_pct: number | null
+  avg_watched_pct: number | null
   completion_pct: number | null
 }
 

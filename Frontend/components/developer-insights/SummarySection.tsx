@@ -29,7 +29,8 @@ function SummaryCard({ title, icon, stats, accent }: { title: string; icon: Reac
         <Stat label="Total time" value={formatDuration(stats.total_seconds)} />
         <Stat label="Avg per session" value={formatDuration(stats.avg_seconds)} />
         <Stat label="Completed" value={formatPct(stats.completion_pct, 1)} />
-        <Stat label="Avg % consumed" value={formatPct(stats.avg_progress_pct, 1)} />
+        <Stat label="Avg % watched" value={formatPct(stats.avg_watched_pct, 1)} />
+        <Stat label="Avg furthest point" value={formatPct(stats.avg_progress_pct, 1)} />
       </CardContent>
     </Card>
   )
