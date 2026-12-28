@@ -6,6 +6,7 @@ Used by every path that creates or reactivates a user_role_assignments row.
 """
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
@@ -30,6 +31,17 @@ def _effective_level(level, name) -> int:
     elif "manager" in n:
         lvl = max(lvl, 2)
     return lvl
+
+
+def same_or_invalid_user(a, b) -> bool:
+    """
+    True when both ids are the same user, or when either is not a valid UUID (fail closed).
+    Compares parsed UUIDs, so case, braces, 'urn:uuid:' and missing hyphens cannot hide a match.
+    """
+    try:
+        return uuid.UUID(str(a).strip()) == uuid.UUID(str(b).strip())
+    except Exception:
+        return True
 
 
 def _is_live(assignment: dict, now: datetime) -> bool:
@@ -76,15 +88,16 @@ def requester_max_level(db, requesting_user_id: str, now: Optional[datetime] = N
 async def can_grant_role(
     requesting_user_id: str,
     role_id: Optional[str],
-    target_user_id: Optional[str] = None,
+    target_user_id: str,
 ) -> Tuple[bool, Optional[str]]:
     """
-    Return (allowed, error_message). Fails closed on any lookup problem.
+    Return (allowed, error_message). Fails closed on any lookup problem or invalid id.
     Nobody grants (or reactivates/extends) a role for themselves: someone else must do it.
+    `target_user_id` is required so no caller can skip the self-grant check.
     """
     if not role_id:
         return False, "role_id is required"
-    if target_user_id is not None and str(target_user_id).strip().lower() == str(requesting_user_id).strip().lower():
+    if same_or_invalid_user(requesting_user_id, target_user_id):
         return False, "Permission denied: you cannot grant a role to yourself"
     try:
         db = get_service_supabase_client()

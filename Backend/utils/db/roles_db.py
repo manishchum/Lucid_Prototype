@@ -322,9 +322,9 @@ async def update_role_assignment(
                 needs_grant_check = True
             filtered_updates['expires_at'] = canonical_expiry.isoformat() if canonical_expiry else None
         if needs_grant_check:
-            if str(target_user_id) == str(requesting_user_id):
+            from .role_grant_guard import can_grant_role, same_or_invalid_user
+            if same_or_invalid_user(target_user_id, requesting_user_id):
                 return {"data": None, "error": "Permission denied: you cannot extend or reactivate your own role assignment"}
-            from .role_grant_guard import can_grant_role
             grant_ok, grant_err = await can_grant_role(
                 requesting_user_id, assignment_resp.data.get('role_id'), target_user_id
             )
