@@ -135,9 +135,10 @@ async def ingest_sessions(
 
     db = get_service_supabase_client()
 
-    if not company_id:
-        u = db.table("users").select("company_id").eq("user_id", user_id).maybe_single().execute()
-        company_id = (getattr(u, "data", None) or {}).get("company_id")
+    # Tenant authorization never trusts request-derived context (e.g. an X-Company-ID header):
+    # the company always comes from the users table for the authenticated user.
+    u = db.table("users").select("company_id").eq("user_id", user_id).maybe_single().execute()
+    company_id = (getattr(u, "data", None) or {}).get("company_id")
 
     if not company_id:  # fail closed: without a tenant we cannot authorize any module
         return {

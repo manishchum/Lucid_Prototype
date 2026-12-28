@@ -523,14 +523,16 @@ Review the questions you missed and study the related concepts to improve your u
             print(f"✅ Module progress updated directly for user={user_id}, processed_module_id={target_pm_id}")
 
             # Insights: record the quiz outcome (fire-and-forget; baseline is not module content).
-            if not is_baseline_assessment:
+            # Module id comes from the assessment row, never from the request body.
+            _analytics_pm = assessment.get("processed_module_id")
+            if (not is_baseline_assessment) and _analytics_pm:
                 try:
                     import asyncio
                     from services.mixpanel_forwarder import track_quiz_submit
                     _data = (prog_res or {}).get("data") or {}
                     asyncio.create_task(track_quiz_submit(
                         user_id=str(user_id),
-                        processed_module_id=str(target_pm_id),
+                        processed_module_id=str(_analytics_pm),
                         score=score,
                         max_score=maxScore,
                         pass_status=_data.get("pass_status") if isinstance(_data, dict) else None,
