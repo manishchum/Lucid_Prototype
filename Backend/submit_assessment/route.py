@@ -522,6 +522,24 @@ Review the questions you missed and study the related concepts to improve your u
             )
             print(f"✅ Module progress updated directly for user={user_id}, processed_module_id={target_pm_id}")
 
+            # Insights: record the quiz outcome (fire-and-forget; baseline is not module content).
+            if not is_baseline_assessment:
+                try:
+                    import asyncio
+                    from services.mixpanel_forwarder import track_quiz_submit
+                    _data = (prog_res or {}).get("data") or {}
+                    asyncio.create_task(track_quiz_submit(
+                        user_id=str(user_id),
+                        processed_module_id=str(target_pm_id),
+                        score=score,
+                        max_score=maxScore,
+                        pass_status=_data.get("pass_status") if isinstance(_data, dict) else None,
+                        assessment_type=assessment.get("type"),
+                        company_id=str(assessment.get("company_id")) if assessment.get("company_id") else None,
+                    ))
+                except Exception as insights_err:
+                    print("⚠️ quiz insights tracking skipped:", insights_err)
+
             # Trigger quiz completion notifications
             try:
                 from routes.module_progress import _trigger_quiz_completion_notifications

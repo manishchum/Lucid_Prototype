@@ -1,0 +1,257 @@
+"""
+Podcast / explainer-video session ingestion.
+
+Pure helpers (normalisation, capping, merging) are kept free of I/O so they can be unit tested;
+`ingest_sessions` does the database work.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger("lucid.content_events")
+
+COMPLETION_THRESHOLD = 0.9      # >= 90% of the content actually played counts as completed
+MAX_WATCH_RATIO = 1.5           # watched time may not exceed 1.5x content length (replays/pauses)
+MAX_SECONDS = 86400
+KNOWN_LANGUAGES = {
+    "en", "hinglish", "hindi", "bengali", "kannada", "tamil", "telugu", "marathi",
+    "german", "spanish", "french", "italian", "russian", "polish", "ukrainian", "romanian",
+    "dutch", "punjabi", "gujarati", "urdu", "odia",
+}
+_LANG_RE = re.compile(r"[^a-z0-9_\-]")
+
+
+def normalize_language(raw: Optional[str]) -> Tuple[str, Optional[str]]:
+    """Return (language, raw_if_unknown). Unknown values are stored as 'other' + raw in metadata."""
+    value = _LANG_RE.sub("", (raw or "en").strip().lower())[:32] or "en"
+    if value in ("english", "en-us", "en-gb", "en_in", "en-in"):
+        value = "en"
+    if value in KNOWN_LANGUAGES:
+        return value, None
+    return "other", value
+
+
+def _clamp_int(value: Any, upper: int = MAX_SECONDS) -> int:
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(number, upper))
+
+
+def build_session_row(
+    event: Dict[str, Any],
+    existing: Optional[Dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Turn one client session summary into a DB row (without identity fields).
+
+    Client values are cumulative for the session. Against an existing row we keep the larger of
+    each value, so a late or out-of-order flush can never shrink a session.
+    """
+    now = now or datetime.now(timezone.utc)
+    duration = _clamp_int(event.get("content_duration_seconds"))
+    raw_watched = _clamp_int(event.get("watched_seconds"))
+    watched = raw_watched
+    metadata: Dict[str, Any] = {}
+
+    if duration > 0:
+        cap = int(math.ceil(duration * MAX_WATCH_RATIO))
+        if watched > cap:
+            metadata["raw_watched_seconds"] = raw_watched
+            metadata["watched_capped"] = True
+            watched = cap
+
+    max_position = _clamp_int(event.get("max_position_seconds"))
+    if duration > 0:
+        max_position = min(max_position, duration)
+
+    if existing:
+        watched = max(watched, int(existing.get("watched_seconds") or 0))
+        max_position = max(max_position, int(existing.get("max_position_seconds") or 0))
+        duration = max(duration, int(existing.get("content_duration_seconds") or 0))
+
+    completed = bool(event.get("reached_end")) or (
+        duration > 0 and watched >= duration * COMPLETION_THRESHOLD
+    )
+    if existing and existing.get("completed"):
+        completed = True
+
+    progress_pct = 0.0
+    if duration > 0:
+        progress_pct = round(min(100.0, max_position * 100.0 / duration), 2)
+    if event.get("reached_end"):
+        progress_pct = 100.0
+
+    language, raw_language = normalize_language(event.get("language"))
+    if raw_language:
+        metadata["raw_language"] = raw_language
+
+    started_at = event.get("started_at")
+    if existing and existing.get("started_at"):
+        started_at = existing["started_at"]          # first start wins
+    elif isinstance(started_at, datetime):
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        # Ignore clocks that are clearly wrong (future, or older than 4 days: Mixpanel rejects >5 days).
+        if started_at > now or (now - started_at).days > 4:
+            started_at = now
+        started_at = started_at.isoformat()
+    else:
+        started_at = now.isoformat()
+
+    row = {
+        "session_id": event["session_id"],
+        "processed_module_id": str(event["processed_module_id"]),
+        "content_type": event["content_type"],
+        "language": language,
+        "surface": event["surface"],
+        "app_version": (event.get("app_version") or None),
+        "watched_seconds": watched,
+        "content_duration_seconds": duration,
+        "max_position_seconds": max_position,
+        "progress_pct": progress_pct,
+        "completed": completed,
+        "started_at": started_at,
+        "updated_at": now.isoformat(),
+        "mixpanel_sent_at": None,        # a changed session must be (re)forwarded once it is idle
+        "metadata": metadata,
+    }
+    return row
+
+
+async def ingest_sessions(
+    user_id: str,
+    company_id: Optional[str],
+    events: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Validate against the DB, upsert sessions, and keep module_progress.audio_listen_duration current."""
+    from utils.auth_bridge import get_service_supabase_client
+
+    db = get_service_supabase_client()
+
+    if not company_id:
+        u = db.table("users").select("company_id").eq("user_id", user_id).maybe_single().execute()
+        company_id = (getattr(u, "data", None) or {}).get("company_id")
+
+    if not company_id:  # fail closed: without a tenant we cannot authorize any module
+        return {
+            "accepted": 0,
+            "rejected": [{"session_id": e["session_id"], "reason": "unknown_module"} for e in events],
+        }
+
+    module_ids = sorted({str(e["processed_module_id"]) for e in events})
+    mods = (
+        db.table("processed_modules")
+        .select("processed_module_id, original_module_id, title")
+        .in_("processed_module_id", module_ids)
+        .execute()
+    )
+    mods_data = getattr(mods, "data", None) or []
+
+    # Tenant scoping: only modules whose source training module belongs to the caller's company.
+    orig_ids = sorted({m["original_module_id"] for m in mods_data if m.get("original_module_id")})
+    allowed: set = set()
+    if orig_ids:
+        owned = (
+            db.table("training_modules")
+            .select("module_id")
+            .in_("module_id", orig_ids)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        allowed = {r["module_id"] for r in (getattr(owned, "data", None) or [])}
+    module_map = {m["processed_module_id"]: m for m in mods_data if m.get("original_module_id") in allowed}
+
+    session_ids = sorted({e["session_id"] for e in events})
+    existing_resp = (
+        db.table("content_consumption_events")
+        .select("*")
+        .eq("user_id", user_id)
+        .in_("session_id", session_ids)
+        .execute()
+    )
+    existing_map = {r["session_id"]: r for r in (getattr(existing_resp, "data", None) or [])}
+
+    rows: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, str]] = []
+    for ev in events:
+        mod = module_map.get(str(ev["processed_module_id"]))
+        if not mod:
+            rejected.append({"session_id": ev["session_id"], "reason": "unknown_module"})
+            continue
+        row = build_session_row(ev, existing_map.get(ev["session_id"]))
+        row.update(
+            user_id=user_id,
+            company_id=company_id,
+            training_module_id=mod.get("original_module_id"),
+            module_title=mod.get("title"),
+        )
+        rows.append(row)
+
+    if rows:
+        db.table("content_consumption_events").upsert(rows, on_conflict="user_id,session_id").execute()
+
+    podcast_modules = sorted({r["processed_module_id"] for r in rows if r["content_type"] == "podcast"})
+    for pm_id in podcast_modules:
+        try:
+            await sync_audio_listen_duration(user_id, pm_id)
+        except Exception as exc:  # never fail ingestion because of the progress cache
+            logger.warning("audio_listen_duration sync failed for %s/%s: %s", user_id, pm_id, exc)
+
+    return {"accepted": len(rows), "rejected": rejected}
+
+
+async def sync_audio_listen_duration(user_id: str, processed_module_id: str) -> None:
+    """
+    Keep module_progress.audio_listen_duration = total seconds actually listened (all podcast sessions).
+
+    Mirrors web: the progress row is created on first play via the view-only path (sets started_at only,
+    never completion or scores). An existing row is only updated for this single column.
+    """
+    from utils.auth_bridge import get_service_supabase_client
+    from utils.db.module_progress_db import create_or_update_progress
+    from utils.redis_client import invalidate_dashboard_cache
+
+    db = get_service_supabase_client()
+
+    sessions = (
+        db.table("content_consumption_events")
+        .select("watched_seconds")
+        .eq("user_id", user_id)
+        .eq("processed_module_id", processed_module_id)
+        .eq("content_type", "podcast")
+        .execute()
+    )
+    total = sum(int(r.get("watched_seconds") or 0) for r in (getattr(sessions, "data", None) or []))
+
+    existing = (
+        db.table("module_progress")
+        .select("module_progress_id, audio_listen_duration")
+        .eq("user_id", user_id)
+        .eq("processed_module_id", processed_module_id)
+        .maybe_single()
+        .execute()
+    )
+    existing_row = getattr(existing, "data", None)
+
+    if not existing_row:
+        await create_or_update_progress(
+            user_id,
+            {"user_id": user_id, "processed_module_id": processed_module_id, "viewOnly": True},
+        )
+
+    if not existing_row or int(existing_row.get("audio_listen_duration") or 0) != total:
+        (
+            db.table("module_progress")
+            .update({"audio_listen_duration": total})
+            .eq("user_id", user_id)
+            .eq("processed_module_id", processed_module_id)
+            .execute()
+        )
+        invalidate_dashboard_cache(user_id)
