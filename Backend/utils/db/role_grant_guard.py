@@ -73,10 +73,19 @@ def requester_max_level(db, requesting_user_id: str, now: Optional[datetime] = N
     return best
 
 
-async def can_grant_role(requesting_user_id: str, role_id: Optional[str]) -> Tuple[bool, Optional[str]]:
-    """Return (allowed, error_message). Fails closed on any lookup problem."""
+async def can_grant_role(
+    requesting_user_id: str,
+    role_id: Optional[str],
+    target_user_id: Optional[str] = None,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Return (allowed, error_message). Fails closed on any lookup problem.
+    Nobody grants (or reactivates/extends) a role for themselves: someone else must do it.
+    """
     if not role_id:
         return False, "role_id is required"
+    if target_user_id is not None and str(target_user_id).strip().lower() == str(requesting_user_id).strip().lower():
+        return False, "Permission denied: you cannot grant a role to yourself"
     try:
         db = get_service_supabase_client()
         resp = db.table("roles").select("level, name").eq("role_id", role_id).maybe_single().execute()

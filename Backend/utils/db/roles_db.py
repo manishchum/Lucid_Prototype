@@ -89,7 +89,7 @@ async def assign_user_role(
         # Never grant a role above the requester's own level (DEVELOPER: developers only).
         # Covers both a new assignment and the reactivation of an inactive one below.
         from .role_grant_guard import can_grant_role
-        grant_ok, grant_err = await can_grant_role(requesting_user_id, role_id)
+        grant_ok, grant_err = await can_grant_role(requesting_user_id, role_id, target_user_id)
         if not grant_ok:
             return {"data": None, "error": grant_err}
         
@@ -326,7 +326,7 @@ async def update_role_assignment(
                 return {"data": None, "error": "Permission denied: you cannot extend or reactivate your own role assignment"}
             from .role_grant_guard import can_grant_role
             grant_ok, grant_err = await can_grant_role(
-                requesting_user_id, assignment_resp.data.get('role_id')
+                requesting_user_id, assignment_resp.data.get('role_id'), target_user_id
             )
             if not grant_ok:
                 return {"data": None, "error": grant_err}
