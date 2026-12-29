@@ -116,3 +116,36 @@ export function staleLabel(hours: number): string {
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`
 }
+
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  en: "English",
+  hinglish: "Hindi (Hinglish)",
+  hindi: "Hindi",
+  bengali: "Bengali",
+  tamil: "Tamil",
+  telugu: "Telugu",
+  marathi: "Marathi",
+  kannada: "Kannada",
+  german: "German",
+  spanish: "Spanish",
+  french: "French",
+  italian: "Italian",
+  russian: "Russian",
+  polish: "Polish",
+  ukrainian: "Ukrainian",
+  romanian: "Romanian",
+  dutch: "Dutch",
+  punjabi: "Punjabi",
+  gujarati: "Gujarati",
+  urdu: "Urdu",
+  odia: "Odia",
+  other: "Other",
+}
+
+/** A language code as a person would say it ("hinglish" -> "Hindi (Hinglish)"). Unknown codes are capitalised. */
+export function languageLabel(code: string | null | undefined): string {
+  const c = (code ?? "").trim().toLowerCase()
+  if (!c) return "Unknown"
+  return LANGUAGE_LABELS[c] ?? c.charAt(0).toUpperCase() + c.slice(1)
+}

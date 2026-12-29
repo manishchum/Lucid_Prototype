@@ -8,7 +8,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fetchWithAuth } from "@/lib/fetch-with-auth"
-import { formatCount, formatDuration, formatPct, hourLabel, shortDay } from "@/lib/insights-format"
+import { formatCount, formatDuration, formatPct, hourLabel, languageLabel, shortDay } from "@/lib/insights-format"
+import { PODCAST_LABEL, TERMS, VIDEO_LABEL, platformLabel, typeLabel } from "@/lib/insights-terms"
 import { toApiParams } from "@/lib/insights-query"
 import { pivotDaily } from "./TrendSection"
 import { FORMAT_COLORS, type InsightsQuery, type ModuleDetail } from "./types"
@@ -27,9 +28,9 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
   return (
     <div className="space-y-5">
       <section aria-labelledby="dd-format">
-        <h3 id="dd-format" className="mb-2 text-sm font-semibold text-slate-900">By format</h3>
+        <h3 id="dd-format" className="mb-2 text-sm font-semibold text-slate-900">Podcast vs explainer video</h3>
         {detail.by_format.length === 0 ? (
-          <p className="text-sm text-slate-500">No sessions for this module in this range.</p>
+          <p className="text-sm text-slate-500">This module was not played in this time period.</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {detail.by_format.map((f) => (
@@ -37,13 +38,13 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
                 <CardContent className="space-y-1 p-3 text-sm">
                   <div className="flex items-center gap-1.5 font-medium text-slate-900">
                     <span className="h-2 w-2 rounded-full" style={{ background: FORMAT_COLORS[f.content_type] }} />
-                    {f.content_type === "podcast" ? "Podcast" : "Video"}
+                    {typeLabel(f.content_type)}
                   </div>
-                  <div className="tabular-nums text-slate-600">{formatCount(f.learners)} learners · {formatCount(f.sessions)} sessions</div>
-                  <div className="tabular-nums text-slate-600">Time {formatDuration(f.total_seconds)}</div>
-                  <div className="tabular-nums text-slate-600">Avg % watched {formatPct(f.avg_watched_pct, 0)}</div>
-                  <div className="tabular-nums text-slate-600">Avg furthest point {formatPct(f.avg_progress_pct, 0)}</div>
-                  <div className="tabular-nums text-slate-600">% completed {formatPct(f.completion_pct, 0)}</div>
+                  <div className="tabular-nums text-slate-600">{formatCount(f.learners)} {f.learners === 1 ? "learner" : "learners"} · {formatCount(f.sessions)} {f.sessions === 1 ? "play" : "plays"}</div>
+                  <div className="tabular-nums text-slate-600">{TERMS.totalTime.label}: {formatDuration(f.total_seconds)}</div>
+                  <div className="tabular-nums text-slate-600">{TERMS.actuallyPlayed.label}: {formatPct(f.avg_watched_pct, 0)}</div>
+                  <div className="tabular-nums text-slate-600">{TERMS.gotAsFar.label}: {formatPct(f.avg_progress_pct, 0)}</div>
+                  <div className="tabular-nums text-slate-600">{TERMS.finished.label}: {formatPct(f.completion_pct, 0)}</div>
                 </CardContent>
               </Card>
             ))}
@@ -53,11 +54,11 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
 
       <section aria-labelledby="dd-lang">
         <h3 id="dd-lang" className="mb-2 text-sm font-semibold text-slate-900">Languages</h3>
-        {detail.languages.length === 0 ? <p className="text-sm text-slate-500">No language data.</p> : (
+        {detail.languages.length === 0 ? <p className="text-sm text-slate-500">No plays in this time period.</p> : (
           <ul className="space-y-1 text-sm text-slate-600">
             {detail.languages.map((l) => (
               <li key={`${l.language}-${l.content_type}`} className="tabular-nums">
-                {l.language} ({l.content_type}): {formatCount(l.learners)} learners, {formatCount(l.sessions)} sessions, {formatPct(l.avg_watched_pct, 0)} watched
+                {languageLabel(l.language)} · {typeLabel(l.content_type)}: {formatCount(l.learners)} {l.learners === 1 ? "learner" : "learners"}, {formatCount(l.sessions)} {l.sessions === 1 ? "play" : "plays"}, {formatPct(l.avg_watched_pct, 0)} actually played
               </li>
             ))}
           </ul>
@@ -65,12 +66,12 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
       </section>
 
       <section aria-labelledby="dd-surf">
-        <h3 id="dd-surf" className="mb-2 text-sm font-semibold text-slate-900">Platforms</h3>
-        {detail.surfaces.length === 0 ? <p className="text-sm text-slate-500">No platform data.</p> : (
+        <h3 id="dd-surf" className="mb-2 text-sm font-semibold text-slate-900">Where it was played</h3>
+        {detail.surfaces.length === 0 ? <p className="text-sm text-slate-500">No plays in this time period.</p> : (
           <ul className="space-y-1 text-sm text-slate-600">
             {detail.surfaces.map((s) => (
               <li key={`${s.surface}-${s.content_type}`} className="tabular-nums">
-                {s.surface === "web" ? "Web" : "Mobile"} ({s.content_type}): {formatCount(s.sessions)} sessions, {formatCount(s.learners)} learners
+                {platformLabel(s.surface)} · {typeLabel(s.content_type)}: {formatCount(s.sessions)} {s.sessions === 1 ? "play" : "plays"}, {formatCount(s.learners)} {s.learners === 1 ? "learner" : "learners"}
               </li>
             ))}
           </ul>
@@ -78,8 +79,8 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
       </section>
 
       <section aria-labelledby="dd-daily">
-        <h3 id="dd-daily" className="mb-2 text-sm font-semibold text-slate-900">Sessions per day</h3>
-        {daily.length === 0 ? <p className="text-sm text-slate-500">No sessions in this range.</p> : (
+        <h3 id="dd-daily" className="mb-2 text-sm font-semibold text-slate-900">Plays per day</h3>
+        {daily.length === 0 ? <p className="text-sm text-slate-500">No plays in this time period.</p> : (
           <div className="h-44">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={daily} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
@@ -88,8 +89,8 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
                 <YAxis allowDecimals={false} tickLine={false} />
                 <Tooltip labelFormatter={(d) => shortDay(String(d))} />
                 <Legend />
-                <Bar dataKey="podcast" name="Podcast" stackId="a" fill={FORMAT_COLORS.podcast} />
-                <Bar dataKey="video" name="Video" stackId="a" fill={FORMAT_COLORS.video} />
+                <Bar dataKey="podcast" name={PODCAST_LABEL} stackId="a" fill={FORMAT_COLORS.podcast} />
+                <Bar dataKey="video" name={VIDEO_LABEL} stackId="a" fill={FORMAT_COLORS.video} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -97,8 +98,8 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
       </section>
 
       <section aria-labelledby="dd-hours">
-        <h3 id="dd-hours" className="mb-2 text-sm font-semibold text-slate-900">Sessions by hour ({detail.meta.timezone})</h3>
-        {!hasHours ? <p className="text-sm text-slate-500">No sessions in this range.</p> : (
+        <h3 id="dd-hours" className="mb-2 text-sm font-semibold text-slate-900">Plays by hour of the day ({detail.meta.timezone})</h3>
+        {!hasHours ? <p className="text-sm text-slate-500">No plays in this time period.</p> : (
           <div className="h-44">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={hours} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
@@ -107,8 +108,8 @@ export function DrilldownBody({ detail }: { detail: ModuleDetail }) {
                 <YAxis allowDecimals={false} tickLine={false} />
                 <Tooltip labelFormatter={(h) => hourLabel(Number(h))} />
                 <Legend />
-                <Bar dataKey="podcast" name="Podcast" stackId="a" fill={FORMAT_COLORS.podcast} />
-                <Bar dataKey="video" name="Video" stackId="a" fill={FORMAT_COLORS.video} />
+                <Bar dataKey="podcast" name={PODCAST_LABEL} stackId="a" fill={FORMAT_COLORS.podcast} />
+                <Bar dataKey="video" name={VIDEO_LABEL} stackId="a" fill={FORMAT_COLORS.video} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -152,7 +153,7 @@ export function ModuleDrilldown({ module, query, onClose }: Props) {
       const res = await fetchWithAuth(`${API_BASE}/api/developer/insights/modules/${encodeURIComponent(id)}?${toApiParams(q).toString()}`)
       if (rid !== requestId.current) return
       if (!res.ok) {
-        setMessage(res.status === 403 ? "You no longer have access to this page." : "Could not load this module. Please try again.")
+        setMessage(res.status === 403 ? "You no longer have access to this page." : "We couldn't load this module. Please try again.")
         setState("error")
         return
       }
@@ -162,7 +163,7 @@ export function ModuleDrilldown({ module, query, onClose }: Props) {
       setState("ready")
     } catch {
       if (rid !== requestId.current) return
-      setMessage("Network problem while loading this module. Please try again.")
+      setMessage("We couldn't reach the server. Check your connection and try again.")
       setState("error")
     }
   }, [])
@@ -177,7 +178,7 @@ export function ModuleDrilldown({ module, query, onClose }: Props) {
       <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
         <SheetHeader>
           <SheetTitle>{module?.title || "Untitled module"}</SheetTitle>
-          <SheetDescription>Same filters as the page: company, platform, language, dates and timezone.</SheetDescription>
+          <SheetDescription>This module, using the filters you picked on the page.</SheetDescription>
         </SheetHeader>
         <div className="mt-4">
           {state === "loading" && <DrilldownSkeleton />}

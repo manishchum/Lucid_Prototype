@@ -22,7 +22,8 @@ import type {
   ContentInsights, FormatStats, InsightsFilters, ModuleDetail, ModuleRow, OutcomeGroup, SummaryStats,
 } from "@/components/developer-insights/types"
 import { CSV_BOM, csvCell, csvFilename, toCsv } from "@/lib/insights-csv"
-import { formatMinutes, hoursSince, perDayAvg, relativeTime, shortDay, staleLabel } from "@/lib/insights-format"
+import { formatMinutes, hoursSince, languageLabel, perDayAvg, relativeTime, shortDay, staleLabel } from "@/lib/insights-format"
+import { platformLabel, typeLabel } from "@/lib/insights-terms"
 import { DEFAULT_QUERY, parseQuery, serializeQuery, toApiParams, validateRange } from "@/lib/insights-query"
 
 let failures = 0
@@ -99,65 +100,65 @@ const NOW = new Date("2026-12-29T06:00:00Z")
 
 // ---------- sections: rich ----------
 let out = html(<SummarySection data={rich} />)
-ok(out.includes("Podcast vs video"), "summary heading")
-ok(out.includes("Avg % watched") && out.includes("Avg furthest point"), "summary shows both depth numbers")
-ok(out.includes("Avg time per learner") && out.includes("% of learners who completed"), "summary learner-level labels")
+ok(out.includes("Podcast vs explainer video"), "summary heading")
+ok(out.includes("Actually played") && out.includes("How far they got"), "summary shows both depth numbers")
+ok(out.includes("Time per learner") && out.includes("Finished it"), "summary learner-level labels")
 
 out = html(<ComparisonCharts data={rich} />)
-ok(out.includes("Learners and sessions") && out.includes("Depth"), "comparison charts render")
+ok(out.includes("People and plays") && out.includes("How much people get through"), "comparison charts render")
 ok(html(<ComparisonCharts data={empty} />) === "", "comparison charts hidden with no data")
 
 out = html(<TrendSection daily={rich.daily} />)
-ok(out.includes("Trend") && out.includes("Sessions") && out.includes("Learners"), "trend heading and toggles")
+ok(out.includes("Plays over time") && out.includes("Plays") && out.includes("Learners"), "trend heading and toggles")
 out = html(<TrendSection daily={[]} />)
-ok(out.includes("No sessions in this range."), "trend empty state")
+ok(out.includes("Nothing was played in this time period."), "trend empty state")
 ok(pivotDaily(rich.daily, "sessions").length === 2 && pivotDaily(rich.daily, "sessions")[0].video === 2, "pivotDaily")
 ok(shortDay("2026-12-29") === "29 Dec", "shortDay")
 
 out = html(<ConsumptionSection modules={modules} onSelectModule={() => {}} />)
-ok(out.includes("Most and least consumed"), "consumption heading")
+ok(out.includes("Most and least played"), "consumption heading")
 ok(out.includes("Untitled module"), "untitled module fallback")
-ok(out.includes("Reach") && out.includes("% completed"), "consumption reach column")
+ok(out.includes("Tried it") && out.includes("Finished it"), "consumption reach column")
 ok(out.includes("<button") && out.includes("Fire safety"), "module title is a button")
-ok(html(<ConsumptionSection modules={[]} />).includes("No podcast or video sessions"), "consumption empty state")
+ok(html(<ConsumptionSection modules={[]} />).includes("Nothing was played"), "consumption empty state")
 
 out = html(<DurationSection modules={modules} />)
-ok(out.includes("Duration and drop-off") && out.includes("Avg time per learner") && out.includes("Reach"), "duration columns")
-ok(html(<DurationSection modules={[]} />).includes("No sessions in this range."), "duration empty state")
+ok(out.includes("How much people finish") && out.includes("Time per learner") && out.includes("Tried it"), "duration columns")
+ok(html(<DurationSection modules={[]} />).includes("Nothing was played in this time period."), "duration empty state")
 
 out = html(<UnconsumedSection rows={rich.unconsumed} />)
-ok(out.includes("Not consumed") && out.includes("Unplayed module") && out.includes("Podcast") && out.includes("no plays in this range"), "unconsumed section")
-ok(html(<UnconsumedSection rows={[]} />).includes("Every module with audio or video was played"), "unconsumed empty state")
+ok(out.includes("Not played yet") && out.includes("Unplayed module") && out.includes("Podcast") && out.includes("nobody played it"), "unconsumed section")
+ok(html(<UnconsumedSection rows={[]} />).includes("Every module with a podcast or video was played"), "unconsumed empty state")
 
 out = html(<LanguageSection rows={rich.languages} />)
-ok(out.includes("Language") && out.includes("hinglish"), "language section")
-ok(html(<LanguageSection rows={[]} />).includes("No language data in this range."), "language empty state")
+ok(out.includes("Languages") && out.includes("Hindi (Hinglish)"), "language section")
+ok(html(<LanguageSection rows={[]} />).includes("Nothing was played in this time period."), "language empty state")
 
 out = html(<PeakTimesSection cells={rich.peak_times} weekdayCounts={rich.weekday_counts} timezone="Asia/Kolkata" timezoneLabel="India (IST)" />)
-ok(out.includes("Peak times (India (IST))"), "peak heading has tz")
-ok(out.includes('aria-label="Mon 13:00, 6 sessions"'), "peak cell aria-label")
+ok(out.includes("When people listen and watch") && out.includes("India (IST)"), "peak heading has tz")
+ok(out.includes('aria-label="Mon 13:00, 6 plays"'), "peak cell aria-label")
 ok(out.includes("sr-only") && out.includes("<caption>"), "peak sr-only table")
-ok(out.includes("Minutes watched") && out.includes("Avg per day"), "peak toggles")
-ok(html(<PeakTimesSection cells={[]} weekdayCounts={{}} timezone="UTC" />).includes("No sessions in this range."), "peak empty state")
+ok(out.includes("Minutes played") && out.includes("Average per day"), "peak toggles")
+ok(html(<PeakTimesSection cells={[]} weekdayCounts={{}} timezone="UTC" />).includes("Nothing was played in this time period."), "peak empty state")
 
 out = html(<OutcomesSection outcomes={rich.outcomes} />)
-ok(out.includes("Format and quiz outcome"), "outcomes heading")
-ok(out.includes("Low sample"), "low sample badge")
-ok(out.includes("Observational comparison, not causal") && out.includes("no tracked play after tracking began"), "outcomes caption")
-ok(out.includes("Include 1 module"), "inactive switch")
-ok(html(<OutcomesSection outcomes={[]} />).includes("No modules with tracked sessions"), "outcomes empty state")
+ok(out.includes("Podcast, video and quiz results"), "outcomes heading")
+ok(out.includes(">Small group<"), "small-group badge")
+ok(out.includes("A comparison, not proof") && out.includes("did not play a podcast or video"), "outcomes caption")
+ok(out.includes("Also show 1 module"), "inactive switch")
+ok(html(<OutcomesSection outcomes={[]} />).includes("No module had a podcast or video played"), "outcomes empty state")
 const noLow = html(<OutcomesSection outcomes={[{ ...rich.outcomes[0], groups: { podcast_only: grp(), video_only: grp(), both: grp(), neither: grp() } }]} />)
-ok(!noLow.includes("Low sample"), "no low-sample badge at n>=10")
+ok(!noLow.includes(">Small group<"), "no small-group badge at n>=10")
 
 out = html(<HealthStrip health={rich.health} meta={rich.meta} now={NOW} />)
-ok(out.includes("Last session received") && out.includes("3 days ago"), "health relative time")
-ok(out.includes("No new sessions for 3 days"), "stale hint shown (>48h)")
+ok(out.includes("Last play recorded") && out.includes("3 days ago"), "health relative time")
+ok(out.includes("Nothing new for 3 days"), "stale hint shown (>48h)")
 ok(out.includes("By app version") && out.includes("unknown"), "health versions")
-ok(out.includes("Tracking started"), "health tracking start")
+ok(out.includes("Recording started"), "health tracking start")
 out = html(<HealthStrip health={{ ...rich.health, last_received_at: "2026-12-29T05:30:00Z" }} meta={rich.meta} now={NOW} />)
-ok(!out.includes("No new sessions for"), "no stale hint when fresh")
+ok(!out.includes("Nothing new for"), "no stale hint when fresh")
 out = html(<HealthStrip health={empty.health} meta={empty.meta} now={NOW} />)
-ok(out.includes("No sessions yet") && !out.includes("No new sessions for"), "health empty")
+ok(out.includes("Nothing recorded yet") && !out.includes("Nothing new for"), "health empty")
 
 const filters: InsightsFilters = {
   companies: [{ company_id: "11111111-1111-1111-1111-111111111111", name: "Acme" }], days: [7, 30, 90], surfaces: ["web", "mobile"],
@@ -165,7 +166,7 @@ const filters: InsightsFilters = {
   default_timezone: "Asia/Kolkata", max_range_days: 365,
 }
 out = html(<FilterBar filters={filters} query={DEFAULT_QUERY} onChange={() => {}} />)
-ok(out.includes("Exclude internal staff (@workfloww.ai)") && out.includes("Timezone") && out.includes("Language") && out.includes("Company"), "filter bar labels")
+ok(out.includes("Leave out our own team") && out.includes("Time zone") && out.includes("Language") && out.includes("Company"), "filter bar labels")
 out = html(<FilterBar filters={null} query={{ ...DEFAULT_QUERY, dateFrom: "2026-12-01", dateTo: "2026-12-10" }} onChange={() => {}} />)
 ok(out.includes('type="date"') && out.includes("2026-12-01"), "filter bar custom range inputs")
 
@@ -176,21 +177,21 @@ const detail: ModuleDetail = {
   daily: rich.daily, hours: [{ hour: 13, content_type: "podcast", sessions: 4 }],
 }
 out = html(<DrilldownBody detail={detail} />)
-ok(out.includes("By format") && out.includes("Languages") && out.includes("Platforms") && out.includes("Sessions per day") && out.includes("Sessions by hour"), "drilldown sections")
+ok(out.includes("Podcast vs explainer video") && out.includes("Languages") && out.includes("Where it was played") && out.includes("Plays per day") && out.includes("Plays by hour"), "drilldown sections")
 out = html(<DrilldownBody detail={{ ...detail, by_format: [], languages: [], surfaces: [], daily: [], hours: [] }} />)
-ok(out.includes("No sessions for this module in this range.") && out.includes("No language data."), "drilldown empty")
+ok(out.includes("This module was not played in this time period.") && out.includes("No plays in this time period."), "drilldown empty")
 ok(html(<DrilldownSkeleton />).includes('aria-busy="true"'), "drilldown skeleton")
 
 out = html(<InsightsSkeleton />)
 ok(out.includes('role="status"') && out.includes('aria-busy="true"'), "skeleton a11y attrs")
 ok(out.includes("Loading insights"), "skeleton text")
-ok(html(<MeasureNote />).includes("Reach") && html(<MeasureNote />).includes("90%"), "measure note updated")
+ok(html(<MeasureNote />).includes("How this is measured") && html(<MeasureNote />).includes("A quick example") && html(<MeasureNote />).includes("Tried it") && html(<MeasureNote />).includes("90%"), "measure note updated")
 
 // ---------- access denied ----------
-ok(html(<AccessDenied code="not_developer" onHome={() => {}} />).includes("You need the Developer role"), "denied not_developer")
-ok(html(<AccessDenied code="email_unverified" onHome={() => {}} />).includes("Verify your email address"), "denied email_unverified")
-ok(html(<AccessDenied code="not_internal_domain" onHome={() => {}} />).includes("internal staff accounts only"), "denied not_internal_domain")
-ok(html(<AccessDenied code={null} onHome={() => {}} />).includes("restricted to internal developers"), "denied generic")
+ok(html(<AccessDenied code="not_developer" onHome={() => {}} />).includes("Developer role"), "denied not_developer")
+ok(html(<AccessDenied code="email_unverified" onHome={() => {}} />).includes("verify your email address"), "denied email_unverified")
+ok(html(<AccessDenied code="not_internal_domain" onHome={() => {}} />).includes("own team"), "denied not_internal_domain")
+ok(html(<AccessDenied code={null} onHome={() => {}} />).includes("only for authorised members"), "denied generic")
 ok(html(<AccessDenied code="x" onHome={() => {}} />).includes("Go back"), "denied go back button")
 ok(extractDeniedCode({ detail: { code: "not_developer", message: "m" } }) === "not_developer", "extract code")
 ok(extractDeniedCode({ detail: "Forbidden" }) === null && extractDeniedCode(null) === null && extractDeniedCode(5) === null, "extract code malformed")
@@ -253,6 +254,53 @@ ok(relativeTime("2026-12-26T06:00:00Z", NOW) === "3 days ago", "rel days")
 ok(relativeTime(null, NOW) === "never" && relativeTime("garbage", NOW) === "never", "rel invalid")
 ok(relativeTime("2026-12-30T06:00:00Z", NOW) === "just now", "rel future clamps")
 ok(hoursSince("2026-12-27T06:00:00Z", NOW) === 48 && staleLabel(50) === "2 days" && staleLabel(30) === "30 hours", "hoursSince/staleLabel")
+
+// ---------- plain language: nothing a non-technical manager would not understand ----------
+{
+  const everything = [
+    html(<SummarySection data={rich} />),
+    html(<ComparisonCharts data={rich} />),
+    html(<TrendSection daily={rich.daily} />),
+    html(<ConsumptionSection modules={modules} onSelectModule={() => {}} />),
+    html(<DurationSection modules={modules} />),
+    html(<UnconsumedSection rows={rich.unconsumed} />),
+    html(<LanguageSection rows={rich.languages} />),
+    html(<PeakTimesSection cells={rich.peak_times} weekdayCounts={rich.weekday_counts} timezone="Asia/Kolkata" timezoneLabel="India (IST)" />),
+    html(<OutcomesSection outcomes={rich.outcomes} />),
+    html(<HealthStrip health={rich.health} meta={rich.meta} now={NOW} />),
+    html(<FilterBar filters={filters} query={DEFAULT_QUERY} onChange={() => {}} />),
+    html(<MeasureNote trackingStartedAt="2026-12-01T00:00:00Z" timezone="Asia/Kolkata" timezoneLabel="India (IST)" excludeInternal />),
+    html(<DrilldownBody detail={detail} />),
+    html(<SummarySection data={empty} />),
+  ].join("\n")
+  const banned: [RegExp, string][] = [
+    [/\bsessions?\b/i, "session"], [/drop-off/i, "drop-off"], [/\bReach\b/, "Reach"],
+    [/\bOpeners\b/, "Openers"], [/heatmap/i, "heatmap"], [/\bFormat\b/, "Format"], [/Timezone/, "Timezone"],
+    [/\bn=\d/, "n="], [/Low sample/, "Low sample"], [/consumed/i, "consumed"], [/\bAvg\b/, "Avg"],
+    [/observational|causal\b/i, "observational/causal"], [/\bpayload\b|\bAPI\b|\bSQL\b/i, "tech terms"],
+    [/\bsurface\b/i, "surface"], [/learner-level/i, "learner-level"],
+  ]
+  const visible = everything.replace(/\s(id|aria-labelledby)="[^"]*"/g, "")   // element ids are not read by anyone
+  for (const [re, name] of banned) ok(!re.test(visible), `plain language: no "${name}" anywhere on the page`)
+
+  // the guide explains every term the page uses, from the same glossary
+  const guide = html(<MeasureNote />)
+  for (const t of ["Play", "Learners", "Total time", "Actually played", "How far they got", "Finished it", "Tried it", "Opened by"]) {
+    ok(guide.includes(t), `guide explains "${t}"`)
+  }
+  ok(guide.includes("Priya") && guide.includes("40%") && guide.includes("100%"), "guide has a worked example")
+  ok(html(<MeasureNote trackingStartedAt="2026-12-01T00:00:00Z" timezone="Asia/Kolkata" />).includes("1 Dec 2026"), "guide shows the recording start date")
+  ok(html(<MeasureNote excludeInternal />).includes("are left out") && html(<MeasureNote excludeInternal={false} />).includes("are included right now"), "guide reflects the team-accounts switch")
+  ok(html(<MeasureNote timezoneLabel="India (IST)" />).includes("India (IST)"), "guide names the selected time zone")
+
+  // every label that has an explanation carries a hover hint
+  ok((html(<SummarySection data={rich} />).match(/aria-label="[^"]{20,}"/g) ?? []).length >= 16, "summary labels carry hover explanations")
+  ok(html(<DurationSection modules={modules} />).includes("skipping ahead") || html(<DurationSection modules={modules} />).includes("Skipping ahead"), "duration headers explain skipping")
+
+  // friendly names
+  ok(languageLabel("hinglish") === "Hindi (Hinglish)" && languageLabel("en") === "English" && languageLabel("zz") === "Zz" && languageLabel("") === "Unknown", "language labels")
+  ok(platformLabel("web") === "Website" && platformLabel("mobile") === "Mobile app" && typeLabel("video") === "Explainer video", "platform and type labels")
+}
 
 console.log(`${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

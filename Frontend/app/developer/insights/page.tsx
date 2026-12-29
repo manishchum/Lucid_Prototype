@@ -97,7 +97,7 @@ function InsightsPage() {
       if (id !== requestId.current) return // a newer request superseded this one
       if (res.status === 403) { await deny(res); return }
       if (!res.ok) {
-        setMessage(res.status === 422 ? "Those filters are not valid." : "Could not load the insights. Please try again.")
+        setMessage(res.status === 422 ? "Those dates or filters aren't valid. Please change them and try again." : "We couldn't load the data. Please try again in a moment.")
         setState("error")
         return
       }
@@ -107,7 +107,7 @@ function InsightsPage() {
       setState("ready")
     } catch {
       if (id !== requestId.current) return
-      setMessage("Network problem while loading the insights. Please try again.")
+      setMessage("We couldn't reach the server. Check your connection and try again.")
       setState("error")
     }
   }, [deny])
@@ -141,8 +141,8 @@ function InsightsPage() {
               Content insights
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              How podcasts and explainer videos are consumed.{" "}
-              {data && state !== "error" && <>Data for {formatDateRange(data.meta.from, data.meta.to, tz)} · times in {tzLabel ?? tz}.</>}
+              How learners use podcasts and explainer videos.{" "}
+              {data && state !== "error" && <>Showing {formatDateRange(data.meta.from, data.meta.to, tz)} · times shown in {tzLabel ?? tz}.</>}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => load(query)} disabled={state === "loading"}>
@@ -159,11 +159,16 @@ function InsightsPage() {
 
         {data && state === "ready" && <HealthStrip health={data.health} meta={data.meta} />}
 
-        <MeasureNote />
+        <MeasureNote
+          trackingStartedAt={data?.meta.tracking_started_at}
+          timezone={tz}
+          timezoneLabel={tzLabel}
+          excludeInternal={query.excludeInternal}
+        />
 
         {state === "error" && (
           <Alert variant="destructive">
-            <AlertTitle>Something went wrong</AlertTitle>
+            <AlertTitle>We couldn't load the data</AlertTitle>
             <AlertDescription className="flex flex-wrap items-center gap-3">
               {message}
               <Button size="sm" variant="outline" onClick={() => load(query)}>Try again</Button>
@@ -178,8 +183,7 @@ function InsightsPage() {
             {empty ? (
               <Card className="border-slate-200">
                 <CardContent className="p-8 text-center text-sm text-slate-600">
-                  No podcast or video sessions in this range. Try a longer date range, another company, or both
-                  platforms. Sessions appear about 10 minutes after a learner stops.
+                  Nothing was played in this time period. Try a longer time period, another company, or both mobile app and website. A play shows up a few minutes after the learner stops.
                 </CardContent>
               </Card>
             ) : (

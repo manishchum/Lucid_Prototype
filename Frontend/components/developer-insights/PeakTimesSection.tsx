@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DAY_LABELS, heatIntensity, hourLabel, perDayAvg } from "@/lib/insights-format"
+import { PODCAST_LABEL, VIDEO_LABEL, typeLabel } from "@/lib/insights-terms"
 import { CsvButton } from "./CsvButton"
 import type { PeakCell } from "./types"
 
@@ -51,7 +52,7 @@ export function buildPeakGrid(
 }
 
 function fmtVal(v: number, metric: PeakMetric, scale: PeakScale): string {
-  const unit = metric === "sessions" ? ["session", "sessions"] : ["minute", "minutes"]
+  const unit = metric === "sessions" ? ["play", "plays"] : ["minute", "minutes"]
   const n = metric === "sessions" && scale === "total" ? String(Math.round(v)) : v >= 10 ? String(Math.round(v)) : v.toFixed(1)
   const label = Number(n) === 1 ? unit[0] : unit[1]
   return `${n} ${label}${scale === "avg" ? " per day" : ""}`
@@ -61,7 +62,8 @@ function Toggle<T extends string>({
   label, value, options, onChange,
 }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
-    <div className="flex gap-1.5" role="group" aria-label={label}>
+    <div className="flex items-center gap-1.5" role="group" aria-label={label}>
+      <span className="mr-0.5 text-xs text-slate-500" aria-hidden="true">{label}:</span>
       {options.map(([v, text]) => (
         <Button key={v} size="sm" variant={value === v ? "default" : "outline"} aria-pressed={value === v} onClick={() => onChange(v)}>
           {text}
@@ -89,35 +91,35 @@ export function PeakTimesSection({
     <section className="space-y-3" aria-labelledby="peak-heading">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 id="peak-heading" className="text-lg font-semibold text-slate-900">Peak times ({tzName})</h2>
-          <p className="text-sm text-slate-500">When sessions start, by day and hour, in {tzName}. Hover a cell for its number.</p>
+          <h2 id="peak-heading" className="text-lg font-semibold text-slate-900">When people listen and watch</h2>
+          <p className="text-sm text-slate-500">Each square is an hour of a weekday and shows when plays started, in {tzName}. Darker means busier. Hover a square to see its number.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <CsvButton section="peak-times" headers={["Weekday", "Hour", "Format", "Sessions", "Learners", "Minutes watched"]}
-            rows={cells.map((c) => [DAY_LABELS[c.dow - 1] ?? c.dow, hourLabel(c.hour), c.content_type, c.sessions, c.learners, Math.round(((c.watched_seconds ?? 0) / 60) * 10) / 10])} />
-          <Toggle label="Format" value={view} onChange={setView}
-            options={[["both", "Both"], ["podcast", "Podcast"], ["video", "Video"]]} />
-          <Toggle label="Metric" value={metric} onChange={setMetric}
-            options={[["sessions", "Sessions"], ["minutes", "Minutes watched"]]} />
-          <Toggle label="Scale" value={scale} onChange={setScale}
-            options={[["total", "Total"], ["avg", "Avg per day"]]} />
+          <CsvButton section="peak-times" headers={["Weekday", "Hour", "Type", "Plays", "Learners", "Minutes played"]}
+            rows={cells.map((c) => [DAY_LABELS[c.dow - 1] ?? c.dow, hourLabel(c.hour), typeLabel(c.content_type), c.sessions, c.learners, Math.round(((c.watched_seconds ?? 0) / 60) * 10) / 10])} />
+          <Toggle label="Show" value={view} onChange={setView}
+            options={[["both", "Both"], ["podcast", PODCAST_LABEL], ["video", VIDEO_LABEL]]} />
+          <Toggle label="Count by" value={metric} onChange={setMetric}
+            options={[["sessions", "Plays"], ["minutes", "Minutes played"]]} />
+          <Toggle label="Totals" value={scale} onChange={setScale}
+            options={[["total", "Total"], ["avg", "Average per day"]]} />
         </div>
       </div>
 
       <Card className="border-slate-200">
         <CardContent className="p-4">
           {total === 0 ? (
-            <p className="py-6 text-sm text-slate-500">No sessions in this range.</p>
+            <p className="py-6 text-sm text-slate-500">Nothing was played in this time period.</p>
           ) : (
             <>
               {busiest && (
                 <p className="mb-3 text-sm text-slate-600">
-                  Busiest slot: <span className="font-medium text-slate-900">{DAY_LABELS[busiest.d]} {hourLabel(busiest.h)}</span>{" "}
+                  Busiest time: <span className="font-medium text-slate-900">{DAY_LABELS[busiest.d]} {hourLabel(busiest.h)}</span>{" "}
                   with {fmtVal(busiest.v, metric, scale)}.
                 </p>
               )}
               <div className="overflow-x-auto">
-                <div className="min-w-[640px]" role="group" aria-label={`Peak times heatmap, ${tzName}`}>
+                <div className="min-w-[640px]" role="group" aria-label={`When people listen and watch, by weekday and hour, ${tzName}`}>
                   <div className="grid gap-[2px]" style={{ gridTemplateColumns: "44px repeat(24, minmax(0, 1fr))" }}>
                     <div />
                     {Array.from({ length: 24 }, (_, h) => (
@@ -155,7 +157,7 @@ export function PeakTimesSection({
 
               {/* Screen-reader data table: colour is not the only way to read the heatmap. */}
               <table className="sr-only">
-                <caption>Peak times by weekday and hour in {tzName}: {metric === "sessions" ? "sessions" : "minutes watched"}, {scale === "avg" ? "average per day" : "total"}</caption>
+                <caption>When people listen and watch, by weekday and hour in {tzName}: {metric === "sessions" ? "plays" : "minutes played"}, {scale === "avg" ? "average per day" : "total"}</caption>
                 <thead>
                   <tr>
                     <th scope="col">Weekday</th>

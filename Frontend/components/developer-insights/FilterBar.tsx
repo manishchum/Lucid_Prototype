@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { languageLabel } from "@/lib/insights-format"
 import { DAY_PRESETS, DEFAULT_MAX_RANGE_DAYS, DEFAULT_TZ, validateRange } from "@/lib/insights-query"
 import type { InsightsFilters, InsightsQuery } from "./types"
 
@@ -86,12 +87,12 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="f-range" className="text-xs text-slate-500">Date range</Label>
+          <Label htmlFor="f-range" className="text-xs text-slate-500">Time period</Label>
           <Select value={customOpen || isCustom ? CUSTOM : String(query.days)} onValueChange={onPreset} disabled={disabled}>
-            <SelectTrigger id="f-range" aria-label="Date range"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="f-range" aria-label="Time period"><SelectValue /></SelectTrigger>
             <SelectContent>
               {presets.map((d) => <SelectItem key={d} value={String(d)}>Last {d} days</SelectItem>)}
-              <SelectItem value={CUSTOM}>Custom range</SelectItem>
+              <SelectItem value={CUSTOM}>Choose dates</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -99,11 +100,11 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
         <div className="space-y-1.5">
           <Label htmlFor="f-platform" className="text-xs text-slate-500">Where it was played</Label>
           <Select value={query.surface} onValueChange={(v) => onChange({ ...query, surface: v as InsightsQuery["surface"] })} disabled={disabled}>
-            <SelectTrigger id="f-platform" aria-label="Platform"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="f-platform" aria-label="Where it was played"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Mobile and web</SelectItem>
+              <SelectItem value="all">Mobile app and website</SelectItem>
               <SelectItem value="mobile">Mobile app only</SelectItem>
-              <SelectItem value="web">Web only</SelectItem>
+              <SelectItem value="web">Website only</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -114,15 +115,15 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
             <SelectTrigger id="f-language" aria-label="Language"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All languages</SelectItem>
-              {languages.map((l) => <SelectItem key={l} value={l}>{l}</SelectItem>)}
+              {languages.map((l) => <SelectItem key={l} value={l}>{languageLabel(l)}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="f-tz" className="text-xs text-slate-500">Timezone</Label>
+          <Label htmlFor="f-tz" className="text-xs text-slate-500">Time zone</Label>
           <Select value={query.tz} onValueChange={(v) => onChange({ ...query, tz: v })} disabled={disabled}>
-            <SelectTrigger id="f-tz" aria-label="Timezone"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="f-tz" aria-label="Time zone"><SelectValue /></SelectTrigger>
             <SelectContent>
               {tzOptions.map((t) => <SelectItem key={t.id} value={t.id}>{t.label}</SelectItem>)}
             </SelectContent>
@@ -143,7 +144,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
               onChange={(e) => { setTo(e.target.value); applyRange(from, e.target.value) }} className="w-44" />
           </div>
           <p className={`text-xs ${rangeError ? "text-red-600" : "text-slate-500"}`} role={rangeError ? "alert" : undefined}>
-            {rangeError ?? `Inclusive, at most ${maxRange} days.`}
+            {rangeError ?? `Both dates are included. Up to ${maxRange} days.`}
           </p>
         </div>
       )}
@@ -151,7 +152,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
       <div className="flex items-center gap-2">
         <Switch id="f-internal" checked={query.excludeInternal} disabled={disabled}
           onCheckedChange={(v) => onChange({ ...query, excludeInternal: v })} />
-        <Label htmlFor="f-internal" className="text-sm text-slate-700">Exclude internal staff (@workfloww.ai)</Label>
+        <Label htmlFor="f-internal" className="text-sm text-slate-700">Leave out our own team's accounts (@workfloww.ai)</Label>
       </div>
     </div>
   )

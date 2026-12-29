@@ -2,6 +2,7 @@
 
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { PODCAST_LABEL, TERMS, VIDEO_LABEL } from "@/lib/insights-terms"
 import { FORMAT_COLORS, type ContentInsights } from "./types"
 
 export function ComparisonCharts({ data }: { data: ContentInsights }) {
@@ -9,13 +10,13 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
   const hasData = podcast.sessions + video.sessions > 0
 
   const counts = [
-    { metric: "Learners", podcast: podcast.learners, video: video.learners },
-    { metric: "Sessions", podcast: podcast.sessions, video: video.sessions },
+    { metric: TERMS.learners.label, podcast: podcast.learners, video: video.learners },
+    { metric: TERMS.plays.label, podcast: podcast.sessions, video: video.sessions },
   ]
   const percents = [
-    { metric: "% completed", podcast: podcast.completion_pct ?? 0, video: video.completion_pct ?? 0 },
-    { metric: "Avg % watched", podcast: podcast.avg_watched_pct ?? 0, video: video.avg_watched_pct ?? 0 },
-    { metric: "Avg furthest point", podcast: podcast.avg_progress_pct ?? 0, video: video.avg_progress_pct ?? 0 },
+    { metric: TERMS.finished.label, podcast: podcast.completion_pct ?? 0, video: video.completion_pct ?? 0 },
+    { metric: TERMS.actuallyPlayed.label, podcast: podcast.avg_watched_pct ?? 0, video: video.avg_watched_pct ?? 0 },
+    { metric: TERMS.gotAsFar.label, podcast: podcast.avg_progress_pct ?? 0, video: video.avg_progress_pct ?? 0 },
   ]
 
   if (!hasData) return null
@@ -24,8 +25,8 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
     <div className="grid gap-4 md:grid-cols-2">
       <Card className="border-slate-200">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base text-slate-900">Learners and sessions</CardTitle>
-          <CardDescription>How many learners and sessions each format got.</CardDescription>
+          <CardTitle className="text-base text-slate-900">People and plays</CardTitle>
+          <CardDescription>How many learners and plays the podcast and the explainer video each got.</CardDescription>
         </CardHeader>
         <CardContent className="h-64">
           <ResponsiveContainer width="100%" height="100%">
@@ -35,8 +36,8 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
               <YAxis allowDecimals={false} tickLine={false} />
               <Tooltip />
               <Legend />
-              <Bar dataKey="podcast" name="Podcast" fill={FORMAT_COLORS.podcast} radius={[4, 4, 0, 0]} />
-              <Bar dataKey="video" name="Video" fill={FORMAT_COLORS.video} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="podcast" name={PODCAST_LABEL} fill={FORMAT_COLORS.podcast} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="video" name={VIDEO_LABEL} fill={FORMAT_COLORS.video} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </CardContent>
@@ -44,8 +45,8 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
 
       <Card className="border-slate-200">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base text-slate-900">Depth</CardTitle>
-          <CardDescription>Learners who completed, and how far people get (percent).</CardDescription>
+          <CardTitle className="text-base text-slate-900">How much people get through</CardTitle>
+          <CardDescription>Share of learners who finished, how much they actually played, and how far they got.</CardDescription>
         </CardHeader>
         <CardContent className="h-64">
           <ResponsiveContainer width="100%" height="100%">
@@ -55,8 +56,8 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
               <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} tickLine={false} />
               <Tooltip formatter={(v: number) => `${Number(v).toFixed(1)}%`} />
               <Legend />
-              <Bar dataKey="podcast" name="Podcast" fill={FORMAT_COLORS.podcast} radius={[4, 4, 0, 0]} />
-              <Bar dataKey="video" name="Video" fill={FORMAT_COLORS.video} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="podcast" name={PODCAST_LABEL} fill={FORMAT_COLORS.podcast} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="video" name={VIDEO_LABEL} fill={FORMAT_COLORS.video} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </CardContent>

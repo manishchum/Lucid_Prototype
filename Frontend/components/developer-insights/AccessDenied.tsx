@@ -4,10 +4,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 export function accessDeniedText(code: string | null | undefined): string {
   switch (code) {
-    case "not_developer": return "You need the Developer role to open this page."
-    case "email_unverified": return "Verify your email address to open this page."
-    case "not_internal_domain": return "This page is for internal staff accounts only."
-    default: return "This page is restricted to internal developers."
+    case "not_developer": return "Your account does not have permission to open this page. Ask the tech team to give you the Developer role."
+    case "email_unverified": return "Please verify your email address, then open this page again."
+    case "not_internal_domain": return "This page is for our own team's accounts only. Please sign in with your work account."
+    default: return "This page is only for authorised members of our team."
   }
 }
 
