@@ -33,9 +33,12 @@ export function heatIntensity(value: number, max: number): number {
 }
 
 export function formatDateRange(fromIso: string, toIso: string, tz = "Asia/Kolkata"): string {
-  const fmt = (iso: string) =>
-    new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: safeTz(tz) })
-  return `${fmt(fromIso)} – ${fmt(toIso)}`
+  const fmt = (d: Date) =>
+    d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: safeTz(tz) })
+  // The end of a range is exclusive (a custom range ends at midnight, the start of the next day), so the
+  // last day shown is the one containing the instant just before it.
+  const end = new Date(new Date(toIso).getTime() - 1)
+  return `${fmt(new Date(fromIso))} – ${fmt(Number.isNaN(end.getTime()) ? new Date(toIso) : end)}`
 }
 
 /** "12 min" style minutes from seconds (for the peak-times minutes metric). */

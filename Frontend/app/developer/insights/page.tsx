@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { AccessDenied, extractDeniedCode } from "@/components/developer-insights/AccessDenied"
 import { CompareTable } from "@/components/developer-insights/CompareTable"
+import { ExportReport } from "@/components/developer-insights/ExportReport"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
 import { HealthStrip } from "@/components/developer-insights/HealthStrip"
 import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
@@ -154,6 +155,7 @@ function InsightsPage() {
             </div>
             <div className="flex items-center gap-3">
               <a href="#how-measured" onClick={openGuide} className="text-sm text-indigo-700 hover:underline">How this is measured</a>
+              <ExportReport data={data} query={query} filters={filters} disabled={state !== "ready" || empty} />
               <Button variant="outline" size="sm" onClick={() => load(query)} disabled={state === "loading"}>
                 <RefreshCw className={`mr-2 h-4 w-4 ${state === "loading" ? "animate-spin" : ""}`} />
                 Refresh

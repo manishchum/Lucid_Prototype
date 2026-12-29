@@ -28,6 +28,18 @@ const ROWS: Row[] = [
   { term: TERMS.gotAsFar, value: (s) => formatPct(s.avg_progress_pct, 0) },
 ]
 
+/** The comparison as plain rows (used by the page table and by the PDF report). */
+export function compareRows(summary: ContentInsights["summary"]) {
+  return ROWS.map((r) => ({
+    label: r.term.label,
+    hint: r.term.hint,
+    podcast: r.value(summary.podcast),
+    video: r.value(summary.video),
+    both: r.value(summary.all),
+    strong: !!r.strong,
+  }))
+}
+
 /** Podcast, explainer video and both together, side by side. */
 export function CompareTable({ data }: { data: ContentInsights }) {
   const { podcast, video, all } = data.summary

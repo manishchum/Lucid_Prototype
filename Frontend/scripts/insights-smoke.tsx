@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 
 import { AccessDenied, accessDeniedText, extractDeniedCode } from "@/components/developer-insights/AccessDenied"
 import { CompareTable } from "@/components/developer-insights/CompareTable"
+import { ExportReport } from "@/components/developer-insights/ExportReport"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
 import { HealthStrip } from "@/components/developer-insights/HealthStrip"
 import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
@@ -21,7 +22,7 @@ import type {
   ContentInsights, FormatStats, InsightsFilters, ModuleDetail, ModuleRow, OutcomeGroup, SummaryStats,
 } from "@/components/developer-insights/types"
 import { CSV_BOM, csvCell, csvFilename, toCsv } from "@/lib/insights-csv"
-import { formatMinutes, hoursSince, languageLabel, perDayAvg, relativeTime, shortDay, staleLabel } from "@/lib/insights-format"
+import { formatDateRange, formatMinutes, hoursSince, languageLabel, perDayAvg, relativeTime, shortDay, staleLabel } from "@/lib/insights-format"
 import { platformLabel, typeLabel } from "@/lib/insights-terms"
 import { DEFAULT_QUERY, parseQuery, serializeQuery, toApiParams, validateRange } from "@/lib/insights-query"
 
@@ -306,6 +307,19 @@ ok(hoursSince("2026-12-27T06:00:00Z", NOW) === 48 && staleLabel(50) === "2 days"
   ok(languageLabel("hinglish") === "Hindi (Hinglish)" && languageLabel("en") === "English" && languageLabel("zz") === "Zz" && languageLabel("") === "Unknown", "language labels")
   ok(platformLabel("web") === "Website" && platformLabel("mobile") === "Mobile app" && typeLabel("video") === "Explainer video", "platform and type labels")
 }
+
+// ---------- export report button ----------
+{
+  const ctx = { query: DEFAULT_QUERY, filters: null }
+  const btn = html(<ExportReport data={rich} {...ctx} />)
+  ok(btn.includes("Download report") && !btn.includes('disabled=""'), "export button is shown and enabled with data")
+  ok(html(<ExportReport data={rich} {...ctx} disabled />).includes('disabled=""'), "export button is disabled while loading or empty")
+  ok(html(<ExportReport data={null} {...ctx} />).includes('disabled=""'), "export button is disabled without data")
+}
+
+// ---------- the period shown in the header ----------
+ok(formatDateRange("2026-11-29T18:30:00Z", "2026-12-29T10:00:00Z", "Asia/Kolkata") === "30 Nov 2026 – 29 Dec 2026", "a rolling period ends today")
+ok(formatDateRange("2026-11-30T18:30:00Z", "2026-12-10T18:30:00Z", "Asia/Kolkata") === "1 Dec 2026 – 10 Dec 2026", "a custom range ends on the last day chosen, not the day after")
 
 console.log(`${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
