@@ -44,12 +44,4 @@ test_*.py
 *.test.tsx
 *.spec.ts
 *.spec.tsx
-
-# Content-insights tests are tracked on purpose (the rules above would hide them from git)
-!Backend/tests/
-Backend/tests/*
-!Backend/tests/test_content_events.py
-!Backend/tests/test_developer_insights.py
-!Backend/tests/test_role_grant_guard.py
-!Backend/tests/test_insights_*.py
-!Backend/tests/test_content_retention.py
+Backend/tests/test_voice_operations.py

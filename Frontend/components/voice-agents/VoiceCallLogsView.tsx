@@ -30,6 +30,7 @@ import {
 import {
   getAgentTranscript,
   listAgentInteractions,
+  syncSarvamVoiceData,
 } from '@/lib/voice/outbound-api';
 import { type VoiceInteractionDetail } from '@/lib/voice/reports-api';
 import { downloadVoiceInteractionPdf } from '@/lib/voice/voice-report-pdf';
@@ -377,9 +378,10 @@ interface AssignedCampaignOption {
 }
 
 export const VoiceCallLogsView: React.FC = () => {
-  const { isDeveloper, isSuperAdmin } = useAuth();
+  const { isDeveloper, isSuperAdmin, isAdmin } = useAuth();
   const { activeCompanyId } = useTenant();
   const canSwitchCompanies = isDeveloper || isSuperAdmin;
+  const canSyncVoice = isDeveloper || isSuperAdmin || isAdmin;
 
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>(activeCompanyId || 'all');
@@ -690,7 +692,15 @@ export const VoiceCallLogsView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => void loadLogs()}
+            onClick={() => {
+              void (async () => {
+                if (canSyncVoice) {
+                  await syncSarvamVoiceData().catch(() => {});
+                  await loadCampaigns();
+                }
+                await loadLogs();
+              })();
+            }}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-sm transition-all disabled:opacity-50"
           >
