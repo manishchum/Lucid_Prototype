@@ -59,6 +59,17 @@ def clock_skew_seconds(client_sent_at: Optional[datetime], now: Optional[datetim
     return skew if abs(skew) > CLOCK_SKEW_TOLERANCE_SECONDS else 0.0
 
 
+def _parse_dt(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def _resolve_started_at(
     event: Dict[str, Any],
     existing: Optional[Dict[str, Any]],
@@ -118,13 +129,31 @@ def build_session_row(
             metadata["watched_capped"] = True
             watched = cap
 
-    # A learner cannot have watched more than the real time that has passed since the session began.
+    # A learner cannot have watched more than the real time that has passed. Three cases, never fail-open:
+    #  - existing row: growth since the last flush is bounded by SERVER elapsed time (updated_at is ours);
+    #  - first flush with a believable start time: bounded by elapsed time since that start;
+    #  - first flush with a missing/implausible start: conservative cap, flagged as unverified.
+    if existing:
+        last_seen = _parse_dt(existing.get("updated_at"))
+        if last_seen is not None:
+            gap = max(0.0, (now - last_seen).total_seconds())
+            growth_cap = int(existing.get("watched_seconds") or 0) + int(math.ceil(gap * ELAPSED_RATE_ALLOWANCE)) + ELAPSED_SLACK_SECONDS
+            if watched > growth_cap:
+                metadata.setdefault("raw_watched_seconds", raw_watched)
+                metadata["watched_elapsed_capped"] = True
+                watched = growth_cap
     if started_trusted and started_dt is not None:
         elapsed_cap = int(math.ceil(max(0.0, (now - started_dt).total_seconds()) * ELAPSED_RATE_ALLOWANCE)) + ELAPSED_SLACK_SECONDS
         if watched > elapsed_cap:
             metadata.setdefault("raw_watched_seconds", raw_watched)
             metadata["watched_elapsed_capped"] = True
             watched = elapsed_cap
+    elif not existing:
+        metadata["start_unverified"] = True
+        if watched > ELAPSED_SLACK_SECONDS:
+            metadata.setdefault("raw_watched_seconds", raw_watched)
+            metadata["watched_elapsed_capped"] = True
+            watched = ELAPSED_SLACK_SECONDS
 
     max_position = _clamp_int(event.get("max_position_seconds"))
     if duration > 0:

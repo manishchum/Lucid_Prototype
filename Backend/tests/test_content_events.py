@@ -19,6 +19,8 @@ def _ev(**kw):
         session_id=SID, processed_module_id=PM, content_type="podcast", surface="mobile",
         language="en", watched_seconds=60, content_duration_seconds=600,
         max_position_seconds=60, reached_end=False,
+        # a believable start (1 h ago) so the elapsed-time sanity check treats the event as verified
+        started_at=datetime.now(timezone.utc) - timedelta(hours=1),
     )
     base.update(kw)
     return base
@@ -371,13 +373,30 @@ def test_watched_is_bounded_by_real_elapsed_time():
     assert row["metadata"]["watched_elapsed_capped"] is True and row["metadata"]["raw_watched_seconds"] == 500
 
 
-def test_elapsed_cap_is_skipped_when_the_start_time_was_not_trusted():
+def test_untrusted_start_on_first_flush_is_capped_and_flagged_not_skipped():
     now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
-    # no started_at at all (old client / implausible clock): receive time substituted, no elapsed cap
-    row = build_session_row(_ev(watched_seconds=500, max_position_seconds=500), now=now)
-    assert row["watched_seconds"] == 500
+    # no started_at at all (a client trying to dodge the elapsed check): conservative cap, flagged
+    row = build_session_row(_ev(started_at=None, watched_seconds=500, max_position_seconds=500), now=now)
+    assert row["watched_seconds"] == 120 and row["metadata"]["start_unverified"] is True
+    assert row["completed"] is False
+    # implausible start (a day in the future): same treatment
     row = build_session_row(_ev(started_at=now + timedelta(days=1), watched_seconds=500), now=now)
-    assert row["watched_seconds"] == 500
+    assert row["watched_seconds"] == 120 and row["metadata"]["start_unverified"] is True
+
+
+def test_growth_between_flushes_is_bounded_by_server_time():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    existing = {"watched_seconds": 100, "max_position_seconds": 100, "content_duration_seconds": 600,
+                "progress_pct": 16.67, "completed": False,
+                "started_at": (now - timedelta(hours=1)).isoformat(),
+                "updated_at": (now - timedelta(seconds=10)).isoformat()}
+    # 10 s after the last flush the client claims 600 s: allowed = 100 + 10*4 + 120 = 260
+    row = build_session_row(_ev(watched_seconds=600, max_position_seconds=600), existing, now=now)
+    assert row["watched_seconds"] == 260
+    # a normal 30 s later flush is untouched
+    ok = build_session_row(_ev(watched_seconds=130, max_position_seconds=130),
+                           {**existing, "updated_at": (now - timedelta(seconds=30)).isoformat()}, now=now)
+    assert ok["watched_seconds"] == 130
 
 
 def test_elapsed_cap_uses_the_first_start_on_merge():
