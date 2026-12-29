@@ -9,12 +9,15 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("lucid.content_events")
 
 COMPLETION_THRESHOLD = 0.9      # >= 90% of the content actually played counts as completed
+END_REQUIRES_WATCHED_RATIO = 0.5  # "reached end" only counts after at least this share was really played
+MAX_SESSION_AGE_DAYS = 7        # a session that started longer ago than this (after skew correction) is re-stamped to now
+CLOCK_SKEW_TOLERANCE_SECONDS = 60
 MAX_WATCH_RATIO = 1.5           # watched time may not exceed 1.5x content length (replays/pauses)
 MAX_SECONDS = 86400
 KNOWN_LANGUAGES = {
@@ -43,10 +46,22 @@ def _clamp_int(value: Any, upper: int = MAX_SECONDS) -> int:
     return max(0, min(number, upper))
 
 
+def clock_skew_seconds(client_sent_at: Optional[datetime], now: Optional[datetime] = None) -> float:
+    """Server time minus device time at the moment of the request (0 when unknown or within tolerance)."""
+    if not isinstance(client_sent_at, datetime):
+        return 0.0
+    now = now or datetime.now(timezone.utc)
+    if client_sent_at.tzinfo is None:
+        client_sent_at = client_sent_at.replace(tzinfo=timezone.utc)
+    skew = (now - client_sent_at).total_seconds()
+    return skew if abs(skew) > CLOCK_SKEW_TOLERANCE_SECONDS else 0.0
+
+
 def build_session_row(
     event: Dict[str, Any],
     existing: Optional[Dict[str, Any]] = None,
     now: Optional[datetime] = None,
+    skew_seconds: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Turn one client session summary into a DB row (without identity fields).
@@ -76,17 +91,23 @@ def build_session_row(
         max_position = max(max_position, int(existing.get("max_position_seconds") or 0))
         duration = max(duration, int(existing.get("content_duration_seconds") or 0))
 
-    completed = bool(event.get("reached_end")) or (
-        duration > 0 and watched >= duration * COMPLETION_THRESHOLD
-    )
+    # The end only counts when the learner really played a good part of the content (the apps enforce
+    # this too; the server must not rely on it).
+    reached_end = bool(event.get("reached_end")) and duration > 0 and watched >= duration * END_REQUIRES_WATCHED_RATIO
+    completed = reached_end or (duration > 0 and watched >= duration * COMPLETION_THRESHOLD)
     if existing and existing.get("completed"):
         completed = True
 
     progress_pct = 0.0
     if duration > 0:
         progress_pct = round(min(100.0, max_position * 100.0 / duration), 2)
-    if event.get("reached_end"):
+    if reached_end:
         progress_pct = 100.0
+    if existing:                                   # a later flush can never lower the furthest point
+        try:
+            progress_pct = max(progress_pct, float(existing.get("progress_pct") or 0))
+        except (TypeError, ValueError):
+            pass
 
     language, raw_language = normalize_language(event.get("language"))
     if raw_language:
@@ -98,8 +119,13 @@ def build_session_row(
     elif isinstance(started_at, datetime):
         if started_at.tzinfo is None:
             started_at = started_at.replace(tzinfo=timezone.utc)
-        # Ignore clocks that are clearly wrong (future, or older than 4 days: Mixpanel rejects >5 days).
-        if started_at > now or (now - started_at).days > 4:
+        # Device clocks drift: shift by the skew measured on this request (server now - client now).
+        if skew_seconds:
+            started_at = started_at + timedelta(seconds=skew_seconds)
+        # Still implausible after correction (in the future, or older than a week): use the receive time.
+        if started_at > now + timedelta(seconds=CLOCK_SKEW_TOLERANCE_SECONDS) or (now - started_at).days > MAX_SESSION_AGE_DAYS:
+            started_at = now
+        elif started_at > now:
             started_at = now
         started_at = started_at.isoformat()
     else:
@@ -119,7 +145,6 @@ def build_session_row(
         "completed": completed,
         "started_at": started_at,
         "updated_at": now.isoformat(),
-        "mixpanel_sent_at": None,        # a changed session must be (re)forwarded once it is idle
         "metadata": metadata,
     }
     return row
@@ -129,6 +154,7 @@ async def ingest_sessions(
     user_id: str,
     company_id: Optional[str],
     events: List[Dict[str, Any]],
+    client_sent_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Validate against the DB, upsert sessions, and keep module_progress.audio_listen_duration current."""
     from utils.auth_bridge import get_service_supabase_client
@@ -179,6 +205,7 @@ async def ingest_sessions(
     )
     existing_map = {r["session_id"]: r for r in (getattr(existing_resp, "data", None) or [])}
 
+    skew = clock_skew_seconds(client_sent_at)
     rows: List[Dict[str, Any]] = []
     rejected: List[Dict[str, str]] = []
     for ev in events:
@@ -186,7 +213,7 @@ async def ingest_sessions(
         if not mod:
             rejected.append({"session_id": ev["session_id"], "reason": "unknown_module"})
             continue
-        row = build_session_row(ev, existing_map.get(ev["session_id"]))
+        row = build_session_row(ev, existing_map.get(ev["session_id"]), skew_seconds=skew)
         row.update(
             user_id=user_id,
             company_id=company_id,
@@ -256,3 +283,33 @@ async def sync_audio_listen_duration(user_id: str, processed_module_id: str) -> 
             .execute()
         )
         invalidate_dashboard_cache(user_id)
+
+
+# ---- abuse protection ---------------------------------------------------------------------------
+INGEST_REQUESTS_PER_MINUTE = 120
+INGEST_SNAPSHOTS_PER_DAY = 6000      # cumulative snapshots re-sent every 30 s count each time (~3x a heavy day)
+
+
+def enforce_ingest_limits(user_id: str, n_events: int) -> None:
+    """Raise HTTP 429 when a user floods the endpoint. Fails open if Redis is unavailable."""
+    from fastapi import HTTPException
+
+    try:
+        from utils.redis_client import redis_client
+
+        minute_key = f"ratelimit:{user_id}:content-events:min"
+        per_min = redis_client.incr(minute_key)
+        if per_min == 1:
+            redis_client.expire(minute_key, 60)
+
+        day_key = f"ratelimit:{user_id}:content-events:day"
+        per_day = redis_client.incrby(day_key, max(1, int(n_events)))
+        if redis_client.ttl(day_key) in (-1, None):
+            redis_client.expire(day_key, 86400)
+    except Exception:
+        return
+
+    if per_min > INGEST_REQUESTS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many requests", headers={"Retry-After": "60"})
+    if per_day > INGEST_SNAPSHOTS_PER_DAY:
+        raise HTTPException(status_code=429, detail="Daily limit reached", headers={"Retry-After": "3600"})

@@ -1,4 +1,4 @@
-"""Tests for podcast/video session ingestion and the Mixpanel event mapping."""
+"""Tests for podcast/video session ingestion."""
 import os
 import sys
 import uuid
@@ -9,7 +9,6 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from services.content_events_service import build_session_row, normalize_language
-from services.mixpanel_forwarder import build_mixpanel_event
 
 SID = "sess-12345678"
 PM = str(uuid.uuid4())
@@ -42,8 +41,10 @@ def test_watched_capped_to_1_5x_duration():
 def test_completion_threshold_and_reached_end():
     assert build_session_row(_ev(watched_seconds=539))["completed"] is False
     assert build_session_row(_ev(watched_seconds=540))["completed"] is True
-    done = build_session_row(_ev(watched_seconds=10, reached_end=True))
+    done = build_session_row(_ev(watched_seconds=300, max_position_seconds=600, reached_end=True))
     assert done["completed"] is True and done["progress_pct"] == 100.0
+    # the end flag alone (10 s of real play) is not enough
+    assert build_session_row(_ev(watched_seconds=10, reached_end=True))["completed"] is False
 
 
 def test_late_flush_never_shrinks_session():
@@ -55,7 +56,8 @@ def test_late_flush_never_shrinks_session():
 
 
 def test_completed_is_sticky():
-    first = build_session_row(_ev(reached_end=True))
+    first = build_session_row(_ev(watched_seconds=320, max_position_seconds=600, reached_end=True))
+    assert first["completed"] is True
     again = build_session_row(_ev(watched_seconds=1), existing=first)
     assert again["completed"] is True
 
@@ -78,34 +80,6 @@ def test_unknown_language_goes_to_other_with_raw_in_metadata():
     assert row["language"] == "other" and row["metadata"]["raw_language"] == "pirate"
 
 
-def test_mixpanel_event_mapping_ist_and_no_pii():
-    # 20:00 UTC Monday == 01:30 IST Tuesday
-    started = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)
-    row = {
-        "user_id": str(uuid.uuid4()), "session_id": SID, "company_id": str(uuid.uuid4()),
-        "processed_module_id": PM, "training_module_id": None, "module_title": "Intro",
-        "content_type": "video", "language": "hinglish", "surface": "web", "app_version": None,
-        "watched_seconds": 120, "content_duration_seconds": 300, "progress_pct": 40,
-        "completed": False, "started_at": started.isoformat(),
-    }
-    ev = build_mixpanel_event(row, "tok", {"function": "Sales", "sub_function": None})
-    p = ev["properties"]
-    assert ev["event"] == "content_session"
-    assert p["hour_ist"] == 1 and p["dow_ist"] == "Tuesday"
-    assert p["distinct_id"] == row["user_id"] and p["function"] == "Sales"
-    assert len(p["$insert_id"]) == 36
-    assert "email" not in p and "name" not in p
-    assert "sub_function" not in p          # None values are dropped
-
-
-def test_insert_id_is_stable_per_user_session():
-    row = {"user_id": "u1", "session_id": SID, "processed_module_id": PM, "content_type": "podcast",
-           "started_at": datetime.now(timezone.utc).isoformat()}
-    a = build_mixpanel_event(row, "t")["properties"]["$insert_id"]
-    b = build_mixpanel_event(row, "t")["properties"]["$insert_id"]
-    assert a == b
-
-
 # ---- route-level validation -------------------------------------------------
 
 def _client(monkeypatch, user_id="user-1"):
@@ -116,11 +90,12 @@ def _client(monkeypatch, user_id="user-1"):
 
     captured = {}
 
-    async def fake_ingest(uid, company_id, events):
-        captured.update(uid=uid, events=events)
+    async def fake_ingest(uid, company_id, events, client_sent_at=None):
+        captured.update(uid=uid, events=events, client_sent_at=client_sent_at)
         return {"accepted": len(events), "rejected": []}
 
     monkeypatch.setattr("services.content_events_service.ingest_sessions", fake_ingest)
+    monkeypatch.setattr("services.content_events_service.enforce_ingest_limits", lambda uid, n: None)
     app = FastAPI()
     app.include_router(content_events.router)
     app.dependency_overrides[get_request_auth_required] = lambda: RequestAuth(user_id=user_id, email="t@example.com", source="test")
@@ -277,24 +252,111 @@ async def test_ingest_rejects_other_company_module_and_unknown_tenant(monkeypatc
     assert out["accepted"] == 0 and db2.upserts == []
 
 
-def test_quiz_submit_event_shape():
-    from services.mixpanel_forwarder import build_quiz_submit_event
+# ---- Phase 2/3 rules: end rule, progress floor, clock skew, rate limits -------------------------
 
-    now = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)   # 01:30 IST Tuesday
-    ev = build_quiz_submit_event("tok", "u1", PM, 7, 10, True, "module", "c1", "Intro",
-                                 {"function": "Sales", "sub_function": None}, now=now)
-    p = ev["properties"]
-    assert ev["event"] == "quiz_submit"
-    assert p["score_pct"] == 70.0 and p["pass"] is True
-    assert p["hour_ist"] == 1 and p["dow_ist"] == "Tuesday"
-    assert p["distinct_id"] == "u1" and p["function"] == "Sales" and len(p["$insert_id"]) == 36
-    assert "sub_function" not in p and "email" not in p
+def test_reached_end_is_ignored_without_real_play():
+    # the client says "reached end" after only 20% really played (e.g. dragged to the end)
+    row = build_session_row(_ev(watched_seconds=120, content_duration_seconds=600,
+                                max_position_seconds=600, reached_end=True))
+    assert row["completed"] is False
+    assert row["progress_pct"] == 100.0   # the furthest point is still recorded from the position (skip)
 
 
-def test_quiz_submit_event_unknown_pass_and_zero_max_score():
-    from services.mixpanel_forwarder import build_quiz_submit_event
+def test_reached_end_counts_after_half_played():
+    row = build_session_row(_ev(watched_seconds=330, content_duration_seconds=600,
+                                max_position_seconds=600, reached_end=True))
+    assert row["completed"] is True and row["progress_pct"] == 100.0
 
-    ev = build_quiz_submit_event("tok", "u1", PM, 0, 0, None)
-    p = ev["properties"]
-    assert p["score_pct"] == 0.0 and "pass" not in p        # no division by zero; unknown pass omitted
-    assert build_quiz_submit_event("tok", "u1", PM, 1, 2, False)["properties"]["pass"] is False
+
+def test_progress_never_decreases_on_later_flush():
+    existing = {"watched_seconds": 400, "max_position_seconds": 500, "content_duration_seconds": 600,
+                "progress_pct": 100.0, "completed": True, "started_at": "2026-12-29T00:00:00+00:00"}
+    row = build_session_row(_ev(watched_seconds=100, max_position_seconds=100, reached_end=False), existing)
+    assert row["progress_pct"] == 100.0 and row["completed"] is True
+
+
+def test_clock_skew_helper():
+    from services.content_events_service import clock_skew_seconds
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    assert clock_skew_seconds(None, now) == 0.0
+    assert clock_skew_seconds(now - timedelta(seconds=30), now) == 0.0          # inside tolerance
+    assert clock_skew_seconds(now - timedelta(hours=3), now) == 3 * 3600        # device 3 h behind
+    assert clock_skew_seconds(now + timedelta(hours=2), now) == -2 * 3600       # device 2 h ahead
+    assert clock_skew_seconds(datetime(2026, 12, 29, 10, 0), now) == 0.0        # naive treated as UTC
+
+
+def test_started_at_is_corrected_by_skew():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    device_now = now - timedelta(hours=3)                       # device clock is 3 h behind
+    started_on_device = device_now - timedelta(minutes=20)
+    row = build_session_row(_ev(started_at=started_on_device), now=now, skew_seconds=3 * 3600)
+    assert row["started_at"] == (now - timedelta(minutes=20)).isoformat()
+
+
+def test_started_at_without_skew_is_kept_and_far_future_or_old_is_restamped():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    ok = build_session_row(_ev(started_at=now - timedelta(days=3)), now=now)
+    assert ok["started_at"] == (now - timedelta(days=3)).isoformat()
+    assert build_session_row(_ev(started_at=now + timedelta(days=1)), now=now)["started_at"] == now.isoformat()
+    assert build_session_row(_ev(started_at=now - timedelta(days=9)), now=now)["started_at"] == now.isoformat()
+    # a few seconds ahead of the server is clamped to now, not rejected
+    assert build_session_row(_ev(started_at=now + timedelta(seconds=20)), now=now)["started_at"] == now.isoformat()
+
+
+def test_route_accepts_client_sent_at(monkeypatch):
+    client, captured = _client(monkeypatch)
+    body = _body()
+    body["client_sent_at"] = "2026-12-29T05:10:00Z"
+    assert client.post("/api/content-events", json=body).status_code == 200
+    assert captured["client_sent_at"].year == 2026
+    body["client_sent_at"] = "garbage"
+    assert client.post("/api/content-events", json=body).status_code == 422
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.v, self.ttls = {}, {}
+
+    def incr(self, k):
+        self.v[k] = self.v.get(k, 0) + 1
+        return self.v[k]
+
+    def incrby(self, k, n):
+        self.v[k] = self.v.get(k, 0) + n
+        return self.v[k]
+
+    def expire(self, k, s):
+        self.ttls[k] = s
+
+    def ttl(self, k):
+        return self.ttls.get(k, -1)
+
+
+def test_rate_limit_per_minute_and_per_day(monkeypatch):
+    from fastapi import HTTPException
+    from services import content_events_service as svc
+
+    fake = _FakeRedis()
+    monkeypatch.setattr("utils.redis_client.redis_client", fake)
+    for _ in range(svc.INGEST_REQUESTS_PER_MINUTE):
+        svc.enforce_ingest_limits("u1", 1)
+    with pytest.raises(HTTPException) as e:
+        svc.enforce_ingest_limits("u1", 1)
+    assert e.value.status_code == 429 and e.value.headers["Retry-After"] == "60"
+
+    fake2 = _FakeRedis()
+    monkeypatch.setattr("utils.redis_client.redis_client", fake2)
+    with pytest.raises(HTTPException) as e:
+        svc.enforce_ingest_limits("u2", svc.INGEST_SNAPSHOTS_PER_DAY + 1)
+    assert e.value.status_code == 429
+
+
+def test_rate_limit_fails_open_when_redis_is_down(monkeypatch):
+    from services import content_events_service as svc
+
+    class Broken:
+        def incr(self, *a):
+            raise ConnectionError("down")
+
+    monkeypatch.setattr("utils.redis_client.redis_client", Broken())
+    svc.enforce_ingest_limits("u1", 5)        # must not raise

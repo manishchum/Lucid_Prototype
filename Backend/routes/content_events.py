@@ -29,6 +29,8 @@ class ContentSessionIn(BaseModel):
 
 class ContentEventsRequest(BaseModel):
     events: List[ContentSessionIn] = Field(..., min_length=1, max_length=MAX_EVENTS_PER_BATCH)
+    # Device clock at the moment of this request. Lets the server correct a skewed started_at. Optional (old apps omit it).
+    client_sent_at: Optional[datetime] = None
 
 
 @router.post("")
@@ -43,11 +45,15 @@ async def record_content_sessions(
     if not auth_ctx.user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
-    from services.content_events_service import ingest_sessions
+    from services.content_events_service import enforce_ingest_limits, ingest_sessions
+
+    enforce_ingest_limits(auth_ctx.user_id, len(request.events))
 
     events = [e.model_dump() for e in request.events]
     try:
-        result = await ingest_sessions(auth_ctx.user_id, auth_ctx.company_id, events)
+        result = await ingest_sessions(
+            auth_ctx.user_id, auth_ctx.company_id, events, client_sent_at=request.client_sent_at
+        )
     except Exception as exc:
         import logging
         logging.getLogger("lucid.content_events").error("ingest failed: %s", exc)
