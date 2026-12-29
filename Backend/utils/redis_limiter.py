@@ -13,8 +13,12 @@ LIMITS = {
         "window": 3600,        # 10/hour
     },
     "gpt-feedback": {
-        "limit": 25,
-        "window": 3600,        # 25/hour
+        "limit": 60,
+        "window": 3600,        # 60/hour, AI quiz feedback only
+    },
+    "submit-assessment": {
+        "limit": 10,
+        "window": 60,          # abuse guard on quiz submissions
     },
     "training-plan": {
         "limit": 10,

@@ -61,7 +61,8 @@ async def POST(request: Request):
                 content={"error": "user_id does not match authenticated token"},
                 status_code=403
             )
-        await check_rate_limit(user_id=user_id, endpoint="gpt-feedback")
+        # Abuse guard only. The AI feedback limit is checked later and never blocks saving a score.
+        await check_rate_limit(user_id=user_id, endpoint="submit-assessment")
         # Fetch the assessment questions
         assessmentRes = (
             user_supabase
@@ -112,6 +113,28 @@ async def POST(request: Request):
     if (not isinstance(questions, list)) or len(questions) == 0:
         print("❌ No valid questions found in assessment")
         return JSONResponse(content={"error": "No questions found in assessment"}, status_code=500)
+
+    # A quiz can be attempted once: if a result is already saved, return it (no rewrite, no AI call).
+    saved = None
+    try:
+        savedRes = (
+            user_supabase
+            .table("employee_assessments")
+            .select("employee_assessment_id, answers, feedback")
+            .eq("user_id", user_id)
+            .eq("assessment_id", assessment_id)
+            .maybe_single()
+            .execute()
+        )
+        saved = getattr(savedRes, "data", None)
+        if saved and saved.get("answers") is not None:
+            stored = saved["answers"]
+            answers = json.loads(stored) if isinstance(stored, str) else stored
+        else:
+            saved = None
+    except Exception as lookupError:
+        print("⚠️ Could not check for a saved result:", lookupError)
+        saved = None
 
     # Calculate score and generate feedback
     score = 0
@@ -264,79 +287,13 @@ async def POST(request: Request):
 # ### Next Steps
 # Review the questions you missed and study the related concepts to improve your understanding."""
 
-        # Generate AI feedback through the centralized AI Gateway.
-    aiFeedback: Optional[str] = None
-
-    try:
-        performanceSummary = "".join([
-            f'''
-Question {index + 1}: {answer.get("question")}
-User Answer: {answer.get("userAnswer")}
-Correct Answer: {answer.get("correctAnswer")}
-Result: {'✓ Correct' if answer.get("isCorrect") else '✗ Incorrect'}
-Bloom's Level: {answer.get("bloomLevel") or 'N/A'}
-{('Explanation: ' + str(answer.get("explanation"))) if (answer.get("explanation") and (not answer.get("isCorrect"))) else ''}
-'''
-            for index, answer in enumerate(correctAnswers)
-        ])
-
-        ai_response = await AI.execute(
-            AIRequest(
-                feature="assessment_feedback",
-                company_id=str(assessment.get("company_id") or ""),
-                user_id=str(user_id),
-                route="/submit-assessment",
-                variables={
-                    "assessmentType": assessment.get("type") or "Module",
-                    "score": score,
-                    "maxScore": maxScore,
-                    "scorePercentage": scorePercentage,
-                    "performanceSummary": performanceSummary,
-                },
-                response_format="text",
-            )
-        )
-
-        if ai_response and ai_response.content:
-            rawFeedback = ai_response.content
-
-            # Standardize the response format.
-            import re
-
-            # Remove markdown code blocks.
-            rawFeedback = re.sub(
-                r"```[\s\S]*?```",
-                "",
-                rawFeedback
-            )
-
-            # Ensure consistent heading format.
-            rawFeedback = re.sub(
-                r"^#+\s*",
-                "## ",
-                rawFeedback,
-                flags=re.MULTILINE
-            )
-
-            # Clean up extra whitespace.
-            rawFeedback = re.sub(
-                r"\n{3,}",
-                "\n\n",
-                rawFeedback
-            )
-
-            aiFeedback = rawFeedback.strip()
-
-    except Exception as feedbackError:
-        print("🤖 Error generating AI feedback:", feedbackError)
-
-        incorrectLines = "\n".join([
-            f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
-            for a in correctAnswers
-            if not a.get("isCorrect")
-        ])
-
-        aiFeedback = f"""## Quiz Feedback Report
+    # Standard text: saved with the score, and kept if AI feedback is unavailable.
+    incorrectLines = "\n".join([
+        f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
+        for a in correctAnswers
+        if not a.get("isCorrect")
+    ])
+    aiFeedback: Optional[str] = f"""## Quiz Feedback Report
 
 **Assessment:** {assessment.get("type") or "Module"} Quiz
 **Score:** {score}/{maxScore} ({scorePercentage}%)
@@ -352,6 +309,25 @@ You scored {scorePercentage}% on this assessment. {"Well done!" if scorePercenta
 ### Next Steps
 
 Review the questions you missed and study the related concepts to improve your understanding."""
+
+    def build_response(feedback, employee_assessment_id):
+        return JSONResponse(content={
+            "success": True,
+            "score": score,
+            "maxScore": maxScore,
+            "percentage": scorePercentage,
+            "feedback": feedback,
+            "questionFeedback": questionFeedback,
+            "correctAnswers": correctAnswers,
+            "assessment_id": assessment_id,
+            "type": assessment.get("type"),
+            "employee_assessment_id": employee_assessment_id,
+            "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
+        })
+
+    if saved:
+        return build_response(saved.get("feedback") or aiFeedback, saved.get("employee_assessment_id"))
+
     # Save the assessment result
     rowToSave = {
         "user_id": user_id,
@@ -567,19 +543,60 @@ Review the questions you missed and study the related concepts to improve your u
         except Exception as moduleError:
             print("📚 Error updating module completion:", moduleError)
 
+    # AI feedback comes last, so a slow model or an exhausted limit can never lose the score.
+    try:
+        await check_rate_limit(user_id=user_id, endpoint="gpt-feedback")
+
+        performanceSummary = "".join([
+            f'''
+Question {index + 1}: {answer.get("question")}
+User Answer: {answer.get("userAnswer")}
+Correct Answer: {answer.get("correctAnswer")}
+Result: {'✓ Correct' if answer.get("isCorrect") else '✗ Incorrect'}
+Bloom's Level: {answer.get("bloomLevel") or 'N/A'}
+{('Explanation: ' + str(answer.get("explanation"))) if (answer.get("explanation") and (not answer.get("isCorrect"))) else ''}
+'''
+            for index, answer in enumerate(correctAnswers)
+        ])
+
+        ai_response = await AI.execute(
+            AIRequest(
+                feature="assessment_feedback",
+                company_id=str(assessment.get("company_id") or ""),
+                user_id=str(user_id),
+                route="/submit-assessment",
+                variables={
+                    "assessmentType": assessment.get("type") or "Module",
+                    "score": score,
+                    "maxScore": maxScore,
+                    "scorePercentage": scorePercentage,
+                    "performanceSummary": performanceSummary,
+                },
+                response_format="text",
+            )
+        )
+
+        if ai_response and ai_response.content:
+            import re
+
+            text = re.sub(r"```[\s\S]*?```", "", ai_response.content)     # remove code blocks
+            text = re.sub(r"^#+\s*", "## ", text, flags=re.MULTILINE)       # consistent headings
+            aiFeedback = re.sub(r"\n{3,}", "\n\n", text).strip()
+
+            # The database trigger copies this to module_progress.
+            (
+                user_supabase
+                .table("employee_assessments")
+                .update({"feedback": aiFeedback})
+                .eq("user_id", user_id)
+                .eq("assessment_id", assessment_id)
+                .execute()
+            )
+
+    except Exception as feedbackError:
+        print("🤖 AI feedback skipped, standard text kept:", feedbackError)
+
     from utils.redis_client import invalidate_user_caches
     invalidate_user_caches(user_id)
     # Return the complete result
-    return JSONResponse(content={
-        "success": True,
-        "score": score,
-        "maxScore": maxScore,
-        "percentage": scorePercentage,
-        "feedback": aiFeedback,
-        "questionFeedback": questionFeedback,
-        "correctAnswers": correctAnswers,
-        "assessment_id": assessment_id,
-        "type": assessment.get("type"),
-        "employee_assessment_id": employee_assessment_id,
-        "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
-    })
+    return build_response(aiFeedback, employee_assessment_id)
