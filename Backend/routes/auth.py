@@ -85,6 +85,9 @@ from utils.otp_service import (
     normalize_phone_number,
     check_resend_cooldown,
     check_daily_limit,
+    check_ip_daily_limit,
+    count_ip_daily,
+    reset_daily_counts,
     check_hourly_limit,
     generate_and_store_otp,
     verify_otp_code,
@@ -148,8 +151,10 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
                 detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
             )
 
-        # Check daily limit for this number
-        is_daily_limit, remaining_daily_seconds = check_daily_limit(normalized_phone)
+        # Check daily limits: this number from this IP, then this number overall
+        is_daily_limit, remaining_daily_seconds = check_ip_daily_limit(normalized_phone, client_ip)
+        if not is_daily_limit:
+            is_daily_limit, remaining_daily_seconds = check_daily_limit(normalized_phone)
         if is_daily_limit:
             hours = max(1, remaining_daily_seconds // 3600)
             raise HTTPException(
@@ -202,6 +207,7 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
 
         # Generate cryptographic OTP and store in Redis
         otp_code = generate_and_store_otp(normalized_phone)
+        count_ip_daily(normalized_phone, client_ip)
 
         # Dispatch SMS via DoveSoft with retry logic, invalidation guard, and audit logging
         await dispatch_sms_otp(normalized_phone, otp_code, background_tasks)
@@ -245,6 +251,8 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
             raise HTTPException(status_code=400, detail=f"Invalid OTP code{rem_text}.")
         else:
             raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
+
+    reset_daily_counts(normalized_phone, client_ip)
 
     # Fast Path: Read cached user & company metadata from Redis (Zero DB queries!)
     user_data = None

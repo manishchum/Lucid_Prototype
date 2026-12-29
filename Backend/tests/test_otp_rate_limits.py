@@ -144,3 +144,62 @@ def test_shared_sms_cap_stops_sending(redis):
 def test_unknown_numbers_do_not_use_up_the_shared_cap(redis):
     status, _ = _send(redis, registered=False)
     assert status == 404 and "ratelimit:all:auth-send-otp-global" not in redis.data
+
+
+NUMBER = "+919800000001"
+OTHER_CALLER = "203.0.113.99"
+
+
+def _send_from(redis, ip):
+    """One OTP request for NUMBER from `ip`, past the 30s cooldown and the hourly limit."""
+    redis.delete(f"otp_cooldown:{NUMBER}")
+    redis.delete(f"otp_hourly:{NUMBER}")
+    row = {"user_id": "u", "is_active": True, "company_id": "c", "company": {"is_company_active": True}}
+    chain = MagicMock()
+    chain.select.return_value = chain.eq.return_value = chain.limit.return_value = chain
+    chain.execute.return_value = SimpleNamespace(data=[row])
+    client = MagicMock()
+    client.table.return_value = chain
+    with patch("routes.auth.get_service_supabase_client", return_value=client), \
+         patch("routes.auth.set_cache"), \
+         patch("routes.auth.dispatch_sms_otp", new=AsyncMock()):
+        try:
+            asyncio.run(auth.send_otp(auth.SendOTPRequest(phone=NUMBER), BackgroundTasks(),
+                                      _request({"x-forwarded-for": ip})))
+        except HTTPException as e:
+            return e.status_code
+    return 200
+
+
+def test_one_ip_gets_at_most_10_codes_a_day_for_a_number(redis):
+    assert [_send_from(redis, CALLER) for _ in range(10)] == [200] * 10
+    assert _send_from(redis, CALLER) == 429
+    # one source cannot use up the number's 15: the owner still gets codes from another network
+    assert [_send_from(redis, OTHER_CALLER) for _ in range(5)] == [200] * 5
+    assert _send_from(redis, OTHER_CALLER) == 429
+
+
+def test_successful_login_resets_the_daily_counts(redis):
+    for _ in range(10):
+        _send_from(redis, CALLER)
+    otp_service.reset_daily_counts(NUMBER, CALLER)
+    assert _send_from(redis, CALLER) == 200
+    assert int(redis.data[f"otp_daily:{NUMBER}"]) == 1
+
+
+def test_verify_resets_counts_only_when_the_code_is_right(redis):
+    _send_from(redis, CALLER)
+    code = redis.data[f"otp:{NUMBER}"]
+    wrong = "000000" if code != "000000" else "111111"
+
+    def verify(otp):
+        with patch("routes.auth.reset_daily_counts") as reset:
+            try:
+                asyncio.run(auth.verify_otp(auth.VerifyOTPRequest(phone=NUMBER, otp=otp), BackgroundTasks(),
+                                            _request({"x-forwarded-for": CALLER})))
+            except Exception:
+                pass  # the rest of sign-in needs Firebase and the database; only the reset matters here
+        return reset
+
+    verify(wrong).assert_not_called()
+    verify(code).assert_called_once_with(NUMBER, CALLER)

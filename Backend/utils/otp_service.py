@@ -18,6 +18,7 @@ HOURLY_RESEND_LIMIT = 5          # Max 5 OTP requests per hour per number
 HOURLY_TTL_SECONDS = 3600        # 1 hour limit window
 DAILY_RESEND_LIMIT = 15          # Max 15 OTP requests per day per number
 DAILY_TTL_SECONDS = 86400
+DAILY_PER_IP_LIMIT = 10          # Per number from one IP, so a single source cannot use up the daily 15
 DAILY_SMS_ALERT = 500            # Log an error when this many codes are sent in one day
 REVIEW_MAX_WRONG_PER_HOUR = 10   # The review number has a fixed code, so guesses must be capped
 
@@ -140,6 +141,43 @@ def check_daily_limit(phone: str) -> Tuple[bool, int]:
     except Exception as e:
         logger.warning(f"Error checking OTP daily limit for {mask_phone_number(normalized_phone)}: {e}")
     return False, 0
+
+
+def _ip_daily_key(phone: str, client_ip: str) -> str:
+    return f"otp_ip_daily:{client_ip}:{normalize_phone_number(phone)}"
+
+
+def check_ip_daily_limit(phone: str, client_ip: str) -> Tuple[bool, int]:
+    """
+    Enforces the daily limit for one number from one IP.
+    Returns (is_limit_exceeded, remaining_seconds_until_reset).
+    """
+    key = _ip_daily_key(phone, client_ip)
+    try:
+        current_count = redis_client.get(key)
+        if current_count and int(current_count) >= DAILY_PER_IP_LIMIT:
+            return True, max(redis_client.ttl(key), 1)
+    except Exception as e:
+        logger.warning(f"Error checking OTP per-IP daily limit: {e}")
+    return False, 0
+
+
+def count_ip_daily(phone: str, client_ip: str) -> None:
+    key = _ip_daily_key(phone, client_ip)
+    try:
+        if redis_client.incr(key) == 1:
+            redis_client.expire(key, DAILY_TTL_SECONDS)
+    except Exception as e:
+        logger.warning(f"Error counting OTP per-IP daily volume: {e}")
+
+
+def reset_daily_counts(phone: str, client_ip: str) -> None:
+    """After a successful login: the owner starts the day fresh. Other IPs keep their own counts."""
+    try:
+        redis_client.delete(f"otp_daily:{normalize_phone_number(phone)}")
+        redis_client.delete(_ip_daily_key(phone, client_ip))
+    except Exception as e:
+        logger.warning(f"Error resetting OTP daily counts: {e}")
 
 
 def _count_daily_sms(phone: str) -> None:
