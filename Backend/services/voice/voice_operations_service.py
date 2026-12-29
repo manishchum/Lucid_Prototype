@@ -627,16 +627,6 @@ class VoiceOperationsService:
                             if matched_ev_exec and matched_ev_exec.get("recipient_name")
                             else None
                         )
-                        if not ev_rec_name:
-                            for vk in ("output_agent_variables", "final_agent_variables", "initial_agent_variables"):
-                                vobj = payload.get(vk)
-                                if isinstance(vobj, dict):
-                                    for nk in ("user_name", "name", "full_name", "candidate_name"):
-                                        if vobj.get(nk):
-                                            ev_rec_name = str(vobj[nk]).strip()
-                                            break
-                                if ev_rec_name:
-                                    break
                         existing = executions_by_iid.get(iid)
                         if existing:
                             if not existing.get("summary") and summary:
@@ -763,8 +753,13 @@ class VoiceOperationsService:
             camp_key = str(it.get("campaign_id") or (ex_rep.get("campaign_name") if ex_rep else None) or "").strip()
             user_name = (
                 by_user_id.get(uid)
-                or by_phone.get(pk)
                 or (str(ex_rep["recipient_name"]).strip() if ex_rep and ex_rep.get("recipient_name") else None)
+                or (
+                    ((exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None) or exec_name_by_phone.get(pk))
+                    if pk
+                    else None
+                )
+                or by_phone.get(pk)
             )
             if not user_name:
                 var_sources = [
@@ -781,11 +776,6 @@ class VoiceOperationsService:
                                 break
                     if user_name:
                         break
-            if not user_name and pk:
-                user_name = (
-                    (exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None)
-                    or exec_name_by_phone.get(pk)
-                )
 
             dur = self._compute_duration_seconds(it)
             if dur is None and ex_rep and ex_rep.get("duration_seconds") is not None:
