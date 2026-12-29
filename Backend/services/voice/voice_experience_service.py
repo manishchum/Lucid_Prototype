@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -794,6 +794,63 @@ class VoiceExperienceService:
             if target_company:
                 q = q.eq("company_id", target_company)
             logs = q.execute().data or []
+
+            # Preload recipient_name from voiceagent_call_executions for logs missing user_name
+            exec_name_by_iid: Dict[str, str] = {}
+            exec_name_by_comp_phone: Dict[Tuple[str, str], str] = {}
+            missing_iids: List[str] = []
+            missing_phones: Set[str] = set()
+            for lg in logs:
+                meta = lg.get("metadata") if isinstance(lg.get("metadata"), dict) else {}
+                if meta.get("user_name"):
+                    continue
+                iid_val = str(lg.get("interaction_id") or "").strip()
+                if iid_val:
+                    missing_iids.append(iid_val)
+                ph_val = str(meta.get("user_contact") or meta.get("user_phone_number") or "").strip()
+                if ph_val:
+                    missing_phones.add(ph_val)
+                    digits = re.sub(r"\D", "", ph_val)
+                    if len(digits) == 10:
+                        missing_phones.add(f"+91{digits}")
+
+            if missing_iids or missing_phones:
+                try:
+                    ex_q = supabase_admin.table("voiceagent_call_executions").select(
+                        "company_id, interaction_id, recipient_phone, recipient_name, created_at"
+                    )
+                    if target_company:
+                        ex_q = ex_q.eq("company_id", target_company)
+                    if missing_iids:
+                        for ex in (ex_q.in_("interaction_id", list(dict.fromkeys(missing_iids))).execute().data or []):
+                            rn = str(ex.get("recipient_name") or "").strip()
+                            ei = str(ex.get("interaction_id") or "").strip()
+                            if rn and ei:
+                                exec_name_by_iid[ei] = rn
+                    if missing_phones:
+                        ph_q = supabase_admin.table("voiceagent_call_executions").select(
+                            "company_id, recipient_phone, recipient_name, created_at"
+                        )
+                        if target_company:
+                            ph_q = ph_q.eq("company_id", target_company)
+                        for ex in (
+                            ph_q.in_("recipient_phone", list(missing_phones))
+                            .order("created_at", desc=True)
+                            .limit(500)
+                            .execute()
+                            .data
+                            or []
+                        ):
+                            rn = str(ex.get("recipient_name") or "").strip()
+                            ecid = str(ex.get("company_id") or "")
+                            eph = re.sub(r"\D", "", str(ex.get("recipient_phone") or ""))
+                            if len(eph) == 12 and eph.startswith("91"):
+                                eph = eph[2:]
+                            if rn and ecid and eph and (ecid, eph) not in exec_name_by_comp_phone:
+                                exec_name_by_comp_phone[(ecid, eph)] = rn
+                except Exception as exc:
+                    logger.debug("Call execution recipient_name lookup in list_call_logs failed: %s", exc)
+
             for lg in logs:
                 camp_uuid = str(lg.get("campaign_id") or "") or None
                 if not is_developer and (not camp_uuid or camp_uuid not in permitted_ids):
@@ -802,6 +859,16 @@ class VoiceExperienceService:
                     continue
                 meta = lg.get("metadata") if isinstance(lg.get("metadata"), dict) else {}
                 cid = str(lg.get("company_id") or "")
+                iid_val = str(lg.get("interaction_id") or "").strip()
+                contact_val = meta.get("user_contact") or meta.get("user_phone_number")
+                contact_digits = re.sub(r"\D", "", str(contact_val or ""))
+                if len(contact_digits) == 12 and contact_digits.startswith("91"):
+                    contact_digits = contact_digits[2:]
+                resolved_uname = (
+                    meta.get("user_name")
+                    or (exec_name_by_iid.get(iid_val) if iid_val else None)
+                    or (exec_name_by_comp_phone.get((cid, contact_digits)) if cid and contact_digits else None)
+                )
                 items.append(
                     CallLogItem(
                         id=str(lg.get("id") or ""),
@@ -820,8 +887,8 @@ class VoiceExperienceService:
                         message_count=meta.get("message_count"),
                         avg_agent_latency=meta.get("avg_agent_latency"),
                         avg_user_latency=meta.get("avg_user_latency"),
-                        user_name=meta.get("user_name"),
-                        user_contact=meta.get("user_contact") or meta.get("user_phone_number"),
+                        user_name=resolved_uname,
+                        user_contact=contact_val,
                         has_report=bool(meta.get("summary") or meta.get("gemini_report")),
                         raw=meta,
                     )
