@@ -51,7 +51,7 @@ export function CompanySwitcher({ companyName }: { companyName: string }) {
           <ChevronsUpDown className="mt-1 size-4 shrink-0 text-slate-400" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="z-[70] w-64 rounded-[14px] p-1.5">
+      <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="z-[70] max-h-[min(420px,var(--radix-dropdown-menu-content-available-height))] w-64 overflow-y-auto overscroll-contain rounded-[14px] p-1.5">
         <DropdownMenuLabel className="px-2 py-1.5 text-[12px] font-medium text-slate-500">Switch company</DropdownMenuLabel>
         {companies.map((company) => (
           <DropdownMenuItem
