@@ -786,6 +786,11 @@ class VoiceOperationsService:
                                 break
                     if user_name:
                         break
+            if not user_name and pk:
+                user_name = (
+                    (exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None)
+                    or exec_name_by_phone.get(pk)
+                )
 
             dur = self._compute_duration_seconds(it)
             if dur is None and ex_rep and ex_rep.get("duration_seconds") is not None:
