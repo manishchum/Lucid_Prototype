@@ -13,7 +13,7 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
     { metric: "Sessions", podcast: podcast.sessions, video: video.sessions },
   ]
   const percents = [
-    { metric: "Completed", podcast: podcast.completion_pct ?? 0, video: video.completion_pct ?? 0 },
+    { metric: "% completed", podcast: podcast.completion_pct ?? 0, video: video.completion_pct ?? 0 },
     { metric: "Avg % watched", podcast: podcast.avg_watched_pct ?? 0, video: video.avg_watched_pct ?? 0 },
     { metric: "Avg furthest point", podcast: podcast.avg_progress_pct ?? 0, video: video.avg_progress_pct ?? 0 },
   ]
@@ -24,7 +24,7 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
     <div className="grid gap-4 md:grid-cols-2">
       <Card className="border-slate-200">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base text-slate-900">Reach</CardTitle>
+          <CardTitle className="text-base text-slate-900">Learners and sessions</CardTitle>
           <CardDescription>How many learners and sessions each format got.</CardDescription>
         </CardHeader>
         <CardContent className="h-64">
@@ -45,7 +45,7 @@ export function ComparisonCharts({ data }: { data: ContentInsights }) {
       <Card className="border-slate-200">
         <CardHeader className="pb-2">
           <CardTitle className="text-base text-slate-900">Depth</CardTitle>
-          <CardDescription>Completion and how far people get (percent).</CardDescription>
+          <CardDescription>Learners who completed, and how far people get (percent).</CardDescription>
         </CardHeader>
         <CardContent className="h-64">
           <ResponsiveContainer width="100%" height="100%">

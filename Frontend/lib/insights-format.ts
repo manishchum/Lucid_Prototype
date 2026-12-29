@@ -32,8 +32,87 @@ export function heatIntensity(value: number, max: number): number {
   return Math.min(1, value / max)
 }
 
-export function formatDateRange(fromIso: string, toIso: string): string {
+export function formatDateRange(fromIso: string, toIso: string, tz = "Asia/Kolkata"): string {
   const fmt = (iso: string) =>
-    new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })
+    new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: safeTz(tz) })
   return `${fmt(fromIso)} – ${fmt(toIso)}`
+}
+
+/** "12 min" style minutes from seconds (for the peak-times minutes metric). */
+export function formatMinutes(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "–"
+  const m = Math.max(0, seconds) / 60
+  return m >= 10 ? `${Math.round(m).toLocaleString("en-IN")} min` : `${m.toFixed(1)} min`
+}
+
+/** Divide a weekday total by how many of that weekday are in the range. Guards zero/missing counts. */
+export function perDayAvg(total: number, dow: number, weekdayCounts: Record<string, number> | null | undefined): number {
+  const n = weekdayCounts?.[String(dow)]
+  if (!n || n <= 0 || !Number.isFinite(n)) return 0
+  return total / n
+}
+
+function safeTz(tz: string | undefined): string | undefined {
+  if (!tz) return undefined
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz })
+    return tz
+  } catch {
+    return undefined
+  }
+}
+
+/** Absolute date and time in the given IANA timezone, e.g. "29 Dec 2026, 10:40 am". */
+export function formatDateTimeTz(iso: string | null | undefined, tz?: string): string {
+  if (!iso) return "–"
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "–"
+  return d.toLocaleString("en-IN", {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: safeTz(tz),
+  })
+}
+
+export function formatDateTz(iso: string | null | undefined, tz?: string): string {
+  if (!iso) return "–"
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "–"
+  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: safeTz(tz) })
+}
+
+/** Short x-axis label for a YYYY-MM-DD day, e.g. "29 Dec". Rendered in UTC so the day never shifts. */
+export function shortDay(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return day
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })
+}
+
+/** Hours elapsed between an ISO time and now (null when invalid). */
+export function hoursSince(iso: string | null | undefined, now: Date = new Date()): number | null {
+  if (!iso) return null
+  const t = new Date(iso).getTime()
+  if (Number.isNaN(t)) return null
+  return Math.max(0, (now.getTime() - t) / 3600000)
+}
+
+/** "just now", "5 minutes ago", "3 hours ago", "2 days ago". */
+export function relativeTime(iso: string | null | undefined, now: Date = new Date()): string {
+  const h = hoursSince(iso, now)
+  if (h === null) return "never"
+  const mins = Math.floor(h * 60)
+  if (mins < 1) return "just now"
+  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"} ago`
+  const hrs = Math.floor(h)
+  if (hrs < 48) return `${hrs} hour${hrs === 1 ? "" : "s"} ago`
+  const days = Math.floor(h / 24)
+  return `${days} day${days === 1 ? "" : "s"} ago`
+}
+
+/** "N hours" / "N days" label for the stale-data hint. */
+export function staleLabel(hours: number): string {
+  if (hours < 48) return `${Math.floor(hours)} hours`
+  return `${Math.floor(hours / 24)} days`
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`
 }

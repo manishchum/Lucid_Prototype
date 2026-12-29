@@ -67,10 +67,40 @@ function HeatmapGrid() {
   )
 }
 
+function HealthStripSkeleton() {
+  return (
+    <Card className="border-slate-200">
+      <CardContent className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="space-y-2">
+            <Skeleton className="h-3 w-28" />
+            <Skeleton className="h-5 w-24" />
+            <Skeleton className="h-3 w-32" />
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+function ChartCard({ height = "h-44" }: { height?: string }) {
+  return (
+    <Card className="border-slate-200">
+      <CardContent className="space-y-3 p-5">
+        <Skeleton className="h-4 w-28" />
+        <Skeleton className={`${height} w-full rounded-lg`} />
+      </CardContent>
+    </Card>
+  )
+}
+
 /** Placeholder shaped like the loaded page, section by section. */
 export function InsightsSkeleton() {
   return (
     <div className="space-y-8" role="status" aria-busy="true" aria-label="Loading insights">
+      {/* Health strip */}
+      <HealthStripSkeleton />
+
       {/* Podcast vs video summary */}
       <section className="space-y-3">
         <SectionHead />
@@ -93,6 +123,12 @@ export function InsightsSkeleton() {
         ))}
       </section>
 
+      {/* Trend */}
+      <section className="space-y-3">
+        <SectionHead />
+        <ChartCard height="h-56" />
+      </section>
+
       {/* Most / least consumed */}
       <section className="space-y-3">
         <SectionHead />
@@ -103,6 +139,21 @@ export function InsightsSkeleton() {
       <section className="space-y-3">
         <SectionHead />
         <TableRows rows={5} />
+      </section>
+
+      {/* Not consumed */}
+      <section className="space-y-3">
+        <SectionHead />
+        <TableRows rows={4} />
+      </section>
+
+      {/* Language */}
+      <section className="space-y-3">
+        <SectionHead />
+        <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+          <TableRows rows={4} />
+          <ChartCard />
+        </div>
       </section>
 
       {/* Peak times */}

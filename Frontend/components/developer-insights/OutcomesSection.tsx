@@ -6,16 +6,19 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Badge } from "@/components/ui/badge"
 import { formatCount, formatPct } from "@/lib/insights-format"
+import { CsvButton } from "./CsvButton"
 import type { FormatGroup, OutcomeGroup, OutcomeRow } from "./types"
 
 const PAGE = 15
+export const LOW_SAMPLE = 10
 
 const GROUPS: { key: FormatGroup; label: string; hint: string }[] = [
   { key: "podcast_only", label: "Podcast only", hint: "Used the podcast but not the video" },
   { key: "video_only", label: "Video only", hint: "Watched the video but not the podcast" },
   { key: "both", label: "Both", hint: "Used podcast and video" },
-  { key: "neither", label: "Neither", hint: "Has module activity but no tracked podcast/video session" },
+  { key: "neither", label: "Neither", hint: "No tracked play after tracking began" },
 ]
 
 function GroupCell({ g }: { g: OutcomeGroup }) {
@@ -25,9 +28,15 @@ function GroupCell({ g }: { g: OutcomeGroup }) {
       <div className="text-sm tabular-nums text-slate-900">
         {formatCount(g.learners)} learner{g.learners === 1 ? "" : "s"}
       </div>
-      <div className="text-xs tabular-nums text-slate-500">
-        {g.quizzed === 0 ? "no quiz yet" : `${formatPct(g.pass_rate, 0)} pass · ${formatCount(g.quizzed)} quizzed`}
-      </div>
+      {g.quizzed === 0 ? (
+        <div className="text-xs text-slate-500">no quiz yet</div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-slate-500">
+          <span className={g.quizzed < LOW_SAMPLE ? "text-slate-400" : ""}>{formatPct(g.pass_rate, 0)} pass</span>
+          <span>n={formatCount(g.quizzed)}</span>
+          {g.quizzed < LOW_SAMPLE && <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] text-amber-700">Low sample</Badge>}
+        </div>
+      )}
       {g.avg_score_pct !== null && <div className="text-xs tabular-nums text-slate-500">avg score {formatPct(g.avg_score_pct, 0)}</div>}
     </TableCell>
   )
@@ -62,7 +71,14 @@ export function OutcomesSection({ outcomes }: { outcomes: OutcomeRow[] }) {
           <p className="text-sm text-slate-500">
             For each module, learners grouped by which format they used, and how they did on the quiz (latest attempt).
           </p>
+          <p className="text-sm text-slate-500">
+            Observational comparison, not causal. Learners choose their format. &ldquo;Neither&rdquo; means no tracked play after tracking began.
+          </p>
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <CsvButton section="outcomes"
+            headers={["Module", ...GROUPS.flatMap((g) => [`${g.label} learners`, `${g.label} quizzed`, `${g.label} passed`, `${g.label} pass rate %`, `${g.label} avg score %`])]}
+            rows={rows.map((o) => [o.module_title || "Untitled module", ...GROUPS.flatMap((g) => { const x = o.groups[g.key]; return [x.learners, x.quizzed, x.passed, x.pass_rate, x.avg_score_pct] })])} />
         {hidden > 0 && (
           <div className="flex items-center gap-2">
             <Switch id="include-inactive" checked={includeInactive} onCheckedChange={setIncludeInactive} />
@@ -71,6 +87,7 @@ export function OutcomesSection({ outcomes }: { outcomes: OutcomeRow[] }) {
             </Label>
           </div>
         )}
+        </div>
       </div>
 
       <Card className="border-slate-200">

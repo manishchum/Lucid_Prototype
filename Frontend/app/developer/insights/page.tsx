@@ -1,117 +1,135 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
-import { BarChart3, RefreshCw, ShieldCheck } from "lucide-react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { BarChart3, RefreshCw } from "lucide-react"
 
 import { useAuth } from "@/contexts/auth-context"
 import { fetchWithAuth } from "@/lib/fetch-with-auth"
 import { formatDateRange } from "@/lib/insights-format"
+import { parseQuery, serializeQuery, toApiParams } from "@/lib/insights-query"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
+import { AccessDenied, extractDeniedCode } from "@/components/developer-insights/AccessDenied"
 import { ComparisonCharts } from "@/components/developer-insights/ComparisonCharts"
 import { ConsumptionSection } from "@/components/developer-insights/ConsumptionSection"
 import { DurationSection } from "@/components/developer-insights/DurationSection"
-import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
+import { HealthStrip } from "@/components/developer-insights/HealthStrip"
+import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
+import { LanguageSection } from "@/components/developer-insights/LanguageSection"
 import { MeasureNote } from "@/components/developer-insights/MeasureNote"
+import { ModuleDrilldown } from "@/components/developer-insights/ModuleDrilldown"
 import { OutcomesSection } from "@/components/developer-insights/OutcomesSection"
 import { PeakTimesSection } from "@/components/developer-insights/PeakTimesSection"
 import { SummarySection } from "@/components/developer-insights/SummarySection"
+import { TrendSection } from "@/components/developer-insights/TrendSection"
+import { UnconsumedSection } from "@/components/developer-insights/UnconsumedSection"
 import type { ContentInsights, InsightsFilters, InsightsQuery } from "@/components/developer-insights/types"
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL
 
 type LoadState = "idle" | "loading" | "ready" | "error" | "forbidden"
 
-function AccessDenied({ onHome }: { onHome: () => void }) {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-      <Card className="w-full max-w-lg border-slate-200 shadow-lg">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-slate-900">
-            <ShieldCheck className="h-5 w-5 text-slate-700" />
-            Access denied
-          </CardTitle>
-          <CardDescription>This page is restricted to internal developers.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button onClick={onHome} className="w-full">Go back</Button>
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
-
-export default function DeveloperInsightsPage() {
+function InsightsPage() {
   const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const { user, loading: authLoading, isDeveloper } = useAuth()
 
-  const [query, setQuery] = useState<InsightsQuery>({ companyId: "all", days: 30, surface: "all" })
   const [filters, setFilters] = useState<InsightsFilters | null>(null)
   const [data, setData] = useState<ContentInsights | null>(null)
   const [state, setState] = useState<LoadState>("idle")
   const [message, setMessage] = useState("")
+  const [deniedCode, setDeniedCode] = useState<string | null>(null)
+  const [selected, setSelected] = useState<{ id: string; title: string | null } | null>(null)
   const requestId = useRef(0)
 
   const allowed = !authLoading && !!user && isDeveloper
 
-  // Load the company list once.
+  // The URL is the source of truth for the filters (shareable). Invalid values fall back to defaults.
+  const paramString = searchParams.toString()
+  const maxRange = filters?.max_range_days
+  const presetKey = filters?.days?.join(",")
+  const query = useMemo<InsightsQuery>(
+    () => parseQuery(new URLSearchParams(paramString), { maxRangeDays: maxRange, presets: filters?.days }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [paramString, maxRange, presetKey],
+  )
+  const queryKey = serializeQuery(query).toString()
+
+  const setQuery = useCallback((next: InsightsQuery) => {
+    const qs = serializeQuery(next).toString()
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
+  }, [router, pathname])
+
+  const deny = useCallback(async (res: Response) => {
+    let code: string | null = null
+    try { code = extractDeniedCode(await res.json()) } catch { /* body is optional */ }
+    setDeniedCode(code)
+    setState("forbidden")
+  }, [])
+
+  // Load the filter options once.
   useEffect(() => {
     if (!allowed) return
     let cancelled = false
     ;(async () => {
       try {
         const res = await fetchWithAuth(`${API_BASE}/api/developer/insights/filters`)
-        if (res.status === 403) { if (!cancelled) setState("forbidden"); return }
-        if (res.ok && !cancelled) setFilters(await res.json())
+        if (cancelled) return
+        if (res.status === 403) { await deny(res); return }
+        if (res.ok) setFilters(await res.json())
       } catch {
-        /* the company list is optional: the page still works with "All companies" */
+        /* the options are optional: the page still works with the defaults */
       }
     })()
     return () => { cancelled = true }
-  }, [allowed])
+  }, [allowed, deny])
 
   const load = useCallback(async (q: InsightsQuery) => {
     const id = ++requestId.current
     setState("loading")
     setMessage("")
     try {
-      const params = new URLSearchParams({ days: String(q.days) })
-      if (q.companyId !== "all") params.set("company_id", q.companyId)
-      if (q.surface !== "all") params.set("surface", q.surface)
-      const res = await fetchWithAuth(`${API_BASE}/api/developer/insights/content?${params.toString()}`)
+      const res = await fetchWithAuth(`${API_BASE}/api/developer/insights/content?${toApiParams(q).toString()}`)
       if (id !== requestId.current) return // a newer request superseded this one
-      if (res.status === 403) { setState("forbidden"); return }
+      if (res.status === 403) { await deny(res); return }
       if (!res.ok) {
         setMessage(res.status === 422 ? "Those filters are not valid." : "Could not load the insights. Please try again.")
         setState("error")
         return
       }
-      setData(await res.json())
+      const body = (await res.json()) as ContentInsights
+      if (id !== requestId.current) return
+      setData(body)
       setState("ready")
     } catch {
       if (id !== requestId.current) return
       setMessage("Network problem while loading the insights. Please try again.")
       setState("error")
     }
-  }, [])
+  }, [deny])
 
   useEffect(() => {
     if (allowed) load(query)
-  }, [allowed, query, load])
+    // queryKey is the stable identity of the query
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed, queryKey, load])
 
   if (authLoading) {
     return <div className="mx-auto max-w-7xl p-6"><InsightsSkeleton /></div>
   }
   if (!allowed || state === "forbidden") {
-    return <AccessDenied onHome={() => router.replace("/")} />
+    return <AccessDenied code={deniedCode} onHome={() => router.replace("/")} />
   }
 
   // Skeleton on the very first render too (state is "idle" for one tick), and on every refetch.
   const showSkeleton = state === "loading" || (state === "idle" && !data)
   const empty = state === "ready" && data !== null && data.summary.all.sessions === 0
+  const tz = data?.meta.timezone ?? query.tz
+  const tzLabel = filters?.timezones?.find((t) => t.id === tz)?.label
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -124,7 +142,7 @@ export default function DeveloperInsightsPage() {
             </h1>
             <p className="mt-1 text-sm text-slate-500">
               How podcasts and explainer videos are consumed.{" "}
-              {data && state !== "error" && <>Data for {formatDateRange(data.meta.from, data.meta.to)} · times in IST.</>}
+              {data && state !== "error" && <>Data for {formatDateRange(data.meta.from, data.meta.to, tz)} · times in {tzLabel ?? tz}.</>}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => load(query)} disabled={state === "loading"}>
@@ -138,6 +156,8 @@ export default function DeveloperInsightsPage() {
             <FilterBar filters={filters} query={query} onChange={setQuery} disabled={state === "loading"} />
           </CardContent>
         </Card>
+
+        {data && state === "ready" && <HealthStrip health={data.health} meta={data.meta} />}
 
         <MeasureNote />
 
@@ -166,15 +186,28 @@ export default function DeveloperInsightsPage() {
               <>
                 <SummarySection data={data} />
                 <ComparisonCharts data={data} />
-                <ConsumptionSection modules={data.modules} />
+                <TrendSection daily={data.daily} />
+                <ConsumptionSection modules={data.modules} onSelectModule={(m) => setSelected({ id: m.processed_module_id, title: m.module_title })} />
                 <DurationSection modules={data.modules} />
-                <PeakTimesSection cells={data.peak_times} />
+                <UnconsumedSection rows={data.unconsumed} />
+                <LanguageSection rows={data.languages} />
+                <PeakTimesSection cells={data.peak_times} weekdayCounts={data.weekday_counts} timezone={tz} timezoneLabel={tzLabel} />
                 <OutcomesSection outcomes={data.outcomes} />
               </>
             )}
           </div>
         )}
       </div>
+
+      <ModuleDrilldown module={selected} query={query} onClose={() => setSelected(null)} />
     </div>
+  )
+}
+
+export default function DeveloperInsightsPage() {
+  return (
+    <Suspense fallback={<div className="mx-auto max-w-7xl p-6"><InsightsSkeleton /></div>}>
+      <InsightsPage />
+    </Suspense>
   )
 }

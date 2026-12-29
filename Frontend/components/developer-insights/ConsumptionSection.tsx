@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { formatCount, formatDuration, formatPct } from "@/lib/insights-format"
+import { CsvButton } from "./CsvButton"
 import type { ContentFormat, FormatStats, ModuleRow } from "./types"
 
 type SortKey =
@@ -13,11 +14,24 @@ type SortKey =
   | "podcast_learners"
   | "podcast_seconds"
   | "podcast_completion"
+  | "podcast_reach"
   | "video_learners"
   | "video_seconds"
   | "video_completion"
+  | "video_reach"
 
 const PAGE = 15
+
+const FMT_FIELDS = ["Learners", "Sessions", "Total time (s)", "Avg time per learner (s)", "Avg % watched", "Avg furthest point %", "% of learners who completed", "Reach %"]
+const csvHeaders = [
+  "Module", "Openers", "Total sessions",
+  ...FMT_FIELDS.map((f) => `Podcast ${f}`),
+  ...FMT_FIELDS.map((f) => `Video ${f}`),
+]
+const fmtCells = (s: FormatStats | null): unknown[] =>
+  s ? [s.learners, s.sessions, s.total_seconds, s.avg_seconds_per_learner, s.avg_watched_pct, s.avg_progress_pct, s.completion_pct, s.reach_pct]
+    : FMT_FIELDS.map(() => "")
+const csvRow = (m: ModuleRow): unknown[] => [m.module_title || "Untitled module", m.openers, m.total_sessions, ...fmtCells(m.podcast), ...fmtCells(m.video)]
 
 function pick(row: ModuleRow, key: SortKey): number {
   const fmt = (f: ContentFormat): FormatStats | null => row[f]
@@ -26,6 +40,8 @@ function pick(row: ModuleRow, key: SortKey): number {
     case "podcast_learners": return fmt("podcast")?.learners ?? -1
     case "podcast_seconds": return fmt("podcast")?.total_seconds ?? -1
     case "podcast_completion": return fmt("podcast")?.completion_pct ?? -1
+    case "podcast_reach": return fmt("podcast")?.reach_pct ?? -1
+    case "video_reach": return fmt("video")?.reach_pct ?? -1
     case "video_learners": return fmt("video")?.learners ?? -1
     case "video_seconds": return fmt("video")?.total_seconds ?? -1
     case "video_completion": return fmt("video")?.completion_pct ?? -1
@@ -61,11 +77,12 @@ function FormatCells({ s }: { s: FormatStats | null }) {
       <TableCell className="tabular-nums">{formatCount(s.learners)}</TableCell>
       <TableCell className="tabular-nums">{formatDuration(s.total_seconds)}</TableCell>
       <TableCell className="tabular-nums">{formatPct(s.completion_pct, 0)}</TableCell>
+      <TableCell className="tabular-nums">{formatPct(s.reach_pct, 0)}</TableCell>
     </>
   )
 }
 
-export function ConsumptionSection({ modules }: { modules: ModuleRow[] }) {
+export function ConsumptionSection({ modules, onSelectModule }: { modules: ModuleRow[]; onSelectModule?: (m: ModuleRow) => void }) {
   const [sortKey, setSortKey] = useState<SortKey>("total_sessions")
   const [dir, setDir] = useState<"asc" | "desc">("desc")
   const [showAll, setShowAll] = useState(false)
@@ -92,9 +109,10 @@ export function ConsumptionSection({ modules }: { modules: ModuleRow[] }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 id="consumption-heading" className="text-lg font-semibold text-slate-900">Most and least consumed</h2>
-          <p className="text-sm text-slate-500">Only modules with at least one tracked session appear. Click a column to sort.</p>
+          <p className="text-sm text-slate-500">Only modules with at least one tracked session appear. Click a column to sort, or a module for details.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <CsvButton section="modules" headers={csvHeaders} rows={sorted.map(csvRow)} />
           <Button size="sm" variant={sortKey === "total_sessions" && dir === "desc" ? "default" : "outline"}
             onClick={() => { setSortKey("total_sessions"); setDir("desc") }}>Most consumed</Button>
           <Button size="sm" variant={sortKey === "total_sessions" && dir === "asc" ? "default" : "outline"}
@@ -112,23 +130,32 @@ export function ConsumptionSection({ modules }: { modules: ModuleRow[] }) {
                 <TableRow>
                   <TableHead rowSpan={2} className="min-w-[220px]">Module</TableHead>
                   <SortHead label="Sessions" k="total_sessions" sortKey={sortKey} dir={dir} onSort={onSort} className="text-slate-900" />
-                  <TableHead colSpan={3} className="border-l text-center text-indigo-600">Podcast</TableHead>
-                  <TableHead colSpan={3} className="border-l text-center text-amber-600">Video</TableHead>
+                  <TableHead colSpan={4} className="border-l text-center text-indigo-600">Podcast</TableHead>
+                  <TableHead colSpan={4} className="border-l text-center text-amber-600">Video</TableHead>
                 </TableRow>
                 <TableRow>
                   <TableHead className="text-xs text-slate-400">podcast + video</TableHead>
                   <SortHead label="Learners" k="podcast_learners" sortKey={sortKey} dir={dir} onSort={onSort} className="border-l" />
                   <SortHead label="Time" k="podcast_seconds" sortKey={sortKey} dir={dir} onSort={onSort} />
-                  <SortHead label="Done" k="podcast_completion" sortKey={sortKey} dir={dir} onSort={onSort} />
+                  <SortHead label="% completed" k="podcast_completion" sortKey={sortKey} dir={dir} onSort={onSort} />
+                  <SortHead label="Reach" k="podcast_reach" sortKey={sortKey} dir={dir} onSort={onSort} />
                   <SortHead label="Learners" k="video_learners" sortKey={sortKey} dir={dir} onSort={onSort} className="border-l" />
                   <SortHead label="Time" k="video_seconds" sortKey={sortKey} dir={dir} onSort={onSort} />
-                  <SortHead label="Done" k="video_completion" sortKey={sortKey} dir={dir} onSort={onSort} />
+                  <SortHead label="% completed" k="video_completion" sortKey={sortKey} dir={dir} onSort={onSort} />
+                  <SortHead label="Reach" k="video_reach" sortKey={sortKey} dir={dir} onSort={onSort} />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((m) => (
                   <TableRow key={m.processed_module_id}>
-                    <TableCell className="font-medium text-slate-900">{m.module_title || "Untitled module"}</TableCell>
+                    <TableCell className="font-medium text-slate-900">
+                      {onSelectModule ? (
+                        <button type="button" onClick={() => onSelectModule(m)}
+                          className="text-left underline-offset-2 hover:text-indigo-600 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
+                          {m.module_title || "Untitled module"}
+                        </button>
+                      ) : (m.module_title || "Untitled module")}
+                    </TableCell>
                     <TableCell className="tabular-nums">{formatCount(m.total_sessions)}</TableCell>
                     <FormatCells s={m.podcast} />
                     <FormatCells s={m.video} />

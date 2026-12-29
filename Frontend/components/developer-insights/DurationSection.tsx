@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { formatCount, formatDuration, formatPct } from "@/lib/insights-format"
+import { PctBar } from "./PctBar"
+import { CsvButton } from "./CsvButton"
 import { FORMAT_COLORS, type ContentFormat, type ModuleRow } from "./types"
 
 interface Row {
@@ -13,6 +15,9 @@ interface Row {
   format: ContentFormat
   contentSeconds: number | null
   avgSeconds: number | null
+  perLearner: number | null
+  reach: number | null
+  learners: number
   watchedPct: number | null // time actually played
   reachedPct: number | null // furthest point reached
   completion: number | null
@@ -20,18 +25,6 @@ interface Row {
 }
 
 const PAGE = 15
-
-function PctBar({ value, color, label }: { value: number | null; color: string; label: string }) {
-  return (
-    <div className="flex items-center gap-2">
-      <div className="h-2 w-24 overflow-hidden rounded-full bg-slate-100" role="img"
-        aria-label={`Average ${formatPct(value, 0)} ${label}`}>
-        <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, value ?? 0))}%`, background: color }} />
-      </div>
-      <span className="tabular-nums text-sm">{formatPct(value, 0)}</span>
-    </div>
-  )
-}
 
 export function DurationSection({ modules }: { modules: ModuleRow[] }) {
   const [order, setOrder] = useState<"worst" | "best">("worst")
@@ -49,6 +42,9 @@ export function DurationSection({ modules }: { modules: ModuleRow[] }) {
           format: f,
           contentSeconds: s.avg_content_seconds,
           avgSeconds: s.avg_seconds,
+          perLearner: s.avg_seconds_per_learner,
+          reach: s.reach_pct,
+          learners: s.learners,
           watchedPct: s.avg_watched_pct,
           reachedPct: s.avg_progress_pct,
           completion: s.completion_pct,
@@ -72,7 +68,9 @@ export function DurationSection({ modules }: { modules: ModuleRow[] }) {
           <h2 id="duration-heading" className="text-lg font-semibold text-slate-900">Duration and drop-off</h2>
           <p className="text-sm text-slate-500">How long each item is, how much of it people actually watch or listen to, and how far they get. Skipping ahead raises "furthest point" but not "watched".</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <CsvButton section="duration" headers={["Module", "Format", "Length (s)", "Avg time per session (s)", "Avg time per learner (s)", "Avg % watched", "Avg furthest point %", "% of learners who completed", "Reach %", "Learners", "Sessions"]}
+            rows={rows.map((r) => [r.title, r.format, r.contentSeconds, r.avgSeconds, r.perLearner, r.watchedPct, r.reachedPct, r.completion, r.reach, r.learners, r.sessions])} />
           <Button size="sm" variant={order === "worst" ? "default" : "outline"} onClick={() => setOrder("worst")}>Biggest drop-off first</Button>
           <Button size="sm" variant={order === "best" ? "default" : "outline"} onClick={() => setOrder("best")}>Most watched first</Button>
         </div>
@@ -83,16 +81,19 @@ export function DurationSection({ modules }: { modules: ModuleRow[] }) {
           {rows.length === 0 ? (
             <p className="p-6 text-sm text-slate-500">No sessions in this range.</p>
           ) : (
-            <Table>
+            <div className="overflow-x-auto"><Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="min-w-[220px]">Module</TableHead>
                   <TableHead>Format</TableHead>
                   <TableHead>Length</TableHead>
-                  <TableHead>Avg time per session</TableHead>
+                  <TableHead title="Total time divided by sessions">Avg time per session</TableHead>
+                  <TableHead title="Total time divided by learners">Avg time per learner</TableHead>
                   <TableHead className="min-w-[180px]">Avg % watched</TableHead>
                   <TableHead className="min-w-[180px]">Avg furthest point</TableHead>
-                  <TableHead>Completed</TableHead>
+                  <TableHead title="% of learners who completed">% completed</TableHead>
+                  <TableHead title="% of learners who opened the module that played this format">Reach</TableHead>
+                  <TableHead>Learners</TableHead>
                   <TableHead>Sessions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -108,6 +109,7 @@ export function DurationSection({ modules }: { modules: ModuleRow[] }) {
                     </TableCell>
                     <TableCell className="tabular-nums">{formatDuration(r.contentSeconds)}</TableCell>
                     <TableCell className="tabular-nums">{formatDuration(r.avgSeconds)}</TableCell>
+                    <TableCell className="tabular-nums">{formatDuration(r.perLearner)}</TableCell>
                     <TableCell>
                       <PctBar value={r.watchedPct} color={FORMAT_COLORS[r.format]} label="watched" />
                     </TableCell>
@@ -115,11 +117,13 @@ export function DurationSection({ modules }: { modules: ModuleRow[] }) {
                       <PctBar value={r.reachedPct} color="#94a3b8" label="furthest point reached" />
                     </TableCell>
                     <TableCell className="tabular-nums">{formatPct(r.completion, 0)}</TableCell>
+                    <TableCell className="tabular-nums">{formatPct(r.reach, 0)}</TableCell>
+                    <TableCell className="tabular-nums">{formatCount(r.learners)}</TableCell>
                     <TableCell className="tabular-nums">{formatCount(r.sessions)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
-            </Table>
+            </Table></div>
           )}
         </CardContent>
       </Card>
