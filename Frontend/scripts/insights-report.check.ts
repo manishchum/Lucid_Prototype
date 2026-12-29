@@ -2,7 +2,7 @@
    OUT_DIR=<folder for sample PDFs> npx tsx --tsconfig tsconfig.json scripts/insights-report.check.ts */
 import fs from "node:fs"
 import type { ContentInsights, FormatStats, InsightsFilters, InsightsQuery, ModuleRow, OutcomeGroup } from "@/components/developer-insights/types"
-import { buildReportPdf, labelIndexes, niceScale, reportFileName } from "@/lib/insights-report/generate"
+import { LOGO, buildReportPdf, labelIndexes, niceScale, reportFileName } from "@/lib/insights-report/generate"
 import { LIMITS, buildReportModel, buildTrend, periodDays } from "@/lib/insights-report/model"
 import { mostlyUnreadable, pdfSafe, slug } from "@/lib/insights-report/pdf-text"
 import { DEFAULT_QUERY } from "@/lib/insights-query"
@@ -73,6 +73,16 @@ ok(slug("Ernst & Young (demo)") === "ernst-young-demo" && slug("सुरक्�
 ok(niceScale(0).max === 1 && niceScale(30).max === 30 && niceScale(30).step === 10, "niceScale 30 -> 0..30 step 10")
 ok(niceScale(37).max === 40 && niceScale(1).max === 1 && niceScale(0.4).max > 0, "niceScale rounds up and handles tiny values")
 ok(JSON.stringify(labelIndexes(30, 6)) === "[0,6,12,17,23,29]" && labelIndexes(3, 6).length === 3 && labelIndexes(0, 6).length === 0, "labelIndexes")
+
+// ---------- logo ----------
+{
+  const svg = fs.readFileSync(new URL("../public/logo.svg", import.meta.url), "utf8")
+  ok(/viewBox="0 0 768 1024"/.test(svg) && LOGO.width === 768 && LOGO.height === 1024, "logo box matches public/logo.svg")
+  ok(svg.includes("fill: #6d28d9") && svg.includes("fill: #cbdbf5"), "logo colours match public/logo.svg")
+  const rect = (pts: [number, number][]) => ({ minX: Math.min(...pts.map((p) => p[0])), maxX: Math.max(...pts.map((p) => p[0])), minY: Math.min(...pts.map((p) => p[1])), maxY: Math.max(...pts.map((p) => p[1])) })
+  const all = [...LOGO.purple, ...LOGO.light].map(rect)
+  ok(all.every((r) => r.minX >= 0 && r.maxX <= 768 && r.minY >= 0 && r.maxY <= 1024) && LOGO.purple.length === 2 && LOGO.light.length === 1, "logo shapes sit inside the box")
+}
 
 // ---------- trend ----------
 {

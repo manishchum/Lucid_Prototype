@@ -25,6 +25,19 @@ const LINE: RGB = [226, 229, 235]
 const SOFT: RGB = [248, 250, 252]
 const GREY_BAR: RGB = [148, 163, 184]
 const AMB_TXT: RGB = [180, 83, 9]
+const BRAND: RGB = [109, 40, 217] // #6d28d9, the logo's purple
+const BRAND_LIGHT: RGB = [203, 219, 245] // #cbdbf5, the logo's light square
+
+/** The Lucid mark (public/logo.svg), as polygons in its own 768 x 1024 box. Exported for tests. */
+export const LOGO = {
+  width: 768,
+  height: 1024,
+  purple: [
+    [[256, 0], [768, 0], [768, 512], [512, 512], [512, 256], [256, 256]],
+    [[0, 256], [0, 768], [512, 768], [512, 512], [256, 512], [256, 256]],
+  ] as [number, number][][],
+  light: [[[512, 768], [768, 768], [768, 1024], [512, 1024]]] as [number, number][][],
+}
 
 /** A colour at some strength over white (jsPDF has no easy per-shape opacity). */
 const tint = (c: RGB, a: number): RGB => [
@@ -67,6 +80,18 @@ export function buildReportPdf(model: ReportModel): jsPDF {
   const setText = (c: RGB) => doc.setTextColor(c[0], c[1], c[2])
   const setFill = (c: RGB) => doc.setFillColor(c[0], c[1], c[2])
   const setDraw = (c: RGB) => doc.setDrawColor(c[0], c[1], c[2])
+  /** Draws the Lucid mark with its top-left at (x, y), `h` mm tall. Returns its width. */
+  const logo = (x: number, y: number, h: number): number => {
+    const k = h / LOGO.height
+    const polygon = (pts: [number, number][], c: RGB) => {
+      setFill(c)
+      const rel = pts.slice(1).map((pt, i) => [(pt[0] - pts[i][0]) * k, (pt[1] - pts[i][1]) * k])
+      doc.lines(rel, x + pts[0][0] * k, y + pts[0][1] * k, [1, 1], "F", true)
+    }
+    LOGO.purple.forEach((pts) => polygon(pts, BRAND))
+    LOGO.light.forEach((pts) => polygon(pts, BRAND_LIGHT))
+    return LOGO.width * k
+  }
   const font = (size: number, style: "normal" | "bold" = "normal", color: RGB = INK) => {
     doc.setFont("helvetica", style)
     doc.setFontSize(size)
@@ -80,8 +105,9 @@ export function buildReportPdf(model: ReportModel): jsPDF {
     const no = doc.getCurrentPageInfo().pageNumber
     if (no === 1 || headerDone.has(no)) return
     headerDone.add(no)
+    const lw = logo(M, 5.2, 5.6)
     font(7.5, "normal", MUTED)
-    text(model.title, M, 10)
+    text(model.title, M + lw + 2.5, 10)
     text(model.period, PAGE_W - M, 10, { align: "right" })
     setDraw(LINE)
     doc.setLineWidth(0.2)
@@ -247,10 +273,11 @@ export function buildReportPdf(model: ReportModel): jsPDF {
   }
 
   // =============================== PAGE 1 ===============================
-  setFill(IND)
+  setFill(BRAND)
   doc.rect(0, 0, PAGE_W, 3, "F")
-  font(9, "bold", IND)
-  text("Lucid", M, 13)
+  const coverLogoW = logo(M, 7, 9.5)
+  font(12, "bold", BRAND)
+  text("Lucid", M + coverLogoW + 3, 14.4)
   font(8, "normal", MUTED)
   text("Confidential", PAGE_W - M, 13, { align: "right" })
   font(21, "bold")
