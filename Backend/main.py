@@ -287,20 +287,6 @@ async def startup_event():
 
     asyncio.create_task(_whatsapp_cron_loop())
 
-    # Forward finished (idle) podcast/video sessions to Mixpanel every 2 minutes. No-op without a token.
-    async def _content_events_forward_loop():
-        while True:
-            try:
-                await asyncio.sleep(120)
-                from services.mixpanel_forwarder import forward_idle_sessions
-                await forward_idle_sessions()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                print(f"[Content Events Forward Loop] Non-fatal error: {e}")
-
-    asyncio.create_task(_content_events_forward_loop())
-
     # Leaderboard precomputation is now managed on-demand via Redis Sorted Sets (ZSET)
 
 @app.post("/api/cron/whatsapp-dispatch", tags=["cron"])

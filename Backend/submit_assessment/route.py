@@ -505,7 +505,9 @@ Review the questions you missed and study the related concepts to improve your u
     #         # Don't fail the assessment if module update fails
 
     # Update module progress directly in DB (no external HTTP round-trip)
-    target_pm_id = body.get("processed_module_id") or assessment.get("processed_module_id")
+    # The assessment row decides which module this attempt belongs to; the request body is only a
+    # fallback for assessments that are not tied to a module (a client must not redirect a result).
+    target_pm_id = assessment.get("processed_module_id") or body.get("processed_module_id")
     if target_pm_id:
         try:
             from utils.db.module_progress_db import create_or_update_progress
@@ -522,25 +524,27 @@ Review the questions you missed and study the related concepts to improve your u
             )
             print(f"✅ Module progress updated directly for user={user_id}, processed_module_id={target_pm_id}")
 
-            # Insights: record the quiz outcome (fire-and-forget; baseline is not module content).
-            # Module id comes from the assessment row, never from the request body.
+            # Insights: append this attempt to quiz_attempt_log (retakes overwrite employee_assessments).
+            # Module id comes from the assessment row, never from the request body. Baseline is not module content.
             _analytics_pm = assessment.get("processed_module_id")
             if (not is_baseline_assessment) and _analytics_pm:
                 try:
                     import asyncio
-                    from services.mixpanel_forwarder import track_quiz_submit
+                    from services.quiz_attempt_log import log_quiz_attempt
                     _data = (prog_res or {}).get("data") or {}
-                    asyncio.create_task(track_quiz_submit(
-                        user_id=str(user_id),
-                        processed_module_id=str(_analytics_pm),
-                        score=score,
-                        max_score=maxScore,
-                        pass_status=_data.get("pass_status") if isinstance(_data, dict) else None,
-                        assessment_type=assessment.get("type"),
-                        company_id=str(assessment.get("company_id")) if assessment.get("company_id") else None,
+                    asyncio.create_task(asyncio.to_thread(
+                        log_quiz_attempt,
+                        str(user_id),
+                        str(_analytics_pm),
+                        str(assessment_id),
+                        assessment.get("type"),
+                        score,
+                        maxScore,
+                        _data.get("pass_status") if isinstance(_data, dict) else None,
+                        str(assessment.get("company_id")) if assessment.get("company_id") else None,
                     ))
                 except Exception as insights_err:
-                    print("⚠️ quiz insights tracking skipped:", insights_err)
+                    print("⚠️ quiz attempt log skipped:", insights_err)
 
             # Trigger quiz completion notifications
             try:
