@@ -444,6 +444,10 @@ app.include_router(employees.router)  # employees bootstrap router
 app.include_router(processed_modules.router)  # processed modules router
 app.include_router(dispatch.router)  # dispatch router
 app.include_router(module_progress.router)  # module progress router
+from routes import content_events
+app.include_router(content_events.router)  # podcast/video consumption sessions
+from routes import developer_insights
+app.include_router(developer_insights.router)  # developer-only content insights
 app.include_router(employee_assessment.router)  # employee assessment router
 app.include_router(analytics_export_router)  # analytics export router
 app.include_router(notifications.router)

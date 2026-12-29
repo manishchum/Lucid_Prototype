@@ -177,7 +177,7 @@ export default function PrivacyPolicyPage() {
             <h2 className="text-lg md:text-xl font-semibold text-slate-900">13. Contact Us</h2>
             <p className="mt-2">
               For questions, complaints, or requests related to this Privacy Policy, contact us at
-              <span className="font-medium"> support@lucid.com</span>. You may also contact your
+              <span className="font-medium"> support@workfloww.ai</span>. You may also contact your
               Lucid account administrator for organization-specific requests.
             </p>
           </section>
@@ -187,7 +187,7 @@ export default function PrivacyPolicyPage() {
             <Link href="/" className="inline-flex items-center rounded-full bg-slate-900 px-5 py-2.5 text-white text-sm font-semibold hover:bg-slate-800 transition-colors">
               Back to Home
             </Link>
-            <a href="mailto:support@lucid.com" className="inline-flex items-center rounded-full border border-slate-300 px-5 py-2.5 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors">
+            <a href="mailto:support@workfloww.ai" className="inline-flex items-center rounded-full border border-slate-300 px-5 py-2.5 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors">
               Contact Support
             </a>
           </div>
