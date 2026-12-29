@@ -44,3 +44,4 @@ test_*.py
 *.test.tsx
 *.spec.ts
 *.spec.tsx
+Backend/tests/test_voice_operations.py
