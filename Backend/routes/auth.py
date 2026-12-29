@@ -333,7 +333,7 @@ async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, 
 
     if user_id_str:
         invalidate_auth_me_l1_cache(user_id_str)
-        background_tasks.add_task(record_login_in_db, user_id_str)
+        background_tasks.add_task(record_login_in_db, user_id_str, platform)
 
     return {
         "success": True,
@@ -445,7 +445,7 @@ async def password_login(
         await auth_socket_manager.notify_session_replaced(user_id_str, device_id, platform=platform)
 
     invalidate_auth_me_l1_cache(user_id_str)
-    background_tasks.add_task(record_login_in_db, user_id_str)
+    background_tasks.add_task(record_login_in_db, user_id_str, platform)
 
     return {
         "success": True,

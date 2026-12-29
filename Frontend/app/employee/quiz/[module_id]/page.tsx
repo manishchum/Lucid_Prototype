@@ -7,8 +7,35 @@ import { sharedDataClient, createCacheKey } from "@/lib/data-client";
 import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, CheckCircle2, XCircle } from "lucide-react";
+import { ChevronLeft, CheckCircle2, XCircle, Globe } from "lucide-react";
 import { LoadingProgress } from "@/components/LoadingProgress";
+
+const QUIZ_LANGUAGE_LABELS: Record<string, string> = {
+  en: "English",
+  hi: "Hindi (हिन्दी)",
+  hinglish: "Hinglish",
+  ta: "Tamil (தமிழ்)",
+  te: "Telugu (తెలుగు)",
+  kn: "Kannada (ಕನ್ನಡ)",
+  ml: "Malayalam (മലയാളം)",
+  mr: "Marathi (मराठी)",
+  gu: "Gujarati (ગુજરાતી)",
+  bn: "Bengali (বাংলা)",
+  pa: "Punjabi (ਪੰਜਾਬੀ)",
+  or: "Odia (ଓଡ଼ିଆ)",
+  as: "Assamese (অসমীয়া)",
+  ur: "Urdu (اردو)",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  it: "Italian",
+  ru: "Russian",
+  pl: "Polish",
+  uk: "Ukrainian",
+  ro: "Romanian",
+  nl: "Dutch",
+  ar: "Arabic",
+};
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 
@@ -329,6 +356,7 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
   const [quiz, setQuiz] = useState<any[] | null>(null);
   const [moduleName, setModuleName] = useState<string>("Module Quiz");
   const [loading, setLoading] = useState(true);
+  const [loadingLabel, setLoadingLabel] = useState<string>("Loading quiz...");
   const [error, setError] = useState<string | null>(null);
   // answers can be: number (mcq), string (open-ended), number[] (multiple select), Record<string, string> (matching)
   const [answers, setAnswers] = useState<Array<number | string | number[] | Record<string, string>>>([]);
@@ -342,6 +370,17 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [resolvedModuleId, setResolvedModuleId] = useState<string | null>(null);
   const [isReviewMode, setIsReviewMode] = useState(false);
+  const [quizTranslations, setQuizTranslations] = useState<Record<string, any[]>>({});
+  const [availableLanguages, setAvailableLanguages] = useState<string[]>(["en"]);
+  const [selectedLanguage, setSelectedLanguage] = useState<string>("en");
+
+  const handleLanguageChange = (lang: string) => {
+    setSelectedLanguage(lang);
+    const nextQuiz = quizTranslations[lang] || quizTranslations["en"];
+    if (Array.isArray(nextQuiz) && nextQuiz.length > 0) {
+      setQuiz(nextQuiz);
+    }
+  };
   const router = useRouter();
   const fetchingModuleRef = useRef<string | null>(null);
   let  userId:any = null;
@@ -462,7 +501,7 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
 
       // 1. Resolve employee and company IDs directly from auth context, with fallback to API
       let currentUserId = authUserId || employeeData?.user_id || null;
-      let currentCompanyId = employeeData?.company_id || null;
+      let currentCompanyId = employeeData?.company?.company_id || employeeData?.company_id || null;
 
       if ((!currentUserId || !currentCompanyId) && !authLoading && user?.email) {
         try {
@@ -535,6 +574,26 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
       }
 
       const learningStyle = styleData?.learning_style || 'default';
+      const effectiveCompanyId = moduleData?.company_id || currentCompanyId;
+
+      try {
+        const lookupId = canonicalProcessedModuleId || moduleId;
+        const { data: existingQuizRows } = await supabase
+          .from("assessments")
+          .select("assessment_id")
+          .eq("type", "module")
+          .eq("processed_module_id", lookupId)
+          .eq("learning_style", learningStyle)
+          .limit(1);
+
+        if (!Array.isArray(existingQuizRows) || existingQuizRows.length === 0) {
+          setLoadingLabel("Generating quiz. This may take a moment...");
+        } else {
+          setLoadingLabel("Loading quiz...");
+        }
+      } catch {
+        // Ignore lookup error and keep default loading label
+      }
 
       // 3. Directly request or generate quiz via /api/gpt-mcq-quiz (which handles DB lookup & generation)
       try {
@@ -545,12 +604,22 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
             moduleId,
             learningStyle,
             userId: currentUserId,
-            companyId: currentCompanyId,
+            companyId: effectiveCompanyId,
           }),
         });
         const result = await res.json();
         if (result.quiz && Array.isArray(result.quiz) && result.quiz.length > 0) {
-          setQuiz(result.quiz);
+          const translationsMap: Record<string, any[]> =
+            result.translations && typeof result.translations === "object"
+              ? { en: result.quiz, ...result.translations }
+              : { en: result.quiz };
+          const langs: string[] = Array.isArray(result.availableLanguages) && result.availableLanguages.length > 0
+            ? result.availableLanguages
+            : Object.keys(translationsMap);
+          setQuizTranslations(translationsMap);
+          setAvailableLanguages(langs);
+          setSelectedLanguage("en");
+          setQuiz(translationsMap["en"] || result.quiz);
           setAnswers(new Array(result.quiz.length).fill(-1));
           const effectiveAssessmentId = result.assessmentId || result.assessment_id;
           if (effectiveAssessmentId) {
@@ -692,7 +761,7 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
 
 
   if (authLoading || loading) {
-    return <LoadingProgress label="Loading quiz..." />;
+    return <LoadingProgress label={loadingLabel} />;
   }
 
   if (error) {
@@ -725,17 +794,37 @@ export default function ModuleQuizPage({ params }: { params: Promise<{ module_id
             {/* Progress Header */}
             <Card className="mb-6 shadow-lg border-t-4 border-t-transparent">
               <CardHeader className="bg-gradient-to-r from-blue-50 via-white to-purple-50">
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
                   <div>
                     <CardTitle className="text-2xl font-bold text-gray-800">Test your Understanding: {moduleName}</CardTitle>
                     {/* <CardDescription className="text-lg text-gray-600">
                       Test your knowledge on this module content
                     </CardDescription> */}
                   </div>
-                  <div className="text-right">
-                    <div className="text-sm text-gray-500 mb-1">Progress</div>
-                    <div className="text-2xl font-bold text-blue-600">
-                      {answeredQuestions}/{quiz?.length || 0}
+                  <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-lg px-3 py-1.5 shadow-sm">
+                      <Globe className="w-4 h-4 text-blue-600 shrink-0" />
+                      <label htmlFor="quiz-language-select" className="text-xs font-medium text-gray-500">
+                        Language
+                      </label>
+                      <select
+                        id="quiz-language-select"
+                        value={selectedLanguage}
+                        onChange={(e) => handleLanguageChange(e.target.value)}
+                        className="text-sm font-medium text-gray-800 bg-transparent border-none outline-none cursor-pointer pr-1"
+                      >
+                        {availableLanguages.map((lang) => (
+                          <option key={lang} value={lang}>
+                            {QUIZ_LANGUAGE_LABELS[lang] || lang.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm text-gray-500 mb-1">Progress</div>
+                      <div className="text-2xl font-bold text-blue-600">
+                        {answeredQuestions}/{quiz?.length || 0}
+                      </div>
                     </div>
                   </div>
                 </div>

@@ -146,6 +146,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
 
     try {
       let firebaseUser = null
+      let usedBackendFallback = false
       try {
         const emailAuthResult = await signInWithEmailAndPassword(auth, email, password)
         firebaseUser = emailAuthResult.user
@@ -164,6 +165,7 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
           if (fallbackData.custom_token) {
             const customAuthResult = await signInWithCustomToken(auth, fallbackData.custom_token)
             firebaseUser = customAuthResult.user
+            usedBackendFallback = true
           }
         }
 
@@ -175,6 +177,15 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
       setBrowserSessionActive()
       updateLastActiveTimestamp()
       await login(firebaseUser)
+
+      if (!usedBackendFallback) {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || ""
+        fetchWithAuth(`${backendUrl}/api/users/record-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform: "web" }),
+        }).catch(() => {})
+      }
 
       try { sessionStorage.setItem('show_login_toast_next', '1'); } catch (e) { /* ignore */ }
       router.push(postLoginPath(searchParams))
@@ -240,6 +251,13 @@ export default function LoginContent({ initialBranding = null }: { initialBrandi
       setBrowserSessionActive()
       updateLastActiveTimestamp()
       await login(result.user)
+
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || ""
+      fetchWithAuth(`${backendUrl}/api/users/record-login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: "web" }),
+      }).catch(() => {})
 
       try { sessionStorage.setItem('show_login_toast_next', '1'); } catch (e) { /* ignore */ }
       router.push(postLoginPath(searchParams))
