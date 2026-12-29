@@ -699,7 +699,7 @@ class VoiceOperationsService:
             pk = self._normalize_phone_key(phone_raw)
             if not pk:
                 continue
-            if not (by_user_id.get(uid) or by_phone.get(pk) or (ex_rep and ex_rep.get("recipient_name"))):
+            if not (by_user_id.get(uid) or (ex_rep and ex_rep.get("recipient_name"))):
                 unresolved_phones.add(str(phone_raw).strip())
                 unresolved_phones.add(pk)
                 if len(pk) == 10 and pk.isdigit():
@@ -763,8 +763,13 @@ class VoiceOperationsService:
             camp_key = str(it.get("campaign_id") or (ex_rep.get("campaign_name") if ex_rep else None) or "").strip()
             user_name = (
                 by_user_id.get(uid)
-                or by_phone.get(pk)
                 or (str(ex_rep["recipient_name"]).strip() if ex_rep and ex_rep.get("recipient_name") else None)
+                or (
+                    ((exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None) or exec_name_by_phone.get(pk))
+                    if pk
+                    else None
+                )
+                or by_phone.get(pk)
             )
             if not user_name:
                 var_sources = [
@@ -781,11 +786,6 @@ class VoiceOperationsService:
                                 break
                     if user_name:
                         break
-            if not user_name and pk:
-                user_name = (
-                    (exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None)
-                    or exec_name_by_phone.get(pk)
-                )
 
             dur = self._compute_duration_seconds(it)
             if dur is None and ex_rep and ex_rep.get("duration_seconds") is not None:
