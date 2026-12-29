@@ -59,6 +59,7 @@ def verify_sarvam_signature(
         return False, None, "Sarvam-Timestamp expired or outside 5-minute replay window"
 
     delivery_dt = datetime.fromtimestamp(ts_int, tz=timezone.utc)
+    presented_sig = str(signature_header).strip()
     expected_digest = hmac.new(
         signing_secret.strip().encode("utf-8"),
         ts_str.encode("utf-8") + b"." + raw_body,
@@ -66,10 +67,17 @@ def verify_sarvam_signature(
     ).hexdigest()
     expected_signature = f"sha256={expected_digest}"
 
-    if not hmac.compare_digest(expected_signature, str(signature_header).strip()):
-        return False, delivery_dt, "Invalid Sarvam-Signature"
+    if hmac.compare_digest(expected_signature, presented_sig):
+        return True, delivery_dt, None
 
-    return True, delivery_dt, None
+    logger.warning(
+        "Sarvam signature mismatch: header=%s received_prefix=%s computed_prefix=%s body_bytes=%d",
+        "Sarvam-Signature",
+        presented_sig[:12],
+        expected_signature[:12],
+        len(raw_body),
+    )
+    return False, delivery_dt, "Invalid Sarvam-Signature"
 
 
 def _extract_bearer_token(auth_header: Optional[str]) -> Optional[str]:
