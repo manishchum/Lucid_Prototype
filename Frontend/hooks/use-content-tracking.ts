@@ -25,9 +25,11 @@ export function useContentTracking(
         positionSec: element.currentTime,
         durationSec: Number.isFinite(element.duration) ? element.duration : 0,
         playing: !element.paused && !element.ended,
+        rate: element.playbackRate,
       });
 
-    const events = ["timeupdate", "play", "pause", "ended"] as const;
+    // "ratechange" also reports so a speed change is applied to the next position delta right away.
+    const events = ["timeupdate", "play", "pause", "ended", "ratechange"] as const;
     events.forEach((e) => element.addEventListener(e, report));
     return () => {
       events.forEach((e) => element.removeEventListener(e, report));
