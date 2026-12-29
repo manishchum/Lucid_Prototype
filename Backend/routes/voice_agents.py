@@ -18,11 +18,25 @@ from utils.auth import (
     require_addon,
     require_company_admin,
 )
+from utils.db.permissions import check_user_permission
+
+_addon_dep = require_addon("voice_agent")
+
+
+async def _require_voice_agent_or_platform_admin(
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+    company_id: str = Depends(get_effective_company_id),
+) -> None:
+    uid = str(auth_ctx.user_id or "")
+    if uid and (await check_user_permission(uid, "developer") or await check_user_permission(uid, "super_admin")):
+        return
+    await _addon_dep(company_id=company_id)
+
 
 router = APIRouter(
     prefix="/api/voice/agents",
     tags=["Voice Agents"],
-    dependencies=[Depends(require_addon("voice_agent"))],
+    dependencies=[Depends(_require_voice_agent_or_platform_admin)],
 )
 
 

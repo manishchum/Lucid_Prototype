@@ -11,7 +11,7 @@ import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import AIFeedbackSections from "@/app/employee/assessment/ai-feedback-sections";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip";
 import RolePlayReports from "@/components/roleplay/RolePlayReports";
-import VoiceAgentReports from "@/components/voice-agents/VoiceAgentReports";
+// import VoiceAgentReports from "@/components/voice-agents/VoiceAgentReports";
 import { LoadingProgress } from "@/components/LoadingProgress";
 import { useRealProgress } from "@/hooks/useRealProgress";
 
@@ -422,7 +422,7 @@ export default function ScoreHistoryPage() {
   const { isDeveloper } = useAuth();
   const rawAddons: string[] =
     authEmployeeData?.subscription_addons || authEmployeeData?.company?.subscription_addons || [];
-  const hasVoiceAgentAddon = isDeveloper || rawAddons.includes("voice_agent");
+  // const hasVoiceAgentAddon = isDeveloper || rawAddons.includes("voice_agent");
   const [learningStyleData, setLearningStyleData] = useState<any>(null);
   const [companyUsesLearningStyle, setCompanyUsesLearningStyle] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -845,7 +845,7 @@ return {
                   Role-Play Sessions
                 </button>
               )}
-              {hasVoiceAgentAddon && (
+              {/* {hasVoiceAgentAddon && (
                 <button
                   onClick={() => setActiveTab("voice_agents")}
                   className={`rounded-xl px-6 py-3 text-sm font-bold transition-all ${
@@ -856,7 +856,7 @@ return {
                 >
                   Voice Agent
                 </button>
-              )}
+              )} */}
             </div>
 
             {activeTab === "assessments" && (
@@ -1138,11 +1138,11 @@ return {
               </div>
             )}
 
-            {activeTab === "voice_agents" && hasVoiceAgentAddon && (
+            {/* {activeTab === "voice_agents" && hasVoiceAgentAddon && (
               <div className="grid grid-cols-1 gap-8">
                 <VoiceAgentReports />
               </div>
-            )}
+            )} */}
           </main>
         </div>
       </div>
