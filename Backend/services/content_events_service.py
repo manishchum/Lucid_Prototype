@@ -18,6 +18,8 @@ COMPLETION_THRESHOLD = 0.9      # >= 90% of the content actually played counts a
 END_REQUIRES_WATCHED_RATIO = 0.5  # "reached end" only counts after at least this share was really played
 MAX_SESSION_AGE_DAYS = 7        # a session that started longer ago than this (after skew correction) is re-stamped to now
 CLOCK_SKEW_TOLERANCE_SECONDS = 60
+ELAPSED_RATE_ALLOWANCE = 4.0    # watched time can't exceed real elapsed time x this (+ slack): playback speed <= ~3x
+ELAPSED_SLACK_SECONDS = 120
 MAX_WATCH_RATIO = 1.5           # watched time may not exceed 1.5x content length (replays/pauses)
 MAX_SECONDS = 86400
 KNOWN_LANGUAGES = {
@@ -57,6 +59,38 @@ def clock_skew_seconds(client_sent_at: Optional[datetime], now: Optional[datetim
     return skew if abs(skew) > CLOCK_SKEW_TOLERANCE_SECONDS else 0.0
 
 
+def _resolve_started_at(
+    event: Dict[str, Any],
+    existing: Optional[Dict[str, Any]],
+    now: datetime,
+    skew_seconds: float,
+) -> Tuple[Optional[datetime], bool]:
+    """
+    Returns (started_at, trusted). `trusted` is False when the client value was missing/implausible and
+    the receive time was substituted, in which case elapsed-time sanity checks must not be applied.
+    """
+    if existing and existing.get("started_at"):          # first start wins
+        raw = existing["started_at"]
+        try:
+            dt = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)), True
+        except ValueError:
+            return now, False
+    started = event.get("started_at")
+    if not isinstance(started, datetime):
+        return now, False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    # Device clocks drift: shift by the skew measured on this request (server now - client now).
+    if skew_seconds:
+        started = started + timedelta(seconds=skew_seconds)
+    if started > now + timedelta(seconds=CLOCK_SKEW_TOLERANCE_SECONDS) or (now - started).days > MAX_SESSION_AGE_DAYS:
+        return now, False                                  # implausible: use the receive time
+    if started > now:
+        return now, False
+    return started, True
+
+
 def build_session_row(
     event: Dict[str, Any],
     existing: Optional[Dict[str, Any]] = None,
@@ -75,12 +109,22 @@ def build_session_row(
     watched = raw_watched
     metadata: Dict[str, Any] = {}
 
+    started_dt, started_trusted = _resolve_started_at(event, existing, now, skew_seconds)
+
     if duration > 0:
         cap = int(math.ceil(duration * MAX_WATCH_RATIO))
         if watched > cap:
             metadata["raw_watched_seconds"] = raw_watched
             metadata["watched_capped"] = True
             watched = cap
+
+    # A learner cannot have watched more than the real time that has passed since the session began.
+    if started_trusted and started_dt is not None:
+        elapsed_cap = int(math.ceil(max(0.0, (now - started_dt).total_seconds()) * ELAPSED_RATE_ALLOWANCE)) + ELAPSED_SLACK_SECONDS
+        if watched > elapsed_cap:
+            metadata.setdefault("raw_watched_seconds", raw_watched)
+            metadata["watched_elapsed_capped"] = True
+            watched = elapsed_cap
 
     max_position = _clamp_int(event.get("max_position_seconds"))
     if duration > 0:
@@ -113,23 +157,7 @@ def build_session_row(
     if raw_language:
         metadata["raw_language"] = raw_language
 
-    started_at = event.get("started_at")
-    if existing and existing.get("started_at"):
-        started_at = existing["started_at"]          # first start wins
-    elif isinstance(started_at, datetime):
-        if started_at.tzinfo is None:
-            started_at = started_at.replace(tzinfo=timezone.utc)
-        # Device clocks drift: shift by the skew measured on this request (server now - client now).
-        if skew_seconds:
-            started_at = started_at + timedelta(seconds=skew_seconds)
-        # Still implausible after correction (in the future, or older than a week): use the receive time.
-        if started_at > now + timedelta(seconds=CLOCK_SKEW_TOLERANCE_SECONDS) or (now - started_at).days > MAX_SESSION_AGE_DAYS:
-            started_at = now
-        elif started_at > now:
-            started_at = now
-        started_at = started_at.isoformat()
-    else:
-        started_at = now.isoformat()
+    row_started_at = started_dt.isoformat() if started_dt else now.isoformat()
 
     row = {
         "session_id": event["session_id"],
@@ -143,7 +171,7 @@ def build_session_row(
         "max_position_seconds": max_position,
         "progress_pct": progress_pct,
         "completed": completed,
-        "started_at": started_at,
+        "started_at": row_started_at,
         "updated_at": now.isoformat(),
         "metadata": metadata,
     }

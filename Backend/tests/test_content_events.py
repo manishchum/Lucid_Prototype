@@ -360,3 +360,31 @@ def test_rate_limit_fails_open_when_redis_is_down(monkeypatch):
 
     monkeypatch.setattr("utils.redis_client.redis_client", Broken())
     svc.enforce_ingest_limits("u1", 5)        # must not raise
+
+
+def test_watched_is_bounded_by_real_elapsed_time():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    # session started 60 s ago but claims 500 s watched of a 600 s file -> bounded to 60*4 + 120 = 360
+    row = build_session_row(_ev(started_at=now - timedelta(seconds=60), watched_seconds=500,
+                                max_position_seconds=500), now=now)
+    assert row["watched_seconds"] == 360
+    assert row["metadata"]["watched_elapsed_capped"] is True and row["metadata"]["raw_watched_seconds"] == 500
+
+
+def test_elapsed_cap_is_skipped_when_the_start_time_was_not_trusted():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    # no started_at at all (old client / implausible clock): receive time substituted, no elapsed cap
+    row = build_session_row(_ev(watched_seconds=500, max_position_seconds=500), now=now)
+    assert row["watched_seconds"] == 500
+    row = build_session_row(_ev(started_at=now + timedelta(days=1), watched_seconds=500), now=now)
+    assert row["watched_seconds"] == 500
+
+
+def test_elapsed_cap_uses_the_first_start_on_merge():
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    existing = {"watched_seconds": 100, "max_position_seconds": 100, "content_duration_seconds": 600,
+                "progress_pct": 16.67, "completed": False,
+                "started_at": (now - timedelta(minutes=30)).isoformat()}
+    row = build_session_row(_ev(watched_seconds=400, max_position_seconds=400), existing, now=now)
+    assert row["watched_seconds"] == 400                      # 30 min elapsed easily allows it
+    assert row["started_at"] == existing["started_at"]
