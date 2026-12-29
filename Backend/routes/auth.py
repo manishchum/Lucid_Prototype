@@ -20,7 +20,7 @@ from typing import Any, Tuple
 from utils.redis_client import redis_client, set_cache, get_cache
 from utils.notification_dispatcher import get_redis_unread_count, set_redis_unread_count
 from utils.auth_socket_manager import auth_socket_manager
-from utils.redis_limiter import check_rate_limit, get_client_ip
+from utils.redis_limiter import check_rate_limit, describe_client_ip, get_client_ip
 
 # Backwards-compatibility alias for local registry inspection
 AUTH_SOCKET_REGISTRY = auth_socket_manager.active_sockets
@@ -79,11 +79,12 @@ async def auth_socket(websocket: WebSocket):
 
 from pydantic import BaseModel, Field
 from fastapi import HTTPException, Request
-from utils.redis_limiter import check_rate_limit, get_client_ip
+from utils.redis_limiter import check_rate_limit, describe_client_ip, get_client_ip
 from utils.supabase_client import supabase
 from utils.otp_service import (
     normalize_phone_number,
     check_resend_cooldown,
+    check_daily_limit,
     check_hourly_limit,
     generate_and_store_otp,
     verify_otp_code,
@@ -116,9 +117,11 @@ class PasswordLoginRequest(BaseModel):
 
 @router.post("/send-otp")
 async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, request: Request):
-    # Check IP-level distributed rate limit (5 requests / min per IP) before any phone or DB lookups
+    # IP-level limits (30/min and 200/hour per IP) before any phone or DB lookups
     client_ip = get_client_ip(request)
     await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-send-otp")
+    await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-send-otp-hourly")
+    print(f"[send-otp] client ip {describe_client_ip(request)}")
 
     phone = body.phone.strip()
     if not phone:
@@ -143,6 +146,15 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
             raise HTTPException(
                 status_code=429,
                 detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
+            )
+
+        # Check daily limit for this number
+        is_daily_limit, remaining_daily_seconds = check_daily_limit(normalized_phone)
+        if is_daily_limit:
+            hours = max(1, remaining_daily_seconds // 3600)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily OTP limit reached for this phone number. Please try again in {hours} hours."
             )
 
     # Check user existence in DB & pre-fetch company features
@@ -185,6 +197,9 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
         print(f"[send-otp] Failed to cache user in Redis: {cache_err}")
 
     if not review_account:
+        # Shared SMS cap, counted only for real sends so junk numbers cannot use it up
+        await check_rate_limit(user_id="all", endpoint="auth-send-otp-global")
+
         # Generate cryptographic OTP and store in Redis
         otp_code = generate_and_store_otp(normalized_phone)
 
@@ -200,7 +215,7 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
 
 @router.post("/verify-otp")
 async def verify_otp(body: VerifyOTPRequest, background_tasks: BackgroundTasks, request: Request):
-    # Check IP-level distributed rate limit (10 attempts / min per IP) before OTP verification
+    # IP-level limit (60 attempts / min per IP) before OTP verification
     client_ip = get_client_ip(request)
     await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-verify-otp")
 
