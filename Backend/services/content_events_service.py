@@ -315,6 +315,20 @@ async def sync_audio_listen_duration(user_id: str, processed_module_id: str) -> 
     )
     total = sum(int(r.get("watched_seconds") or 0) for r in (getattr(sessions, "data", None) or []))
 
+    # Seconds from sessions already purged by the retention job (never let a purge lower the total).
+    try:
+        base = (
+            db.table("content_listen_baseline")
+            .select("podcast_seconds")
+            .eq("user_id", user_id)
+            .eq("processed_module_id", processed_module_id)
+            .maybe_single()
+            .execute()
+        )
+        total += int((getattr(base, "data", None) or {}).get("podcast_seconds") or 0)
+    except Exception as exc:                     # table not created yet / lookup failed: baseline is 0
+        logger.debug("listen baseline unavailable for %s/%s: %s", user_id, processed_module_id, exc)
+
     existing = (
         db.table("module_progress")
         .select("module_progress_id, audio_listen_duration")

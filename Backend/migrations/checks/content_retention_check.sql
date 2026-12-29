@@ -66,6 +66,24 @@ BEGIN
     THEN fails := fails || ' R9.table_priv;'; END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.content_consumption_daily'::regclass) THEN fails := fails || ' R9.rls;'; END IF;
 
+  -- purged podcast seconds are kept per learner and module: u1 had 100 + 200 = 300 s, u2 had 50 s (video is not counted)
+  SELECT podcast_seconds INTO n FROM public.content_listen_baseline WHERE user_id = u1 AND processed_module_id = m1;
+  IF n IS DISTINCT FROM 300 THEN fails := fails || format(' R11.baseline_u1=%s;', n); END IF;
+  SELECT podcast_seconds INTO n FROM public.content_listen_baseline WHERE user_id = u2 AND processed_module_id = m1;
+  IF n IS DISTINCT FROM 50 THEN fails := fails || format(' R11.baseline_u2=%s;', n); END IF;
+  -- the second run did not double-count
+  SELECT podcast_seconds INTO n FROM public.content_listen_baseline WHERE user_id = u1 AND processed_module_id = m1;
+  IF n IS DISTINCT FROM 300 THEN fails := fails || ' R11.double_counted;'; END IF;
+  IF has_table_privilege('anon', 'public.content_listen_baseline', 'SELECT') OR has_table_privilege('authenticated', 'public.content_listen_baseline', 'SELECT')
+    THEN fails := fails || ' R11.priv;'; END IF;
+
+  -- a later purge ADDS to the baseline (never replaces it): another 40 s of old listening -> 340
+  INSERT INTO public.content_consumption_events (session_id,user_id,company_id,processed_module_id,content_type,surface,language,started_at,watched_seconds,content_duration_seconds,max_position_seconds,progress_pct,completed) VALUES
+   ('rtn-f-000006',u1,c1,m1,'podcast','web','en','2020-03-12 05:00+00',40,600,40,6.67,false);
+  PERFORM * FROM public.insights_rollup_and_purge(13);
+  SELECT podcast_seconds INTO n FROM public.content_listen_baseline WHERE user_id = u1 AND processed_module_id = m1;
+  IF n IS DISTINCT FROM 340 THEN fails := fails || format(' R12.additive=%s;', n); END IF;
+
   -- the weekly job exists
   IF EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_cron') THEN
     SELECT count(*) INTO n FROM cron.job WHERE jobname='insights-rollup-purge' AND schedule='30 21 * * 0' AND command LIKE '%insights_rollup_and_purge(13)%';

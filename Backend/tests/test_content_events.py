@@ -407,3 +407,69 @@ def test_elapsed_cap_uses_the_first_start_on_merge():
     row = build_session_row(_ev(watched_seconds=400, max_position_seconds=400), existing, now=now)
     assert row["watched_seconds"] == 400                      # 30 min elapsed easily allows it
     assert row["started_at"] == existing["started_at"]
+
+
+# ---- audio_listen_duration sync keeps purged seconds -----------------------------------------------------
+
+class _SyncQuery:
+    def __init__(self, db, name):
+        self.db, self.name, self.is_update, self.payload = db, name, False, None
+
+    def select(self, *_):
+        return self
+
+    def eq(self, *_):
+        return self
+
+    def maybe_single(self):
+        return self
+
+    def update(self, payload):
+        self.is_update, self.payload = True, payload
+        return self
+
+    def execute(self):
+        class R:
+            data = None
+        r = R()
+        if self.is_update:
+            self.db.updates.append((self.name, self.payload))
+        elif self.name == "content_consumption_events":
+            r.data = [{"watched_seconds": 120}, {"watched_seconds": 80}]
+        elif self.name == "content_listen_baseline":
+            if self.db.baseline_missing:
+                raise RuntimeError("relation does not exist")
+            r.data = {"podcast_seconds": 500}
+        elif self.name == "module_progress":
+            r.data = {"module_progress_id": "mp1", "audio_listen_duration": 0}
+        return r
+
+
+class _SyncDB:
+    def __init__(self, baseline_missing=False):
+        self.updates, self.baseline_missing = [], baseline_missing
+
+    def table(self, name):
+        return _SyncQuery(self, name)
+
+
+@pytest.mark.anyio
+async def test_sync_adds_the_purged_baseline_to_live_sessions(monkeypatch):
+    from services import content_events_service as svc
+
+    db = _SyncDB()
+    monkeypatch.setattr("utils.auth_bridge.get_service_supabase_client", lambda: db)
+    monkeypatch.setattr("utils.redis_client.invalidate_dashboard_cache", lambda uid: None)
+    await svc.sync_audio_listen_duration("u1", "pm1")
+    assert ("module_progress", {"audio_listen_duration": 700}) in db.updates      # 120 + 80 live + 500 purged
+
+
+@pytest.mark.anyio
+async def test_sync_works_before_the_baseline_table_exists(monkeypatch):
+    from services import content_events_service as svc
+
+    db = _SyncDB(baseline_missing=True)
+    monkeypatch.setattr("utils.auth_bridge.get_service_supabase_client", lambda: db)
+    monkeypatch.setattr("utils.redis_client.invalidate_dashboard_cache", lambda uid: None)
+    await svc.sync_audio_listen_duration("u1", "pm1")
+    assert ("module_progress", {"audio_listen_duration": 200}) in db.updates

@@ -23,6 +23,20 @@ CREATE TABLE IF NOT EXISTS public.content_consumption_daily (
 ALTER TABLE public.content_consumption_daily ENABLE ROW LEVEL SECURITY;     -- no policies: service role only
 REVOKE ALL ON public.content_consumption_daily FROM anon, authenticated;
 
+-- Podcast seconds a learner listened to a module in sessions that have been purged. module_progress.
+-- audio_listen_duration = baseline + the seconds still in content_consumption_events, so deleting old raw
+-- rows never lowers a learner's total. Same data as audio_listen_duration, so no new personal data;
+-- the rows disappear with the user or module (cascade).
+CREATE TABLE IF NOT EXISTS public.content_listen_baseline (
+    user_id             uuid   NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    processed_module_id uuid   NOT NULL REFERENCES public.processed_modules(processed_module_id) ON DELETE CASCADE,
+    podcast_seconds     bigint NOT NULL DEFAULT 0 CHECK (podcast_seconds >= 0),
+    PRIMARY KEY (user_id, processed_module_id)
+);
+
+ALTER TABLE public.content_listen_baseline ENABLE ROW LEVEL SECURITY;       -- no policies: service role only
+REVOKE ALL ON public.content_listen_baseline FROM anon, authenticated;
+
 -- Rolls whole UTC days older than p_months into the daily table, then deletes those raw rows.
 -- The cutoff is always a UTC day boundary, so a day is never split between the two tables.
 CREATE OR REPLACE FUNCTION public.insights_rollup_and_purge(p_months integer DEFAULT 13)
@@ -57,6 +71,15 @@ BEGIN
        SET module_title = EXCLUDED.module_title, sessions = EXCLUDED.sessions, learners = EXCLUDED.learners,
            watched_seconds = EXCLUDED.watched_seconds, completed_sessions = EXCLUDED.completed_sessions;
     GET DIAGNOSTICS v_rolled = ROW_COUNT;
+
+    -- Keep each learner's purged podcast seconds (added once: the rows are deleted in this same transaction).
+    INSERT INTO public.content_listen_baseline (user_id, processed_module_id, podcast_seconds)
+    SELECT e.user_id, e.processed_module_id, COALESCE(sum(e.watched_seconds), 0)::bigint
+      FROM public.content_consumption_events e
+     WHERE e.started_at < v_cutoff AND e.content_type = 'podcast'
+     GROUP BY e.user_id, e.processed_module_id
+    ON CONFLICT (user_id, processed_module_id) DO UPDATE
+       SET podcast_seconds = public.content_listen_baseline.podcast_seconds + EXCLUDED.podcast_seconds;
 
     DELETE FROM public.content_consumption_events WHERE started_at < v_cutoff;
     GET DIAGNOSTICS v_purged = ROW_COUNT;
