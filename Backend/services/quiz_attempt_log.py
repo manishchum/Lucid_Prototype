@@ -46,16 +46,24 @@ def log_quiz_attempt(
     score: int,
     max_score: int,
     pass_status: Optional[bool],
-    company_id: Optional[str] = None,
 ) -> bool:
-    """Insert one attempt. Never raises. Returns True when stored."""
+    """
+    Insert one attempt. Never raises. Returns True when stored.
+
+    The company is always the authenticated user's own company from the users table. It is never
+    taken from the assessment row, which the caller chose by id, so an attempt can never be
+    attributed to another tenant.
+    """
     try:
         from utils.auth_bridge import get_service_supabase_client
 
+        db = get_service_supabase_client()
+        u = db.table("users").select("company_id").eq("user_id", user_id).maybe_single().execute()
+        company_id = (getattr(u, "data", None) or {}).get("company_id")
         row = build_attempt_row(
             user_id, processed_module_id, assessment_id, assessment_type, score, max_score, pass_status, company_id
         )
-        get_service_supabase_client().table("quiz_attempt_log").insert(row).execute()
+        db.table("quiz_attempt_log").insert(row).execute()
         return True
     except Exception as exc:
         logger.warning("quiz attempt log failed: %s", exc)

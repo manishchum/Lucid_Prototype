@@ -541,7 +541,6 @@ Review the questions you missed and study the related concepts to improve your u
                         score,
                         maxScore,
                         _data.get("pass_status") if isinstance(_data, dict) else None,
-                        str(assessment.get("company_id")) if assessment.get("company_id") else None,
                     ))
                 except Exception as insights_err:
                     print("⚠️ quiz attempt log skipped:", insights_err)
