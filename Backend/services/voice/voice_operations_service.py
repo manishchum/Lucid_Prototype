@@ -627,16 +627,6 @@ class VoiceOperationsService:
                             if matched_ev_exec and matched_ev_exec.get("recipient_name")
                             else None
                         )
-                        if not ev_rec_name:
-                            for vk in ("output_agent_variables", "final_agent_variables", "initial_agent_variables"):
-                                vobj = payload.get(vk)
-                                if isinstance(vobj, dict):
-                                    for nk in ("user_name", "name", "full_name", "candidate_name"):
-                                        if vobj.get(nk):
-                                            ev_rec_name = str(vobj[nk]).strip()
-                                            break
-                                if ev_rec_name:
-                                    break
                         existing = executions_by_iid.get(iid)
                         if existing:
                             if not existing.get("summary") and summary:
