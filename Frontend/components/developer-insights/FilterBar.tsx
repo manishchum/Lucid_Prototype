@@ -72,8 +72,8 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
 
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        <div className="space-y-1.5">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1.5 w-full sm:w-52">
           <Label htmlFor="f-company" className="text-xs text-slate-500">Company</Label>
           <Select value={query.companyId} onValueChange={(v) => onChange({ ...query, companyId: v })} disabled={disabled}>
             <SelectTrigger id="f-company" aria-label="Company"><SelectValue placeholder="All companies" /></SelectTrigger>
@@ -86,7 +86,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
           </Select>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 w-full sm:w-44">
           <Label htmlFor="f-range" className="text-xs text-slate-500">Time period</Label>
           <Select value={customOpen || isCustom ? CUSTOM : String(query.days)} onValueChange={onPreset} disabled={disabled}>
             <SelectTrigger id="f-range" aria-label="Time period"><SelectValue /></SelectTrigger>
@@ -97,7 +97,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
           </Select>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 w-full sm:w-56">
           <Label htmlFor="f-platform" className="text-xs text-slate-500">Where it was played</Label>
           <Select value={query.surface} onValueChange={(v) => onChange({ ...query, surface: v as InsightsQuery["surface"] })} disabled={disabled}>
             <SelectTrigger id="f-platform" aria-label="Where it was played"><SelectValue /></SelectTrigger>
@@ -109,7 +109,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
           </Select>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 w-full sm:w-44">
           <Label htmlFor="f-language" className="text-xs text-slate-500">Language</Label>
           <Select value={query.language} onValueChange={(v) => onChange({ ...query, language: v })} disabled={disabled}>
             <SelectTrigger id="f-language" aria-label="Language"><SelectValue /></SelectTrigger>
@@ -120,7 +120,7 @@ export function FilterBar({ filters, query, onChange, disabled }: Props) {
           </Select>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 w-full sm:w-44">
           <Label htmlFor="f-tz" className="text-xs text-slate-500">Time zone</Label>
           <Select value={query.tz} onValueChange={(v) => onChange({ ...query, tz: v })} disabled={disabled}>
             <SelectTrigger id="f-tz" aria-label="Time zone"><SelectValue /></SelectTrigger>

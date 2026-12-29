@@ -12,18 +12,16 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { AccessDenied, extractDeniedCode } from "@/components/developer-insights/AccessDenied"
-import { ComparisonCharts } from "@/components/developer-insights/ComparisonCharts"
-import { ConsumptionSection } from "@/components/developer-insights/ConsumptionSection"
-import { DurationSection } from "@/components/developer-insights/DurationSection"
+import { CompareTable } from "@/components/developer-insights/CompareTable"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
 import { HealthStrip } from "@/components/developer-insights/HealthStrip"
 import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
 import { LanguageSection } from "@/components/developer-insights/LanguageSection"
 import { MeasureNote } from "@/components/developer-insights/MeasureNote"
+import { ModulesSection } from "@/components/developer-insights/ModulesSection"
 import { ModuleDrilldown } from "@/components/developer-insights/ModuleDrilldown"
 import { OutcomesSection } from "@/components/developer-insights/OutcomesSection"
 import { PeakTimesSection } from "@/components/developer-insights/PeakTimesSection"
-import { SummarySection } from "@/components/developer-insights/SummarySection"
 import { TrendSection } from "@/components/developer-insights/TrendSection"
 import { UnconsumedSection } from "@/components/developer-insights/UnconsumedSection"
 import type { ContentInsights, InsightsFilters, InsightsQuery } from "@/components/developer-insights/types"
@@ -131,44 +129,43 @@ function InsightsPage() {
   const tz = data?.meta.timezone ?? query.tz
   const tzLabel = filters?.timezones?.find((t) => t.id === tz)?.label
 
+  const openGuide = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const el = document.getElementById("how-measured") as HTMLDetailsElement | null
+    if (!el) return
+    el.open = true
+    el.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
+
   return (
     <div className="min-h-screen bg-slate-50">
-      <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 md:px-6 lg:px-8">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900">
-              <BarChart3 className="h-6 w-6 text-indigo-500" />
-              Content insights
-            </h1>
-            <p className="mt-1 text-sm text-slate-500">
-              How learners use podcasts and explainer videos.{" "}
-              {data && state !== "error" && <>Showing {formatDateRange(data.meta.from, data.meta.to, tz)} · times shown in {tzLabel ?? tz}.</>}
-            </p>
+      <div className="mx-auto max-w-[1240px] space-y-4 px-4 py-8 md:px-6">
+        <header className="space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-1.5">
+              <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-slate-900">
+                <BarChart3 className="h-6 w-6 text-indigo-500" />
+                Content insights
+              </h1>
+              <p className="text-sm text-slate-500">
+                How learners use podcasts and explainer videos.{" "}
+                {data && state !== "error" && <>Showing {formatDateRange(data.meta.from, data.meta.to, tz)} · times shown in {tzLabel ?? tz}.</>}
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <a href="#how-measured" onClick={openGuide} className="text-sm text-indigo-700 hover:underline">How this is measured</a>
+              <Button variant="outline" size="sm" onClick={() => load(query)} disabled={state === "loading"}>
+                <RefreshCw className={`mr-2 h-4 w-4 ${state === "loading" ? "animate-spin" : ""}`} />
+                Refresh
+              </Button>
+            </div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => load(query)} disabled={state === "loading"}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${state === "loading" ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
+          <FilterBar filters={filters} query={query} onChange={setQuery} disabled={state === "loading"} />
         </header>
-
-        <Card className="border-slate-200">
-          <CardContent className="p-4">
-            <FilterBar filters={filters} query={query} onChange={setQuery} disabled={state === "loading"} />
-          </CardContent>
-        </Card>
-
-        {data && state === "ready" && <HealthStrip health={data.health} meta={data.meta} />}
-
-        <MeasureNote
-          trackingStartedAt={data?.meta.tracking_started_at}
-          timezone={tz}
-          timezoneLabel={tzLabel}
-          excludeInternal={query.excludeInternal}
-        />
 
         {state === "error" && (
           <Alert variant="destructive">
-            <AlertTitle>We couldn't load the data</AlertTitle>
+            <AlertTitle>We couldn&apos;t load the data</AlertTitle>
             <AlertDescription className="flex flex-wrap items-center gap-3">
               {message}
               <Button size="sm" variant="outline" onClick={() => load(query)}>Try again</Button>
@@ -179,28 +176,44 @@ function InsightsPage() {
         {showSkeleton && <InsightsSkeleton />}
 
         {data && state === "ready" && (
-          <div className="space-y-8">
+          <div className="space-y-4">
             {empty ? (
-              <Card className="border-slate-200">
-                <CardContent className="p-8 text-center text-sm text-slate-600">
-                  Nothing was played in this time period. Try a longer time period, another company, or both mobile app and website. A play shows up a few minutes after the learner stops.
-                </CardContent>
-              </Card>
+              <>
+                <Card className="rounded-2xl border-slate-200">
+                  <CardContent className="p-8 text-center text-sm text-slate-600">
+                    Nothing was played in this time period. Try a longer time period, another company, or both mobile app and website. A play shows up a few minutes after the learner stops.
+                  </CardContent>
+                </Card>
+                <HealthStrip health={data.health} meta={data.meta} />
+              </>
             ) : (
               <>
-                <SummarySection data={data} />
-                <ComparisonCharts data={data} />
-                <TrendSection daily={data.daily} />
-                <ConsumptionSection modules={data.modules} onSelectModule={(m) => setSelected({ id: m.processed_module_id, title: m.module_title })} />
-                <DurationSection modules={data.modules} />
-                <UnconsumedSection rows={data.unconsumed} />
-                <LanguageSection rows={data.languages} />
-                <PeakTimesSection cells={data.peak_times} weekdayCounts={data.weekday_counts} timezone={tz} timezoneLabel={tzLabel} />
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <CompareTable data={data} />
+                  <TrendSection daily={data.daily} />
+                </div>
+                <ModulesSection modules={data.modules} onSelectModule={(m) => setSelected({ id: m.processed_module_id, title: m.module_title })} />
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <PeakTimesSection cells={data.peak_times} weekdayCounts={data.weekday_counts} timezone={tz} timezoneLabel={tzLabel} />
+                  <LanguageSection rows={data.languages} />
+                </div>
                 <OutcomesSection outcomes={data.outcomes} />
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <UnconsumedSection rows={data.unconsumed} />
+                  <HealthStrip health={data.health} meta={data.meta} />
+                </div>
               </>
             )}
           </div>
         )}
+
+        <MeasureNote
+          id="how-measured"
+          trackingStartedAt={data?.meta.tracking_started_at}
+          timezone={tz}
+          timezoneLabel={tzLabel}
+          excludeInternal={query.excludeInternal}
+        />
       </div>
 
       <ModuleDrilldown module={selected} query={query} onClose={() => setSelected(null)} />

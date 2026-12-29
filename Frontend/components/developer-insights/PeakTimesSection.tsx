@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import { DAY_LABELS, heatIntensity, hourLabel, perDayAvg } from "@/lib/insights-format"
 import { PODCAST_LABEL, VIDEO_LABEL, typeLabel } from "@/lib/insights-terms"
 import { CsvButton } from "./CsvButton"
+import { Panel } from "./Panel"
 import type { PeakCell } from "./types"
 
 type View = "both" | "podcast" | "video"
@@ -65,7 +65,8 @@ function Toggle<T extends string>({
     <div className="flex items-center gap-1.5" role="group" aria-label={label}>
       <span className="mr-0.5 text-xs text-slate-500" aria-hidden="true">{label}:</span>
       {options.map(([v, text]) => (
-        <Button key={v} size="sm" variant={value === v ? "default" : "outline"} aria-pressed={value === v} onClick={() => onChange(v)}>
+        <Button key={v} type="button" size="sm" variant={value === v ? "default" : "outline"} aria-pressed={value === v}
+          className="h-8 rounded-full px-3 text-[13px] font-medium" onClick={() => onChange(v)}>
           {text}
         </Button>
       ))}
@@ -88,72 +89,66 @@ export function PeakTimesSection({
   const tzName = timezoneLabel || timezone
 
   return (
-    <section className="space-y-3" aria-labelledby="peak-heading">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 id="peak-heading" className="text-lg font-semibold text-slate-900">When people listen and watch</h2>
-          <p className="text-sm text-slate-500">Each square is an hour of a weekday and shows when plays started, in {tzName}. Darker means busier. Hover a square to see its number.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <CsvButton section="peak-times" headers={["Weekday", "Hour", "Type", "Plays", "Learners", "Minutes played"]}
-            rows={cells.map((c) => [DAY_LABELS[c.dow - 1] ?? c.dow, hourLabel(c.hour), typeLabel(c.content_type), c.sessions, c.learners, Math.round(((c.watched_seconds ?? 0) / 60) * 10) / 10])} />
-          <Toggle label="Show" value={view} onChange={setView}
-            options={[["both", "Both"], ["podcast", PODCAST_LABEL], ["video", VIDEO_LABEL]]} />
-          <Toggle label="Count by" value={metric} onChange={setMetric}
-            options={[["sessions", "Plays"], ["minutes", "Minutes played"]]} />
-          <Toggle label="Totals" value={scale} onChange={setScale}
-            options={[["total", "Total"], ["avg", "Average per day"]]} />
-        </div>
+    <Panel id="peak-heading" title="When people listen and watch"
+      description={`Each square is an hour of a weekday and shows when plays started, in ${tzName}. Darker means busier. Hover a square to see its number.`}
+      actions={
+        <CsvButton section="peak-times" headers={["Weekday", "Hour", "Type", "Plays", "Learners", "Minutes played"]}
+          rows={cells.map((c) => [DAY_LABELS[c.dow - 1] ?? c.dow, hourLabel(c.hour), typeLabel(c.content_type), c.sessions, c.learners, Math.round(((c.watched_seconds ?? 0) / 60) * 10) / 10])} />
+      }>
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Toggle label="Show" value={view} onChange={setView}
+          options={[["both", "Both"], ["podcast", PODCAST_LABEL], ["video", VIDEO_LABEL]]} />
+        <Toggle label="Count by" value={metric} onChange={setMetric}
+          options={[["sessions", "Plays"], ["minutes", "Minutes played"]]} />
+        <Toggle label="Totals" value={scale} onChange={setScale}
+          options={[["total", "Total"], ["avg", "Average per day"]]} />
       </div>
-
-      <Card className="border-slate-200">
-        <CardContent className="p-4">
-          {total === 0 ? (
-            <p className="py-6 text-sm text-slate-500">Nothing was played in this time period.</p>
-          ) : (
-            <>
-              {busiest && (
-                <p className="mb-3 text-sm text-slate-600">
-                  Busiest time: <span className="font-medium text-slate-900">{DAY_LABELS[busiest.d]} {hourLabel(busiest.h)}</span>{" "}
-                  with {fmtVal(busiest.v, metric, scale)}.
-                </p>
-              )}
-              <div className="overflow-x-auto">
-                <div className="min-w-[640px]" role="group" aria-label={`When people listen and watch, by weekday and hour, ${tzName}`}>
-                  <div className="grid gap-[2px]" style={{ gridTemplateColumns: "44px repeat(24, minmax(0, 1fr))" }}>
-                    <div />
-                    {Array.from({ length: 24 }, (_, h) => (
-                      <div key={h} aria-hidden="true" className="text-center text-[10px] text-slate-400">{h % 3 === 0 ? String(h).padStart(2, "0") : ""}</div>
-                    ))}
-                    {values.map((row, d) => (
-                      <div key={d} className="contents">
-                        <div className="pr-2 text-right text-xs leading-6 text-slate-500">{DAY_LABELS[d]}</div>
-                        {row.map((v, h) => {
-                          const a = heatIntensity(v, max)
-                          const label = `${DAY_LABELS[d]} ${hourLabel(h)}, ${fmtVal(v, metric, scale)}`
-                          return (
-                            <div
-                              key={h}
-                              role="img"
-                              title={label}
-                              aria-label={label}
-                              className="h-6 rounded-[3px] border border-slate-100"
-                              style={{ background: a === 0 ? "#f8fafc" : `rgba(${r}, ${g}, ${b}, ${0.15 + a * 0.85})` }}
-                            />
-                          )
-                        })}
-                      </div>
-                    ))}
+      {total === 0 ? (
+        <p className="py-6 text-sm text-slate-500">Nothing was played in this time period.</p>
+      ) : (
+        <>
+          {busiest && (
+            <p className="mb-3 text-sm text-slate-600">
+              Busiest time: <span className="font-medium text-slate-900">{DAY_LABELS[busiest.d]} {hourLabel(busiest.h)}</span>{" "}
+              with {fmtVal(busiest.v, metric, scale)}.
+            </p>
+          )}
+          <div className="overflow-x-auto">
+            <div className="min-w-[500px]" role="group" aria-label={`When people listen and watch, by weekday and hour, ${tzName}`}>
+              <div className="grid gap-[2px]" style={{ gridTemplateColumns: "40px repeat(24, minmax(0, 1fr))" }}>
+                <div />
+                {Array.from({ length: 24 }, (_, h) => (
+                  <div key={h} aria-hidden="true" className="text-left text-[10px] text-slate-400">{h % 3 === 0 ? String(h).padStart(2, "0") : ""}</div>
+                ))}
+                {values.map((row, d) => (
+                  <div key={d} className="contents">
+                    <div className="pr-2 text-right text-xs leading-5 text-slate-500">{DAY_LABELS[d]}</div>
+                    {row.map((v, h) => {
+                      const a = heatIntensity(v, max)
+                      const label = `${DAY_LABELS[d]} ${hourLabel(h)}, ${fmtVal(v, metric, scale)}`
+                      return (
+                        <div
+                          key={h}
+                          role="img"
+                          title={label}
+                          aria-label={label}
+                          className="h-5 rounded-[3px] border border-slate-100"
+                          style={{ background: a === 0 ? "#f8fafc" : `rgba(${r}, ${g}, ${b}, ${0.15 + a * 0.85})` }}
+                        />
+                      )
+                    })}
                   </div>
-                  <div className="mt-3 flex items-center justify-end gap-2 text-xs text-slate-500">
-                    Fewer
-                    {[0.15, 0.4, 0.65, 1].map((a) => (
-                      <span key={a} className="h-3 w-5 rounded-[3px]" style={{ background: `rgba(${r}, ${g}, ${b}, ${a})` }} />
-                    ))}
-                    More
-                  </div>
-                </div>
+                ))}
               </div>
+              <div className="mt-3 flex items-center justify-end gap-2 text-xs text-slate-500">
+                Fewer
+                {[0.15, 0.4, 0.65, 1].map((a) => (
+                  <span key={a} className="h-3 w-5 rounded-[3px]" style={{ background: `rgba(${r}, ${g}, ${b}, ${a})` }} />
+                ))}
+                More
+              </div>
+            </div>
+          </div>
 
               {/* Screen-reader data table: colour is not the only way to read the heatmap. */}
               <table className="sr-only">
@@ -173,10 +168,8 @@ export function PeakTimesSection({
                   ))}
                 </tbody>
               </table>
-            </>
-          )}
-        </CardContent>
-      </Card>
-    </section>
+        </>
+      )}
+    </Panel>
   )
 }

@@ -4,18 +4,17 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 
 import { AccessDenied, accessDeniedText, extractDeniedCode } from "@/components/developer-insights/AccessDenied"
-import { ComparisonCharts } from "@/components/developer-insights/ComparisonCharts"
-import { ConsumptionSection } from "@/components/developer-insights/ConsumptionSection"
-import { DurationSection } from "@/components/developer-insights/DurationSection"
+import { CompareTable } from "@/components/developer-insights/CompareTable"
 import { FilterBar } from "@/components/developer-insights/FilterBar"
 import { HealthStrip } from "@/components/developer-insights/HealthStrip"
 import { InsightsSkeleton } from "@/components/developer-insights/InsightsSkeleton"
 import { LanguageSection } from "@/components/developer-insights/LanguageSection"
 import { MeasureNote } from "@/components/developer-insights/MeasureNote"
+import { ModulesSection, buildLines, sortLines } from "@/components/developer-insights/ModulesSection"
+import { groupLanguages } from "@/components/developer-insights/LanguageSection"
 import { DrilldownBody, DrilldownSkeleton } from "@/components/developer-insights/ModuleDrilldown"
 import { OutcomesSection } from "@/components/developer-insights/OutcomesSection"
 import { PeakTimesSection, buildPeakGrid } from "@/components/developer-insights/PeakTimesSection"
-import { SummarySection } from "@/components/developer-insights/SummarySection"
 import { TrendSection, pivotDaily } from "@/components/developer-insights/TrendSection"
 import { UnconsumedSection } from "@/components/developer-insights/UnconsumedSection"
 import type {
@@ -99,14 +98,12 @@ const empty: ContentInsights = {
 const NOW = new Date("2026-12-29T06:00:00Z")
 
 // ---------- sections: rich ----------
-let out = html(<SummarySection data={rich} />)
-ok(out.includes("Podcast vs explainer video"), "summary heading")
-ok(out.includes("Actually played") && out.includes("How far they got"), "summary shows both depth numbers")
-ok(out.includes("Time per learner") && out.includes("Finished it"), "summary learner-level labels")
-
-out = html(<ComparisonCharts data={rich} />)
-ok(out.includes("People and plays") && out.includes("How much people get through"), "comparison charts render")
-ok(html(<ComparisonCharts data={empty} />) === "", "comparison charts hidden with no data")
+let out = html(<CompareTable data={rich} />)
+ok(out.includes("Podcast vs explainer video") && out.includes("Both together"), "compare table heading and columns")
+ok(out.includes("Actually played") && out.includes("How far they got"), "compare table shows both depth numbers")
+ok(out.includes("Time per learner") && out.includes("Finished it") && out.includes("Average length of a play"), "compare table learner-level labels")
+ok(out.includes("<table") && out.includes('scope="row"') && out.includes('scope="col"'), "compare table is a real table")
+ok(out.includes("2h 00m") && out.includes("33%") && out.includes("3m 00s"), "compare table formats values (time, percent, average play)")
 
 out = html(<TrendSection daily={rich.daily} />)
 ok(out.includes("Plays over time") && out.includes("Plays") && out.includes("Learners"), "trend heading and toggles")
@@ -115,16 +112,25 @@ ok(out.includes("Nothing was played in this time period."), "trend empty state")
 ok(pivotDaily(rich.daily, "sessions").length === 2 && pivotDaily(rich.daily, "sessions")[0].video === 2, "pivotDaily")
 ok(shortDay("2026-12-29") === "29 Dec", "shortDay")
 
-out = html(<ConsumptionSection modules={modules} onSelectModule={() => {}} />)
-ok(out.includes("Most and least played"), "consumption heading")
+out = html(<ModulesSection modules={modules} onSelectModule={() => {}} />)
+ok(out.includes(">Modules<") && out.includes("Most played") && out.includes("Least played") && out.includes("Most skipped ahead"), "modules heading and sorts")
 ok(out.includes("Untitled module"), "untitled module fallback")
-ok(out.includes("Tried it") && out.includes("Finished it"), "consumption reach column")
+ok(out.includes("Tried it") && out.includes("Finished it") && out.includes("Actually played") && out.includes("How far they got"), "modules columns")
 ok(out.includes("<button") && out.includes("Fire safety"), "module title is a button")
-ok(html(<ConsumptionSection modules={[]} />).includes("Nothing was played"), "consumption empty state")
-
-out = html(<DurationSection modules={modules} />)
-ok(out.includes("How much people finish") && out.includes("Time per learner") && out.includes("Tried it"), "duration columns")
-ok(html(<DurationSection modules={[]} />).includes("Nothing was played in this time period."), "duration empty state")
+ok(out.includes("Podcast") && out.includes("Explainer video"), "modules show the type of each line")
+ok(html(<ModulesSection modules={[]} />).includes("Nothing was played"), "modules empty state")
+{
+  const lines = buildLines(modules)
+  ok(lines.length === 4, "one line per module and type")
+  const most = sortLines(lines, "most").map((l) => l.plays)
+  ok(most.every((v, i) => i === 0 || most[i - 1] >= v), "sort: most played first")
+  const least = sortLines(lines, "least").map((l) => l.plays)
+  ok(least.every((v, i) => i === 0 || least[i - 1] <= v), "sort: least played first")
+  const gap = sortLines(lines, "skipped").map((l) => l.gap)
+  ok(gap.every((v, i) => i === 0 || gap[i - 1] >= v), "sort: most skipped ahead first")
+  const g = buildLines([{ ...modules[0], podcast: fmt({ avg_progress_pct: 90, avg_watched_pct: 30 }), video: null }])[0]
+  ok(g.gap === 60, "skipped-ahead gap = how far they got minus actually played")
+}
 
 out = html(<UnconsumedSection rows={rich.unconsumed} />)
 ok(out.includes("Not played yet") && out.includes("Unplayed module") && out.includes("Podcast") && out.includes("nobody played it"), "unconsumed section")
@@ -133,6 +139,7 @@ ok(html(<UnconsumedSection rows={[]} />).includes("Every module with a podcast o
 out = html(<LanguageSection rows={rich.languages} />)
 ok(out.includes("Languages") && out.includes("Hindi (Hinglish)"), "language section")
 ok(html(<LanguageSection rows={[]} />).includes("Nothing was played in this time period."), "language empty state")
+ok(groupLanguages(rich.languages)[0].language === "en" && groupLanguages(rich.languages)[0].plays === 20, "languages grouped and busiest first")
 
 out = html(<PeakTimesSection cells={rich.peak_times} weekdayCounts={rich.weekday_counts} timezone="Asia/Kolkata" timezoneLabel="India (IST)" />)
 ok(out.includes("When people listen and watch") && out.includes("India (IST)"), "peak heading has tz")
@@ -258,11 +265,9 @@ ok(hoursSince("2026-12-27T06:00:00Z", NOW) === 48 && staleLabel(50) === "2 days"
 // ---------- plain language: nothing a non-technical manager would not understand ----------
 {
   const everything = [
-    html(<SummarySection data={rich} />),
-    html(<ComparisonCharts data={rich} />),
+    html(<CompareTable data={rich} />),
     html(<TrendSection daily={rich.daily} />),
-    html(<ConsumptionSection modules={modules} onSelectModule={() => {}} />),
-    html(<DurationSection modules={modules} />),
+    html(<ModulesSection modules={modules} onSelectModule={() => {}} />),
     html(<UnconsumedSection rows={rich.unconsumed} />),
     html(<LanguageSection rows={rich.languages} />),
     html(<PeakTimesSection cells={rich.peak_times} weekdayCounts={rich.weekday_counts} timezone="Asia/Kolkata" timezoneLabel="India (IST)" />),
@@ -271,7 +276,7 @@ ok(hoursSince("2026-12-27T06:00:00Z", NOW) === 48 && staleLabel(50) === "2 days"
     html(<FilterBar filters={filters} query={DEFAULT_QUERY} onChange={() => {}} />),
     html(<MeasureNote trackingStartedAt="2026-12-01T00:00:00Z" timezone="Asia/Kolkata" timezoneLabel="India (IST)" excludeInternal />),
     html(<DrilldownBody detail={detail} />),
-    html(<SummarySection data={empty} />),
+    html(<CompareTable data={empty} />),
   ].join("\n")
   const banned: [RegExp, string][] = [
     [/\bsessions?\b/i, "session"], [/drop-off/i, "drop-off"], [/\bReach\b/, "Reach"],
@@ -294,8 +299,8 @@ ok(hoursSince("2026-12-27T06:00:00Z", NOW) === 48 && staleLabel(50) === "2 days"
   ok(html(<MeasureNote timezoneLabel="India (IST)" />).includes("India (IST)"), "guide names the selected time zone")
 
   // every label that has an explanation carries a hover hint
-  ok((html(<SummarySection data={rich} />).match(/aria-label="[^"]{20,}"/g) ?? []).length >= 16, "summary labels carry hover explanations")
-  ok(html(<DurationSection modules={modules} />).includes("skipping ahead") || html(<DurationSection modules={modules} />).includes("Skipping ahead"), "duration headers explain skipping")
+  ok((html(<CompareTable data={rich} />).match(/aria-label="[^"]{20,}"/g) ?? []).length >= 8, "compare table labels carry hover explanations")
+  ok(html(<ModulesSection modules={modules} />).includes("kipping ahead"), "modules table explains skipping ahead")
 
   // friendly names
   ok(languageLabel("hinglish") === "Hindi (Hinglish)" && languageLabel("en") === "English" && languageLabel("zz") === "Zz" && languageLabel("") === "Unknown", "language labels")

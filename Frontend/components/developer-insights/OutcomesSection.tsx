@@ -2,14 +2,13 @@
 
 import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { formatCount, formatPct } from "@/lib/insights-format"
 import { OUTCOME_GROUP_HINTS } from "@/lib/insights-terms"
 import { CsvButton } from "./CsvButton"
+import { Panel, TABLE_WRAP, TD, TH } from "./Panel"
 import type { FormatGroup, OutcomeGroup, OutcomeRow } from "./types"
 
 const PAGE = 15
@@ -23,9 +22,9 @@ const GROUPS: { key: FormatGroup; label: string; hint: string }[] = [
 ]
 
 function GroupCell({ g }: { g: OutcomeGroup }) {
-  if (g.learners === 0) return <TableCell className="border-l text-slate-300">–</TableCell>
+  if (g.learners === 0) return <td className={`${TD} border-l border-slate-100 text-slate-300`}>–</td>
   return (
-    <TableCell className="border-l">
+    <td className={`${TD} border-l border-slate-100`}>
       <div className="text-sm tabular-nums text-slate-900">
         {formatCount(g.learners)} learner{g.learners === 1 ? "" : "s"}
       </div>
@@ -39,7 +38,7 @@ function GroupCell({ g }: { g: OutcomeGroup }) {
         </div>
       )}
       {g.avg_score_pct !== null && <div className="text-xs tabular-nums text-slate-500">average score {formatPct(g.avg_score_pct, 0)}</div>}
-    </TableCell>
+    </td>
   )
 }
 
@@ -65,64 +64,52 @@ export function OutcomesSection({ outcomes }: { outcomes: OutcomeRow[] }) {
   const shown = showAll ? rows : rows.slice(0, PAGE)
 
   return (
-    <section className="space-y-3" aria-labelledby="outcomes-heading">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 id="outcomes-heading" className="text-lg font-semibold text-slate-900">Podcast, video and quiz results</h2>
-          <p className="text-sm text-slate-500">
-            For each module: learners grouped by what they played before their latest quiz attempt, and how each group did on the quiz.
-          </p>
-          <p className="text-sm text-slate-500">
-            A comparison, not proof. Learners choose what to play, so this does not show that one type leads to better scores. Groups with fewer than 10 quiz-takers are marked &ldquo;Small group&rdquo;. &ldquo;Neither&rdquo; means they opened the module but did not play a podcast or video.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
+    <Panel id="outcomes-heading" title="Podcast, video and quiz results"
+      description={'For each module: learners grouped by what they played before their latest quiz attempt, and how each group did on the quiz. A comparison, not proof: learners choose what to play, so this does not show that one type leads to better scores. Groups with fewer than 10 quiz-takers are marked "Small group". "Neither" means they opened the module but did not play a podcast or video.'}
+      actions={
+        <>
+          {hidden > 0 && (
+            <div className="flex items-center gap-2">
+              <Switch id="include-inactive" checked={includeInactive} onCheckedChange={setIncludeInactive} />
+              <Label htmlFor="include-inactive" className="text-[13px] text-slate-600">
+                Also show {hidden} module{hidden === 1 ? "" : "s"} where nobody played a podcast or video
+              </Label>
+            </div>
+          )}
           <CsvButton section="outcomes"
             headers={["Module", ...GROUPS.flatMap((g) => [`${g.label} learners`, `${g.label} quizzed`, `${g.label} passed`, `${g.label} pass rate %`, `${g.label} avg score %`])]}
             rows={rows.map((o) => [o.module_title || "Untitled module", ...GROUPS.flatMap((g) => { const x = o.groups[g.key]; return [x.learners, x.quizzed, x.passed, x.pass_rate, x.avg_score_pct] })])} />
-        {hidden > 0 && (
-          <div className="flex items-center gap-2">
-            <Switch id="include-inactive" checked={includeInactive} onCheckedChange={setIncludeInactive} />
-            <Label htmlFor="include-inactive" className="text-sm text-slate-600">
-              Also show {hidden} module{hidden === 1 ? "" : "s"} where nobody played a podcast or video
-            </Label>
-          </div>
-        )}
-        </div>
-      </div>
-
-      <Card className="border-slate-200">
-        <CardContent className="p-0">
-          {rows.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500">No module had a podcast or video played in this time period.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="min-w-[220px]">Module</TableHead>
-                  {GROUPS.map((g) => (
-                    <TableHead key={g.key} className="border-l min-w-[150px]" title={g.hint}>{g.label}</TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {shown.map((o) => (
-                  <TableRow key={o.processed_module_id}>
-                    <TableCell className="font-medium text-slate-900">{o.module_title || "Untitled module"}</TableCell>
-                    {GROUPS.map((g) => <GroupCell key={g.key} g={o.groups[g.key]} />)}
-                  </TableRow>
+        </>
+      }>
+      {rows.length === 0 ? (
+        <p className="py-4 text-sm text-slate-500">No module had a podcast or video played in this time period.</p>
+      ) : (
+        <div className={TABLE_WRAP}>
+          <table className="w-full">
+            <thead>
+              <tr>
+                <th scope="col" className={`${TH} min-w-[200px]`}>Module</th>
+                {GROUPS.map((g) => (
+                  <th key={g.key} scope="col" className={`${TH} min-w-[150px] border-l border-slate-100`} title={g.hint}>{g.label}</th>
                 ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((o) => (
+                <tr key={o.processed_module_id} className="border-t border-slate-100">
+                  <th scope="row" className={`${TD} text-left font-medium`}>{o.module_title || "Untitled module"}</th>
+                  {GROUPS.map((g) => <GroupCell key={g.key} g={o.groups[g.key]} />)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {rows.length > PAGE && (
-        <Button variant="ghost" size="sm" onClick={() => setShowAll((v) => !v)}>
+        <Button variant="ghost" size="sm" className="mt-3" onClick={() => setShowAll((v) => !v)}>
           {showAll ? "Show fewer" : `Show all ${rows.length} modules`}
         </Button>
       )}
-    </section>
+    </Panel>
   )
 }

@@ -3,6 +3,8 @@ import { formatDateTz } from "@/lib/insights-format"
 import { TERMS } from "@/lib/insights-terms"
 
 interface Props {
+  /** Anchor id so a link elsewhere on the page can open the guide. */
+  id?: string
   /** When recording began (ISO). Shown in the "good to know" list when known. */
   trackingStartedAt?: string | null
   /** Name of the time zone currently selected, e.g. "India (IST)". */
@@ -31,9 +33,9 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   )
 }
 
-export function MeasureNote({ trackingStartedAt, timezoneLabel, timezone, excludeInternal = true }: Props) {
+export function MeasureNote({ id, trackingStartedAt, timezoneLabel, timezone, excludeInternal = true }: Props) {
   return (
-    <details className="group rounded-xl border border-slate-200 bg-white text-sm text-slate-600">
+    <details id={id} className="group rounded-2xl border border-slate-200 bg-white text-sm text-slate-600 scroll-mt-4">
       <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
         <HelpCircle className="h-5 w-5 shrink-0 text-indigo-500" aria-hidden="true" />
         <span className="flex-1">
