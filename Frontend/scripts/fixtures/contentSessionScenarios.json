@@ -1,0 +1,587 @@
+[
+ {
+  "name": "normal 1x listen",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 6000,
+    "pos": 6,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 7000,
+    "pos": 7,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 8000,
+    "pos": 8,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 9000,
+    "pos": 9,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 10000,
+    "pos": 10,
+    "dur": 60,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 10,
+   "max_position_seconds": 10,
+   "reached_end": false,
+   "content_duration_seconds": 60
+  }
+ },
+ {
+  "name": "pause and resume (paused time and resume tick not counted)",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 6000,
+    "pos": 5,
+    "dur": 60,
+    "playing": false
+   },
+   {
+    "t_ms": 7000,
+    "pos": 5,
+    "dur": 60,
+    "playing": false
+   },
+   {
+    "t_ms": 20000,
+    "pos": 5,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 21000,
+    "pos": 6,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 22000,
+    "pos": 7,
+    "dur": 60,
+    "playing": true
+   },
+   {
+    "t_ms": 23000,
+    "pos": 8,
+    "dur": 60,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 8,
+   "max_position_seconds": 8,
+   "reached_end": false,
+   "content_duration_seconds": 60
+  }
+ },
+ {
+  "name": "forward 10s skip is not counted",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 6000,
+    "pos": 15,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 7000,
+    "pos": 16,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 8000,
+    "pos": 17,
+    "dur": 100,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 7,
+   "max_position_seconds": 17,
+   "reached_end": false,
+   "content_duration_seconds": 100
+  }
+ },
+ {
+  "name": "small 2s skip at 1x is not counted (allowance 1.75)",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 5,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 6,
+    "dur": 100,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 4,
+   "max_position_seconds": 6,
+   "reached_end": false,
+   "content_duration_seconds": 100
+  }
+ },
+ {
+  "name": "2x playback is counted",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   },
+   {
+    "t_ms": 1000,
+    "pos": 2,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   },
+   {
+    "t_ms": 2000,
+    "pos": 4,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   },
+   {
+    "t_ms": 3000,
+    "pos": 6,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   },
+   {
+    "t_ms": 4000,
+    "pos": 8,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   },
+   {
+    "t_ms": 5000,
+    "pos": 10,
+    "dur": 100,
+    "playing": true,
+    "rate": 2
+   }
+  ],
+  "expected": {
+   "watched_seconds": 10,
+   "max_position_seconds": 10,
+   "reached_end": false,
+   "content_duration_seconds": 100
+  }
+ },
+ {
+  "name": "rewind then replay counts replayed time again",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 6000,
+    "pos": 6,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 7000,
+    "pos": 7,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 8000,
+    "pos": 8,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 9000,
+    "pos": 9,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 10000,
+    "pos": 10,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 11000,
+    "pos": 5,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 12000,
+    "pos": 6,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 13000,
+    "pos": 7,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 14000,
+    "pos": 8,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 15000,
+    "pos": 9,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 16000,
+    "pos": 10,
+    "dur": 100,
+    "playing": true
+   },
+   {
+    "t_ms": 17000,
+    "pos": 11,
+    "dur": 100,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 16,
+   "max_position_seconds": 11,
+   "reached_end": false,
+   "content_duration_seconds": 100
+  }
+ },
+ {
+  "name": "end reached after 60% real play",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 6000,
+    "pos": 6,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 7000,
+    "pos": 10,
+    "dur": 10,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 6,
+   "max_position_seconds": 10,
+   "reached_end": true,
+   "content_duration_seconds": 10
+  }
+ },
+ {
+  "name": "jump to end after 20% real play is not completion",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 10,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 10,
+    "dur": 10,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 2,
+   "max_position_seconds": 10,
+   "reached_end": false,
+   "content_duration_seconds": 10
+  }
+ },
+ {
+  "name": "unknown duration (0)",
+  "ticks": [
+   {
+    "t_ms": 0,
+    "pos": 0,
+    "dur": 0,
+    "playing": true
+   },
+   {
+    "t_ms": 1000,
+    "pos": 1,
+    "dur": 0,
+    "playing": true
+   },
+   {
+    "t_ms": 2000,
+    "pos": 2,
+    "dur": 0,
+    "playing": true
+   },
+   {
+    "t_ms": 3000,
+    "pos": 3,
+    "dur": 0,
+    "playing": true
+   },
+   {
+    "t_ms": 4000,
+    "pos": 4,
+    "dur": 0,
+    "playing": true
+   },
+   {
+    "t_ms": 5000,
+    "pos": 5,
+    "dur": 0,
+    "playing": true
+   }
+  ],
+  "expected": {
+   "watched_seconds": 5,
+   "max_position_seconds": 5,
+   "reached_end": false,
+   "content_duration_seconds": 0
+  }
+ }
+]

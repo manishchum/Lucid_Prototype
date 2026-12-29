@@ -1,0 +1,9 @@
+<svg version="1.2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 1024" width="768" height="1024">
+	<style>
+		.s0 { fill: #6d28d9 } 
+		.s1 { fill: #cbdbf5 } 
+	</style>
+	<path id="Shape 1" class="s0" d="m256 0h512v512h-256v-256h-256z"/>
+	<path id="Shape 1" class="s0" d="m0 256v512h512v-256h-256v-256z"/>
+	<path id="Shape 2" class="s1" d="m512 768h256v256h-256z"/>
+</svg>

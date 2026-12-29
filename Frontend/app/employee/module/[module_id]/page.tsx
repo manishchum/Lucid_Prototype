@@ -22,6 +22,7 @@ import { fetchWithAuth } from "@/lib/fetch-with-auth";
 import { MediaAwareHtml } from '@/lib/module-media-embeds';
 import { LoadingProgress } from '@/components/LoadingProgress';
 import { useRealProgress } from '@/hooks/useRealProgress';
+import { useContentTracking } from '@/hooks/use-content-tracking';
 
 const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL;
 const SECTION_TRANSLATION_CACHE_STORAGE_KEY = "lucid_module_section_translation_cache";
@@ -1479,6 +1480,8 @@ function ContentTransformer({
   const [infographicData, setInfographicData] = useState<any | null>(null);
   const [infographicLoading, setInfographicLoading] = useState(false);
   const [videoLanguage, setVideoLanguage] = useState<AudioVideoLanguage>('en');
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  useContentTracking(videoEl, 'video', module?.processed_module_id, videoLanguage);
 
   useEffect(() => {
     if (!videoDropdownLanguages.length) return;
@@ -2013,6 +2016,7 @@ function ContentTransformer({
                     processedModuleId={module.processed_module_id}
                     moduleId={module.original_module_id}
                     audioUrl={module?.[getLocalizedFieldName(language, 'audio')]}
+                    language={language}
                     onTimeUpdate={(current, duration, playbackRate) => handleTimeUpdate(current, duration, playbackRate)}
                     onPlayExtra={handleResetTranscript}
                     className="w-full"
@@ -2172,7 +2176,7 @@ function ContentTransformer({
                   })}
                 </select>
               </div>
-              <video id="module-video" controls className="w-full rounded-lg">
+              <video id="module-video" ref={setVideoEl} controls className="w-full rounded-lg">
                 {module?.[getLocalizedFieldName(videoLanguage, 'video')] ? (
                   <source
                     src={module?.[getLocalizedFieldName(videoLanguage, 'video')]}
