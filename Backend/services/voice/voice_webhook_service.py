@@ -59,6 +59,7 @@ def verify_sarvam_signature(
         return False, None, "Sarvam-Timestamp expired or outside 5-minute replay window"
 
     delivery_dt = datetime.fromtimestamp(ts_int, tz=timezone.utc)
+    presented_sig = str(signature_header).strip()
     expected_digest = hmac.new(
         signing_secret.strip().encode("utf-8"),
         ts_str.encode("utf-8") + b"." + raw_body,
@@ -66,10 +67,17 @@ def verify_sarvam_signature(
     ).hexdigest()
     expected_signature = f"sha256={expected_digest}"
 
-    if not hmac.compare_digest(expected_signature, str(signature_header).strip()):
-        return False, delivery_dt, "Invalid Sarvam-Signature"
+    if hmac.compare_digest(expected_signature, presented_sig):
+        return True, delivery_dt, None
 
-    return True, delivery_dt, None
+    logger.warning(
+        "Sarvam signature mismatch: header=%s received_prefix=%s computed_prefix=%s body_bytes=%d",
+        "Sarvam-Signature",
+        presented_sig[:12],
+        expected_signature[:12],
+        len(raw_body),
+    )
+    return False, delivery_dt, "Invalid Sarvam-Signature"
 
 
 def _extract_bearer_token(auth_header: Optional[str]) -> Optional[str]:
@@ -140,7 +148,7 @@ class VoiceWebhookService:
                 lower_headers.get("x-webhook-token") or ""
             ).strip()
             if not presented or not hmac.compare_digest(presented, expected_token):
-                logger.warning("Sarvam webhook bearer authentication failed (legacy_bearer mode)")
+                logger.warning("Voice webhook bearer authentication failed (legacy_bearer mode)")
                 raise HTTPException(status_code=401, detail="Invalid webhook bearer token")
             return False, None
 
@@ -158,13 +166,13 @@ class VoiceWebhookService:
             signing_secret=signing_secret,
         )
         if not ok:
-            logger.warning("Sarvam webhook signature verification failed: %s", err_msg)
+            logger.warning("Voice webhook signature verification failed: %s", err_msg)
             raise HTTPException(status_code=401, detail=err_msg or "Invalid webhook signature")
 
         if auth_token:
             presented_bearer = _extract_bearer_token(lower_headers.get("authorization"))
             if not presented_bearer or not hmac.compare_digest(presented_bearer, auth_token):
-                logger.warning("Sarvam webhook bearer token check failed after valid HMAC")
+                logger.warning("Voice webhook bearer token check failed after valid HMAC")
                 raise HTTPException(status_code=401, detail="Invalid webhook authorization header")
 
         return True, delivery_dt

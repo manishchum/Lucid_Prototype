@@ -63,6 +63,8 @@ export interface ExcelValidPreviewRecord {
 export interface ExcelValidatedRow {
   row_number: number;
   employee_id: string | null;
+  user_name?: string | null;
+  phone_number?: string | null;
   name: string | null;
   masked_phone: string | null;
   phone_valid: boolean;
@@ -271,8 +273,11 @@ export async function revalidateVoiceSurveyExcelRow(payload: {
   batch_id?: string;
   row_number: number;
   employee_id: string | null;
+  user_name?: string | null;
+  phone_number?: string | null;
   excel_variables: Record<string, string | number | boolean>;
   existing_valid_employee_ids: string[];
+  existing_valid_phones?: string[];
 }): Promise<ExcelValidatedRow> {
   const res = await fetchWithAuth(`${API_BASE}/api/voice-surveys/execute-excel/revalidate`, {
     method: 'POST',
@@ -292,6 +297,8 @@ export async function submitVoiceSurveyExcelRows(payload: {
   rows: Array<{
     row_number: number;
     employee_id: string | null;
+    user_name?: string | null;
+    phone_number?: string | null;
     excel_variables: Record<string, string | number | boolean>;
   }>;
 }): Promise<SurveyExecuteResponse> {

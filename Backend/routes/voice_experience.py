@@ -33,11 +33,11 @@ async def require_voice_agent_or_developer(
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
     company_id: str = Depends(get_effective_company_id),
 ) -> Tuple[str, str, bool]:
-    """Allow developers regardless of company addon; enforce 'voice_agent' addon for normal users."""
+    """Allow developers/super_admins regardless of company addon; enforce 'voice_agent' addon for normal users."""
     user_id = str(auth_ctx.user_id)
     is_dev = await check_user_permission(user_id, "developer")
-    if is_dev:
-        return company_id, user_id, True
+    if is_dev or await check_user_permission(user_id, "super_admin"):
+        return company_id, user_id, is_dev
     await _addon_dep(company_id=company_id)
     return company_id, user_id, False
 
@@ -140,11 +140,12 @@ async def get_voice_agent_scenario(
 ) -> VoiceScenarioRecord:
     """Get the stored scenario, simulation rules, and evaluation criteria for a campaign."""
     eff_company_id, user_id, is_dev = ctx
+    is_dev_or_sa = is_dev or await check_user_permission(user_id, "super_admin")
     return VoiceExperienceService().get_campaign_scenario(
         company_id=eff_company_id,
         user_id=user_id,
         campaign_id=campaign_id,
-        is_developer=is_dev,
+        is_developer=is_dev_or_sa,
     )
 
 
@@ -163,6 +164,18 @@ async def upsert_voice_agent_scenario(
         user_id=user_id,
         req=payload,
     )
+
+
+@router.delete("/campaigns/{campaign_id}/scenario")
+async def delete_voice_agent_scenario(
+    campaign_id: str,
+    ctx: Tuple[str, str, bool] = Depends(require_voice_agent_or_developer),
+) -> Dict[str, Any]:
+    """Delete the stored scenario, simulation rules, and criteria for a campaign (developer only)."""
+    _eff_company_id, _user_id, is_dev = ctx
+    if not is_dev:
+        raise HTTPException(status_code=403, detail="Developer privileges required to delete scenarios.")
+    return VoiceExperienceService().delete_campaign_scenario(campaign_id=campaign_id)
 
 
 @router.post("/campaigns/{campaign_id}/call", response_model=PracticeCallStartResponse)

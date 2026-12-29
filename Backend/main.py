@@ -264,6 +264,9 @@ async def health_check():
 async def startup_event():
     import threading
 
+    _sarvam_secret = os.getenv("SARVAM_WEBHOOK_SIGNING_SECRET") or ""
+    print(f"[Startup] SARVAM_WEBHOOK_SIGNING_SECRET configured (len={len(_sarvam_secret)})")
+
     def _background_loader():
         try:
             print("[Startup] Starting AI models download/load in the background...")

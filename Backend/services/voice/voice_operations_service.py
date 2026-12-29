@@ -433,6 +433,13 @@ class VoiceOperationsService:
             for it in items
             if isinstance(it, dict) and it.get("attempt_id")
         ]
+        user_identifiers = list(
+            dict.fromkeys(
+                str(it.get("user_identifier") or "").strip()
+                for it in items
+                if isinstance(it, dict) and str(it.get("user_identifier") or "").strip().startswith("lucid-call-")
+            )
+        )
         # Also match historical rows where sanitize_webhook_payload redacted YYYYMMDD prefix in interaction_id
         redacted_iids = [
             f"[REDACTED_PHONE]/{iid.split('/', 1)[1]}"
@@ -441,7 +448,7 @@ class VoiceOperationsService:
         ]
         lookup_iids = list(dict.fromkeys(interaction_ids + redacted_iids))
         executions_by_iid: Dict[str, Dict[str, Any]] = {}
-        if lookup_iids or attempt_ids:
+        if lookup_iids or attempt_ids or user_identifiers:
             try:
                 ex_rows: List[Dict[str, Any]] = []
                 if lookup_iids:
@@ -464,7 +471,7 @@ class VoiceOperationsService:
                     ex_rows.extend(
                         supabase_admin.table("voiceagent_call_executions")
                         .select(
-                            "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
+                            "id, company_id, interaction_id, attempt_id, user_identifier, sarvam_campaign_id, "
                             "employee_user_id, department_id, initiated_by_user_id, "
                             "completion_status, connectivity_status, executed_at, created_at, "
                             "duration_seconds, recipient_name, recipient_phone, "
@@ -476,21 +483,45 @@ class VoiceOperationsService:
                         .data
                         or []
                     )
-                # Index by exact interaction_id, real interaction_id for [REDACTED_PHONE]/suffix, and attempt_id
+                if user_identifiers:
+                    ex_rows.extend(
+                        supabase_admin.table("voiceagent_call_executions")
+                        .select(
+                            "id, company_id, interaction_id, attempt_id, user_identifier, sarvam_campaign_id, "
+                            "employee_user_id, department_id, initiated_by_user_id, "
+                            "completion_status, connectivity_status, executed_at, created_at, "
+                            "duration_seconds, recipient_name, recipient_phone, "
+                            "final_agent_variables, output_agent_variables"
+                        )
+                        .eq("company_id", company_id)
+                        .in_("user_identifier", user_identifiers)
+                        .execute()
+                        .data
+                        or []
+                    )
+                # Index by exact interaction_id, real interaction_id for [REDACTED_PHONE]/suffix, attempt_id, and user_identifier
                 iid_by_suffix = {iid.split("/", 1)[1]: iid for iid in interaction_ids if "/" in iid}
                 iid_by_attempt = {
                     str(it.get("attempt_id") or "").strip(): str(it.get("interaction_id") or it.get("id") or "").strip()
                     for it in items
                     if isinstance(it, dict) and it.get("attempt_id") and (it.get("interaction_id") or it.get("id"))
                 }
+                iid_by_ident = {
+                    str(it.get("user_identifier") or "").strip(): str(it.get("interaction_id") or it.get("id") or "").strip()
+                    for it in items
+                    if isinstance(it, dict) and it.get("user_identifier") and (it.get("interaction_id") or it.get("id"))
+                }
                 for ex in ex_rows:
                     raw_iid = str(ex.get("interaction_id") or "").strip()
                     att_id = str(ex.get("attempt_id") or "").strip()
+                    u_ident = str(ex.get("user_identifier") or "").strip()
                     canonical_iid = raw_iid
                     if raw_iid.startswith("[REDACTED_PHONE]/") and raw_iid.split("/", 1)[1] in iid_by_suffix:
                         canonical_iid = iid_by_suffix[raw_iid.split("/", 1)[1]]
                     elif att_id and att_id in iid_by_attempt:
                         canonical_iid = iid_by_attempt[att_id]
+                    elif u_ident and u_ident in iid_by_ident:
+                        canonical_iid = iid_by_ident[u_ident]
                     if not canonical_iid or canonical_iid in executions_by_iid:
                         continue
                     summary, outcome, evaluation = _extract_summary_fields(ex)
