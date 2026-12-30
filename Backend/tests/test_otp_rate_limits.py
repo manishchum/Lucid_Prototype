@@ -74,7 +74,7 @@ def test_caller_ip_cannot_be_chosen_by_the_caller(headers, expected):
 def test_ip_limits():
     limits = redis_limiter.LIMITS
     assert (limits["auth-send-otp"]["limit"], limits["auth-send-otp"]["window"]) == (30, 60)
-    assert (limits["auth-send-otp-hourly"]["limit"], limits["auth-send-otp-hourly"]["window"]) == (200, 3600)
+    assert (limits["auth-send-otp-window"]["limit"], limits["auth-send-otp-window"]["window"]) == (100, 1800)
     assert limits["auth-verify-otp"]["limit"] == 60
     assert limits["auth-send-otp-global"]["limit"] == 60
 
@@ -102,9 +102,9 @@ def _review_env(monkeypatch):
     monkeypatch.setenv("APPLE_REVIEW_OTP", "123456")
 
 
-def test_review_number_locks_after_10_wrong_guesses(redis, monkeypatch):
+def test_review_number_locks_after_5_wrong_guesses(redis, monkeypatch):
     _review_env(monkeypatch)
-    for _ in range(10):
+    for _ in range(5):
         assert otp_service.verify_apple_review_otp(REVIEW, "000000") == (False, "INVALID_CODE")
     assert otp_service.verify_apple_review_otp(REVIEW, "123456") == (False, "MAX_ATTEMPTS_EXCEEDED")
 
@@ -151,7 +151,7 @@ OTHER_CALLER = "203.0.113.99"
 
 
 def _send_from(redis, ip):
-    """One OTP request for NUMBER from `ip`, past the 30s cooldown and the hourly limit."""
+    """One OTP request for NUMBER from `ip`, past the 30s cooldown and the 30-minute limit."""
     redis.delete(f"otp_cooldown:{NUMBER}")
     redis.delete(f"otp_hourly:{NUMBER}")
     row = {"user_id": "u", "is_active": True, "company_id": "c", "company": {"is_company_active": True}}

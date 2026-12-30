@@ -49,9 +49,9 @@ LIMITS = {
         "limit": 30,
         "window": 60,          # per IP: an office or team shares one address
     },
-    "auth-send-otp-hourly": {
-        "limit": 200,
-        "window": 3600,        # per IP
+    "auth-send-otp-window": {
+        "limit": 100,
+        "window": 1800,        # per IP
     },
     "auth-send-otp-global": {
         "limit": 60,
