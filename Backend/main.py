@@ -72,6 +72,7 @@ from routes.voice_experience import router as voice_experience_router, webhook_r
 from routes.voice_access import router as voice_access_router
 from routes.voice_surveys import router as voice_surveys_router
 from routes.voice_reports import router as voice_reports_router
+from routes.voice_evaluations import router as voice_evaluations_router
 from roleplay.route import router as roleplay_router, ws_router as roleplay_ws_router
 
 # Import user routes
@@ -474,6 +475,7 @@ app.include_router(voice_webhook_router)
 app.include_router(voice_access_router)
 app.include_router(voice_surveys_router)
 app.include_router(voice_reports_router)
+app.include_router(voice_evaluations_router)
 
 from interactive_video.route import router as interactive_video_router
 app.include_router(interactive_video_router)

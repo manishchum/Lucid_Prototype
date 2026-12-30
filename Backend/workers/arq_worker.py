@@ -1043,6 +1043,14 @@ async def process_voiceagent_webhook_event(ctx: Dict[str, Any], event_id: str) -
     return await VoiceWebhookService().process_webhook_event(event_id)
 
 
+async def run_voice_evaluation_job(ctx: Dict[str, Any], job_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """ARQ task: run asynchronous DeepEval voice call evaluation."""
+    from routes.voice_evaluations import _run_eval_background
+
+    await _run_eval_background(job_payload)
+    return {"ok": True, "run_id": job_payload.get("run_id")}
+
+
 class WorkerSettings:
     """
     ARQ Distributed Worker Settings for Redis.
@@ -1098,6 +1106,7 @@ class WorkerSettings:
         run_expired_role_sweep,
         run_coach_document_ingestion_task,
         process_voiceagent_webhook_event,
+        run_voice_evaluation_job,
     ]
 
     on_startup = arq_startup

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -637,5 +638,32 @@ class VoiceWebhookService:
                 **update_fields,
             }
             supabase_admin.table("voiceagent_call_executions").insert(insert_retry_row).execute()
+
+        # Auto-evaluate completed calls in the background and alert on critical violations
+        auto_eval_enabled = os.getenv("EVAL_AUTO_EVALUATE_WEBHOOK", "true").strip().lower() != "false"
+        if auto_eval_enabled and interaction_id and payload.get("interaction_transcript"):
+            async def _auto_eval_bg() -> None:
+                try:
+                    from evaluations.alerts import send_critical_guardrail_alert
+                    from evaluations.services.evaluation_service import EvaluationService
+
+                    eval_res = await EvaluationService().evaluate_interaction(
+                        interaction_id=str(interaction_id),
+                        app_id=str(app_id) if app_id else None,
+                        company_id=company_id,
+                    )
+                    if eval_res:
+                        await send_critical_guardrail_alert(eval_res)
+                except Exception as eval_exc:
+                    logger.warning(
+                        "Background auto-evaluation failed for interaction_id=%s: %s",
+                        interaction_id,
+                        eval_exc,
+                    )
+
+            try:
+                asyncio.create_task(_auto_eval_bg())
+            except RuntimeError:
+                pass
 
         return {"matched": True, "company_id": company_id, "execution_id": target_exec_id}

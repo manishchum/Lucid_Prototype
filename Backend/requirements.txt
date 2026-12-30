@@ -40,4 +40,5 @@ langchain-core
 langchain-openai
 mcp
 fastmcp
+deepeval==4.3.7
 
