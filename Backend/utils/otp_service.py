@@ -3,6 +3,7 @@ import os
 import secrets
 import hmac
 import logging
+from datetime import datetime, timezone
 import httpx
 from typing import Tuple, Optional, Any
 from utils.redis_client import redis_client
@@ -13,8 +14,13 @@ logger = logging.getLogger("lucid.otp_service")
 OTP_TTL_SECONDS = 300            # 5 minutes validity
 COOLDOWN_TTL_SECONDS = 30        # 30 seconds resend cooldown
 MAX_VERIFY_ATTEMPTS = 5          # Max 5 wrong guesses before OTP burn
-HOURLY_RESEND_LIMIT = 5          # Max 5 OTP requests per hour per number
-HOURLY_TTL_SECONDS = 3600        # 1 hour limit window
+WINDOW_RESEND_LIMIT = 5          # Max 5 OTP requests per window per number
+RESEND_WINDOW_SECONDS = 1800     # 30 minute limit window
+DAILY_RESEND_LIMIT = 15          # Max 15 OTP requests per day per number
+DAILY_TTL_SECONDS = 86400
+DAILY_PER_IP_LIMIT = 10          # Per number from one IP, so a single source cannot use up the daily 15
+DAILY_SMS_ALERT = 500            # Log an error when this many codes are sent in one day
+REVIEW_MAX_WRONG_PER_WINDOW = 5  # The review number has a fixed code, so guesses must be capped
 
 
 def normalize_phone_number(raw_phone: str) -> str:
@@ -41,6 +47,51 @@ def normalize_phone_number(raw_phone: str) -> str:
     return f"+91{digits}"
 
 
+def _get_apple_review_config() -> Tuple[bool, str, str]:
+    enabled = os.getenv("APPLE_REVIEW_MODE", "").strip().lower() == "true"
+    phone = normalize_phone_number(os.getenv("APPLE_REVIEW_PHONE", ""))
+    otp = os.getenv("APPLE_REVIEW_OTP", "").strip()
+    return enabled and bool(phone) and bool(otp), phone, otp
+
+
+def is_apple_review_phone(phone: str) -> bool:
+    """
+    Returns True only when APPLE_REVIEW_MODE=true, APPLE_REVIEW_PHONE and APPLE_REVIEW_OTP
+    are configured, and the normalized phone matches APPLE_REVIEW_PHONE.
+    """
+    enabled, review_phone, _ = _get_apple_review_config()
+    if not enabled:
+        return False
+    return normalize_phone_number(phone) == review_phone
+
+
+def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
+    """
+    Constant-time verification against APPLE_REVIEW_OTP for the configured review phone.
+    """
+    enabled, review_phone, review_otp = _get_apple_review_config()
+    if not enabled or normalize_phone_number(phone) != review_phone:
+        return False, "REVIEW_MODE_DISABLED"
+    wrong_key = f"otp_review_wrong:{review_phone}"
+    try:
+        if int(redis_client.get(wrong_key) or 0) >= REVIEW_MAX_WRONG_PER_WINDOW:
+            return False, "MAX_ATTEMPTS_EXCEEDED"
+    except Exception as e:
+        logger.error(f"Error checking review OTP attempts: {e}")
+        return False, "VERIFICATION_ERROR"
+
+    user_code = str(code or "").strip()
+    if hmac.compare_digest(review_otp.encode("utf-8"), user_code.encode("utf-8")):
+        return True, "SUCCESS"
+
+    try:
+        if redis_client.incr(wrong_key) == 1:
+            redis_client.expire(wrong_key, RESEND_WINDOW_SECONDS)
+    except Exception as e:
+        logger.error(f"Error counting review OTP attempts: {e}")
+    return False, "INVALID_CODE"
+
+
 def check_resend_cooldown(phone: str) -> Tuple[bool, int]:
     """
     Checks if a 30-second resend cooldown is active for the given phone number.
@@ -58,9 +109,9 @@ def check_resend_cooldown(phone: str) -> Tuple[bool, int]:
     return False, 0
 
 
-def check_hourly_limit(phone: str) -> Tuple[bool, int]:
+def check_window_limit(phone: str) -> Tuple[bool, int]:
     """
-    Enforces hourly OTP resend limits (max 5 per hour).
+    Enforces the OTP resend limit (max 5 per 30 minutes).
     Returns (is_limit_exceeded, remaining_seconds_until_reset).
     """
     normalized_phone = normalize_phone_number(phone)
@@ -68,18 +119,88 @@ def check_hourly_limit(phone: str) -> Tuple[bool, int]:
     hourly_key = f"otp_hourly:{normalized_phone}"
     try:
         current_count = redis_client.get(hourly_key)
-        if current_count and int(current_count) >= HOURLY_RESEND_LIMIT:
+        if current_count and int(current_count) >= WINDOW_RESEND_LIMIT:
             ttl = redis_client.ttl(hourly_key)
             return True, max(ttl, 1)
     except Exception as e:
-        logger.warning(f"Error checking OTP hourly limit for {masked_phone}: {e}")
+        logger.warning(f"Error checking OTP resend limit for {masked_phone}: {e}")
     return False, 0
+
+
+def check_daily_limit(phone: str) -> Tuple[bool, int]:
+    """
+    Enforces the per-number daily OTP limit.
+    Returns (is_limit_exceeded, remaining_seconds_until_reset).
+    """
+    normalized_phone = normalize_phone_number(phone)
+    daily_key = f"otp_daily:{normalized_phone}"
+    try:
+        current_count = redis_client.get(daily_key)
+        if current_count and int(current_count) >= DAILY_RESEND_LIMIT:
+            return True, max(redis_client.ttl(daily_key), 1)
+    except Exception as e:
+        logger.warning(f"Error checking OTP daily limit for {mask_phone_number(normalized_phone)}: {e}")
+    return False, 0
+
+
+def _ip_daily_key(phone: str, client_ip: str) -> str:
+    return f"otp_ip_daily:{client_ip}:{normalize_phone_number(phone)}"
+
+
+def check_ip_daily_limit(phone: str, client_ip: str) -> Tuple[bool, int]:
+    """
+    Enforces the daily limit for one number from one IP.
+    Returns (is_limit_exceeded, remaining_seconds_until_reset).
+    """
+    key = _ip_daily_key(phone, client_ip)
+    try:
+        current_count = redis_client.get(key)
+        if current_count and int(current_count) >= DAILY_PER_IP_LIMIT:
+            return True, max(redis_client.ttl(key), 1)
+    except Exception as e:
+        logger.warning(f"Error checking OTP per-IP daily limit: {e}")
+    return False, 0
+
+
+def count_ip_daily(phone: str, client_ip: str) -> None:
+    key = _ip_daily_key(phone, client_ip)
+    try:
+        if redis_client.incr(key) == 1:
+            redis_client.expire(key, DAILY_TTL_SECONDS)
+    except Exception as e:
+        logger.warning(f"Error counting OTP per-IP daily volume: {e}")
+
+
+def reset_daily_counts(phone: str, client_ip: str) -> None:
+    """After a successful login: the owner starts the day fresh. Other IPs keep their own counts."""
+    try:
+        redis_client.delete(f"otp_daily:{normalize_phone_number(phone)}")
+        redis_client.delete(_ip_daily_key(phone, client_ip))
+    except Exception as e:
+        logger.warning(f"Error resetting OTP daily counts: {e}")
+
+
+def _count_daily_sms(phone: str) -> None:
+    """Per-number daily count, plus one alert when total volume for the day is unusually high."""
+    try:
+        daily_key = f"otp_daily:{phone}"
+        if redis_client.incr(daily_key) == 1:
+            redis_client.expire(daily_key, DAILY_TTL_SECONDS)
+
+        total_key = f"otp_sms_total:{datetime.now(timezone.utc).date().isoformat()}"
+        total = redis_client.incr(total_key)
+        if total == 1:
+            redis_client.expire(total_key, DAILY_TTL_SECONDS * 2)
+        if total == DAILY_SMS_ALERT:
+            logger.error(f"[SMS OTP] ALERT: {DAILY_SMS_ALERT} codes sent today. Check for abuse.")
+    except Exception as e:
+        logger.warning(f"Error counting daily OTP volume: {e}")
 
 
 def generate_and_store_otp(phone: str) -> str:
     """
     Generates a cryptographically secure 6-digit numeric OTP and stores it in Redis with 5-min TTL.
-    Also tracks 30s resend cooldown, 1-hr rate limit, and resets attempt counter.
+    Also tracks 30s resend cooldown, 30-minute rate limit, and resets attempt counter.
     """
     normalized_phone = normalize_phone_number(phone)
     masked_phone = mask_phone_number(normalized_phone)
@@ -97,12 +218,13 @@ def generate_and_store_otp(phone: str) -> str:
         redis_client.setex(cooldown_key, COOLDOWN_TTL_SECONDS, "active")
         redis_client.delete(attempts_key)
 
-        # Track hourly requests count
+        # Track requests in the current window
         if not redis_client.exists(hourly_key):
-            redis_client.setex(hourly_key, HOURLY_TTL_SECONDS, 1)
+            redis_client.setex(hourly_key, RESEND_WINDOW_SECONDS, 1)
         else:
             redis_client.incr(hourly_key)
 
+        _count_daily_sms(normalized_phone)
         logger.info(f"Generated secure OTP for {masked_phone}")
     except Exception as e:
         logger.error(f"Failed to store OTP in Redis for {masked_phone}: {e}")

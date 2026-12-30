@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.voice.voice_access_service import (
     CampaignCompaniesAllocationRequest,
@@ -16,6 +16,7 @@ from services.voice.voice_access_service import (
 )
 from utils.auth import (
     RequestAuth,
+    get_effective_company_id,
     get_request_auth_required,
     require_company_admin,
 )
@@ -37,6 +38,54 @@ async def _require_workfloww_admin(
             detail="Forbidden: Workfloww developer privileges required.",
         )
     return auth_ctx
+
+
+@router.get("/assigned-campaigns", response_model=List[GlobalCatalogCampaignItem])
+async def list_assigned_campaigns_for_role(
+    company_id: Optional[str] = Query(default=None),
+    eff_company_id: str = Depends(get_effective_company_id),
+    auth_ctx: RequestAuth = Depends(get_request_auth_required),
+) -> List[GlobalCatalogCampaignItem]:
+    """List campaigns assigned via voice_agent_access for Manager/Admin (own company) or Super Admin/Developer."""
+    from datetime import datetime, timezone
+    from utils.supabase_client import supabase_admin
+
+    user_id = str(auth_ctx.user_id)
+    is_dev = await check_user_permission(user_id, "developer")
+    is_sa = is_dev or await check_user_permission(user_id, "super_admin")
+
+    if not is_sa:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        allowed = False
+        resp = (
+            supabase_admin.table("user_role_assignments")
+            .select("scope_type, scope_id, is_active, expires_at, role:roles(name)")
+            .eq("user_id", user_id)
+            .execute()
+        )
+        for row in resp.data or []:
+            if row.get("is_active") is False:
+                continue
+            exp = row.get("expires_at")
+            if exp and str(exp) <= now_iso:
+                continue
+            role_node = row.get("role") or {}
+            if isinstance(role_node, list) and role_node:
+                role_node = role_node[0]
+            rname = str((role_node or {}).get("name") or "").strip().upper()
+            stype = str(row.get("scope_type") or "").strip().upper()
+            sid = str(row.get("scope_id") or "").strip()
+            if stype == "COMPANY" and sid == eff_company_id and rname in ("SUPER_ADMIN", "ADMIN", "MANAGER", "DEVELOPER"):
+                allowed = True
+                break
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Forbidden: Admin, Manager, or Developer privileges required.")
+
+    return VoiceAccessService().list_assigned_campaigns(
+        company_id=eff_company_id,
+        is_super_admin_or_dev=is_sa,
+        filter_company_id=company_id,
+    )
 
 
 @router.get("/global/campaigns", response_model=List[GlobalCatalogCampaignItem])

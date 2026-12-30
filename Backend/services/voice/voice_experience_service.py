@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -62,6 +62,7 @@ class VoiceExperienceCampaignCard(BaseModel):
     agent_role: Optional[str] = None
     supported_languages: List[str] = Field(default_factory=list)
     estimated_duration_minutes: Optional[int] = None
+    difficulty: Optional[str] = None
     is_execution_ready: bool = False
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
@@ -124,11 +125,14 @@ class CallLogItem(BaseModel):
     status: str = "completed"
     attempted_at: Optional[str] = None
     end_time: Optional[str] = None
+    duration_seconds: Optional[float] = None
     language: Optional[str] = None
     message_count: Optional[int] = None
     avg_agent_latency: Optional[float] = None
     avg_user_latency: Optional[float] = None
+    user_name: Optional[str] = None
     user_contact: Optional[str] = None
+    has_report: bool = False
     raw: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -155,7 +159,7 @@ class VoiceScenarioRecord(BaseModel):
     ai_personality: Optional[str] = None
     simulation_rules: str = ""
     evaluation_criteria: List[VoiceScenarioCriterion] = Field(default_factory=list)
-    difficulty: str = "Medium"
+    difficulty: Optional[str] = None
     tone: str = "Neutral"
     max_duration_minutes: int = 10
     configured_voice: Optional[str] = None
@@ -350,6 +354,23 @@ class VoiceExperienceService:
 
         agent_map = self._load_agent_map([str(r.get("outbound_agent_id") or "") for r in rows])
 
+        scenario_desc_map: Dict[str, Optional[str]] = {}
+        campaign_row_ids = [str(r["id"]) for r in rows if r.get("id")]
+        if campaign_row_ids:
+            try:
+                scen_resp = (
+                    supabase_admin.table("voice_agent_scenarios")
+                    .select("campaign_id, description")
+                    .in_("campaign_id", campaign_row_ids)
+                    .execute()
+                )
+                for sr in scen_resp.data or []:
+                    cid_key = str(sr.get("campaign_id") or "")
+                    if cid_key and sr.get("description"):
+                        scenario_desc_map[cid_key] = str(sr["description"])
+            except Exception:
+                pass
+
         now = datetime.now(timezone.utc)
         recent_cutoff = now - timedelta(days=7)
 
@@ -382,7 +403,7 @@ class VoiceExperienceService:
                     id=str(row["id"]),
                     campaign_id=sarvam_cid,
                     name=str(row.get("campaign_name") or "Untitled Campaign"),
-                    description=row.get("description"),
+                    description=scenario_desc_map.get(str(row["id"])),
                     category=_infer_category(
                         str(row.get("campaign_name") or ""),
                         row.get("description"),
@@ -393,6 +414,7 @@ class VoiceExperienceService:
                     agent_role=safe_agent["agent_role"],
                     supported_languages=safe_agent["supported_languages"],
                     estimated_duration_minutes=safe_agent["estimated_duration_minutes"],
+                    difficulty=str(row["difficulty"]) if row.get("difficulty") else None,
                     is_execution_ready=bool(sarvam_cid and sarvam_aid),
                     created_at=str(created_at) if created_at else None,
                     updated_at=str(row.get("updated_at")) if row.get("updated_at") else None,
@@ -772,6 +794,63 @@ class VoiceExperienceService:
             if target_company:
                 q = q.eq("company_id", target_company)
             logs = q.execute().data or []
+
+            # Preload recipient_name from voiceagent_call_executions for logs missing user_name
+            exec_name_by_iid: Dict[str, str] = {}
+            exec_name_by_comp_phone: Dict[Tuple[str, str], str] = {}
+            missing_iids: List[str] = []
+            missing_phones: Set[str] = set()
+            for lg in logs:
+                meta = lg.get("metadata") if isinstance(lg.get("metadata"), dict) else {}
+                if meta.get("user_name"):
+                    continue
+                iid_val = str(lg.get("interaction_id") or "").strip()
+                if iid_val:
+                    missing_iids.append(iid_val)
+                ph_val = str(meta.get("user_contact") or meta.get("user_phone_number") or "").strip()
+                if ph_val:
+                    missing_phones.add(ph_val)
+                    digits = re.sub(r"\D", "", ph_val)
+                    if len(digits) == 10:
+                        missing_phones.add(f"+91{digits}")
+
+            if missing_iids or missing_phones:
+                try:
+                    ex_q = supabase_admin.table("voiceagent_call_executions").select(
+                        "company_id, interaction_id, recipient_phone, recipient_name, created_at"
+                    )
+                    if target_company:
+                        ex_q = ex_q.eq("company_id", target_company)
+                    if missing_iids:
+                        for ex in (ex_q.in_("interaction_id", list(dict.fromkeys(missing_iids))).execute().data or []):
+                            rn = str(ex.get("recipient_name") or "").strip()
+                            ei = str(ex.get("interaction_id") or "").strip()
+                            if rn and ei:
+                                exec_name_by_iid[ei] = rn
+                    if missing_phones:
+                        ph_q = supabase_admin.table("voiceagent_call_executions").select(
+                            "company_id, recipient_phone, recipient_name, created_at"
+                        )
+                        if target_company:
+                            ph_q = ph_q.eq("company_id", target_company)
+                        for ex in (
+                            ph_q.in_("recipient_phone", list(missing_phones))
+                            .order("created_at", desc=True)
+                            .limit(500)
+                            .execute()
+                            .data
+                            or []
+                        ):
+                            rn = str(ex.get("recipient_name") or "").strip()
+                            ecid = str(ex.get("company_id") or "")
+                            eph = re.sub(r"\D", "", str(ex.get("recipient_phone") or ""))
+                            if len(eph) == 12 and eph.startswith("91"):
+                                eph = eph[2:]
+                            if rn and ecid and eph and (ecid, eph) not in exec_name_by_comp_phone:
+                                exec_name_by_comp_phone[(ecid, eph)] = rn
+                except Exception as exc:
+                    logger.debug("Call execution recipient_name lookup in list_call_logs failed: %s", exc)
+
             for lg in logs:
                 camp_uuid = str(lg.get("campaign_id") or "") or None
                 if not is_developer and (not camp_uuid or camp_uuid not in permitted_ids):
@@ -780,6 +859,16 @@ class VoiceExperienceService:
                     continue
                 meta = lg.get("metadata") if isinstance(lg.get("metadata"), dict) else {}
                 cid = str(lg.get("company_id") or "")
+                iid_val = str(lg.get("interaction_id") or "").strip()
+                contact_val = meta.get("user_contact") or meta.get("user_phone_number")
+                contact_digits = re.sub(r"\D", "", str(contact_val or ""))
+                if len(contact_digits) == 12 and contact_digits.startswith("91"):
+                    contact_digits = contact_digits[2:]
+                resolved_uname = (
+                    meta.get("user_name")
+                    or (exec_name_by_iid.get(iid_val) if iid_val else None)
+                    or (exec_name_by_comp_phone.get((cid, contact_digits)) if cid and contact_digits else None)
+                )
                 items.append(
                     CallLogItem(
                         id=str(lg.get("id") or ""),
@@ -793,11 +882,14 @@ class VoiceExperienceService:
                         status=str(lg.get("status") or "queued"),
                         attempted_at=str(meta.get("attempted_at") or lg.get("created_at") or ""),
                         end_time=meta.get("end_time") or meta.get("ended_at"),
+                        duration_seconds=meta.get("duration_seconds") or meta.get("duration"),
                         language=meta.get("language") or meta.get("initial_language_name"),
                         message_count=meta.get("message_count"),
                         avg_agent_latency=meta.get("avg_agent_latency"),
                         avg_user_latency=meta.get("avg_user_latency"),
-                        user_contact=meta.get("user_contact") or meta.get("user_phone_number"),
+                        user_name=resolved_uname,
+                        user_contact=contact_val,
+                        has_report=bool(meta.get("summary") or meta.get("gemini_report")),
                         raw=meta,
                     )
                 )
@@ -904,7 +996,7 @@ class VoiceExperienceService:
                 ai_personality=scen_row.get("ai_personality") or safe_agent["communication_style"],
                 simulation_rules=str(scen_row.get("simulation_rules") or ""),
                 evaluation_criteria=criteria,
-                difficulty=str(scen_row.get("difficulty") or "Medium"),
+                difficulty=str(scen_row["difficulty"]) if scen_row.get("difficulty") else (str(row["difficulty"]) if row.get("difficulty") else None),
                 tone=str(scen_row.get("tone") or "Neutral"),
                 max_duration_minutes=int(scen_row.get("max_duration_minutes") or 10),
                 configured_voice=safe_agent["voice_characteristics"],
@@ -928,7 +1020,7 @@ class VoiceExperienceService:
             ai_personality=safe_agent["communication_style"],
             simulation_rules="",
             evaluation_criteria=[],
-            difficulty="Medium",
+            difficulty=str(row["difficulty"]) if row.get("difficulty") else None,
             tone="Neutral",
             max_duration_minutes=safe_agent["estimated_duration_minutes"] or 10,
             configured_voice=safe_agent["voice_characteristics"],
@@ -994,6 +1086,22 @@ class VoiceExperienceService:
             is_developer=True,
         )
 
+    def delete_campaign_scenario(self, *, campaign_id: str) -> Dict[str, Any]:
+        row = self.access_service.verify_developer_campaign_access(campaign_id=campaign_id)
+        try:
+            supabase_admin.table("voice_agent_scenarios").delete().eq(
+                "campaign_id", str(row["id"])
+            ).execute()
+        except Exception as exc:
+            msg = str(exc)
+            if "PGRST205" in msg or "42P01" in msg or "does not exist" in msg:
+                raise HTTPException(
+                    status_code=503,
+                    detail="voice_agent_scenarios table is not initialized. Please run Backend/migrations/20261210_voice_agent_scenarios.sql.",
+                ) from exc
+            raise HTTPException(status_code=500, detail="Failed to delete voice agent scenario.") from exc
+        return {"success": True, "campaign_id": str(row["id"])}
+
     async def start_practice_call(
         self,
         *,
@@ -1017,7 +1125,7 @@ class VoiceExperienceService:
         if not sarvam_campaign_id:
             raise HTTPException(
                 status_code=400,
-                detail="This campaign does not have a valid Sarvam campaign ID configured.",
+                detail="This campaign does not have a valid external campaign ID configured.",
             )
 
         cooldown_key = f"call:{company_id}:{user_id}:{row['id']}"

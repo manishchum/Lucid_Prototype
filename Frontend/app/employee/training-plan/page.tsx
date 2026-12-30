@@ -1010,7 +1010,7 @@ function TrainingPlanContent() {
             <h2 className="text-xl font-bold text-gray-900 mb-4">Your Modules</h2>
             <div className="space-y-4">
               {normalizedModules.map((mod: any, idx: number) => (
-                <Card key={mod._tabValue} className="border-0 shadow-sm hover:shadow-md transition-shadow">
+                <Card key={`${mod._tabValue}-${idx}`} className="border-0 shadow-sm hover:shadow-md transition-shadow">
                   <CardHeader className="pb-4">
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0 flex-1">

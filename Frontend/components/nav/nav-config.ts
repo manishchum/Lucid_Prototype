@@ -61,7 +61,6 @@ export const learnerGroups: NavGroup[] = [
   row({ key: 'library', label: 'Content Library', icon: Folder, href: '/admin/content-library' }),
   row({ key: 'sprint-verse', label: 'SprintVerse', icon: Award, href: '/employee/skill-upgrade', visibleWhen: (c) => c.hasFeature(FEATURES.SPRINTVERSE) }),
   row({ key: 'roleplay', label: 'Role-Play', icon: Headset, href: '/employee/roleplay', visibleWhen: (c) => c.hasFeature(FEATURES.ROLE_PLAY) }),
-  row({ key: 'voice-agents-experience', label: 'Voice Agents', icon: AudioLines, href: '/employee/voice-agents', visibleWhen: (c) => c.hasFeature(FEATURES.VOICE_AGENT) }),
   row({ key: 'voice-notes', label: 'Voice Notes', icon: Mic, href: '/employee/voice-notes', visibleWhen: (c) => c.hasFeature(FEATURES.VOICE_AGENT) }),
   row({ key: 'coach', label: 'AI Coach', icon: Sparkles, href: COACH_HREF, visibleWhen: (c) => c.hasFeature(FEATURES.AI_COACH) }),
 ];
@@ -76,10 +75,11 @@ export const managerGroups: NavGroup[] = [
     items: [
       { key: 'analytics', label: 'Analytics', icon: BarChart3, href: MANAGE_HOME_HREF },
       { key: 'company-access', label: 'Company Access', icon: Building2, href: '/admin/dashboard/company-access', visibleWhen: (c) => c.isDeveloper },
+      { key: 'content-insights', label: 'Content Insights', icon: BarChart3, href: '/developer/insights', visibleWhen: (c) => c.isDeveloper },
       { key: 'tasks', label: 'Task Management', icon: ListChecks, href: '/task-manager', visibleWhen: (c) => c.hasFeature(FEATURES.TASK_MANAGEMENT) },
       { key: 'assignments', label: 'Assign Sprints', icon: Users, href: '/admin/dashboard/employees', visibleWhen: (c) => c.isAdminTier },
       { key: 'sprint-manager', label: 'Sprint Manager', icon: Upload, href: '/admin/dashboard/uploads', visibleWhen: (c) => c.isAdminTier },
-      { key: 'voice-agents', label: 'Voice Agents', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => c.isDeveloper },
+      { key: 'voice-agents', label: 'Voice Agent Studio', icon: AudioLines, href: '/admin/voice-agents', visibleWhen: (c) => (c.isAdminTier || c.isManagerOnly) && c.hasFeature(FEATURES.VOICE_AGENT) },
       { key: 'data-points', label: 'Coach Ingestion', icon: Database, href: '/admin/coach-uploads', visibleWhen: (c) => c.isAdminTier && c.hasFeature(FEATURES.AI_COACH) },
       { key: 'review-queue', label: 'Expert in the Loop', icon: CheckCircle2, href: '/admin/dashboard/human-in-the-loop', visibleWhen: (c) => c.isAdminTier },
       { key: 'path-builder', label: '+SprintVerse', icon: Briefcase, href: '/admin/career-journeys', visibleWhen: (c) => c.isAdminTier },

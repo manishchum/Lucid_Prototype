@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
+import uuid
 from fastapi import HTTPException
 
 from utils.supabase_client import supabase, supabase_admin
@@ -315,15 +316,33 @@ class VoiceService:
         )
 
     def get_agent(self, company_id: str, agent_id: str) -> OutboundAgentRecord:
+        is_uuid = False
         try:
-            resp = (
-                supabase.table("outbound_agents")
-                .select("*")
-                .eq("company_id", company_id)
-                .eq("id", agent_id)
-                .maybe_single()
-                .execute()
-            )
+            uuid.UUID(str(agent_id))
+            is_uuid = True
+        except (ValueError, TypeError, AttributeError):
+            is_uuid = False
+
+        resp = None
+        try:
+            if is_uuid:
+                resp = (
+                    supabase.table("outbound_agents")
+                    .select("*")
+                    .eq("company_id", company_id)
+                    .eq("id", agent_id)
+                    .maybe_single()
+                    .execute()
+                )
+            if not resp or not resp.data:
+                resp = (
+                    supabase.table("outbound_agents")
+                    .select("*")
+                    .eq("company_id", company_id)
+                    .eq("external_agent_id", agent_id)
+                    .maybe_single()
+                    .execute()
+                )
         except Exception as exc:
             if _is_missing_table_error(exc):
                 raise HTTPException(
@@ -333,7 +352,7 @@ class VoiceService:
             logger.exception("Failed to query outbound_agent id=%s company_id=%s", agent_id, company_id)
             raise HTTPException(status_code=500, detail="Failed to query outbound agent.") from exc
 
-        if not resp.data:
+        if not resp or not resp.data:
             raise HTTPException(status_code=404, detail="Outbound agent not found")
         return _row_to_agent(resp.data)
 
@@ -419,7 +438,20 @@ class VoiceService:
             summary=summary,
         )
 
-    def _find_campaign_row(self, company_id: str, campaign_id: str) -> Dict[str, Any]:
+    def _find_campaign_row(
+        self,
+        company_id: str,
+        campaign_id: str,
+        *,
+        allow_any_company: bool = False,
+    ) -> Dict[str, Any]:
+        is_uuid = False
+        try:
+            uuid.UUID(str(campaign_id))
+            is_uuid = True
+        except (ValueError, TypeError, AttributeError):
+            is_uuid = False
+
         try:
             resp = (
                 supabase.table("outbound_campaigns")
@@ -429,19 +461,78 @@ class VoiceService:
                 .maybe_single()
                 .execute()
             )
-            if resp.data:
+            if resp and resp.data:
                 return resp.data
 
-            resp_by_uuid = (
-                supabase.table("outbound_campaigns")
-                .select("*")
+            if is_uuid:
+                resp_by_uuid = (
+                    supabase.table("outbound_campaigns")
+                    .select("*")
+                    .eq("company_id", company_id)
+                    .eq("id", campaign_id)
+                    .maybe_single()
+                    .execute()
+                )
+                if resp_by_uuid and resp_by_uuid.data:
+                    return resp_by_uuid.data
+
+            # Fallback for globally-synced campaigns assigned to this company via voice_agent_access
+            access_resp = (
+                supabase_admin.table("voice_agent_access")
+                .select("campaign_id")
                 .eq("company_id", company_id)
-                .eq("id", campaign_id)
-                .maybe_single()
+                .eq("access_type", "company")
+                .eq("is_active", True)
                 .execute()
             )
-            if resp_by_uuid.data:
-                return resp_by_uuid.data
+            assigned_ids = {
+                str(r["campaign_id"]) for r in (access_resp.data or []) if r.get("campaign_id")
+            }
+            if assigned_ids:
+                global_resp = (
+                    supabase_admin.table("outbound_campaigns")
+                    .select("*")
+                    .eq("sarvam_campaign_id", campaign_id)
+                    .limit(1)
+                    .execute()
+                )
+                row = (global_resp.data or [None])[0] if global_resp else None
+                if not row and is_uuid:
+                    global_uuid_resp = (
+                        supabase_admin.table("outbound_campaigns")
+                        .select("*")
+                        .eq("id", campaign_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    row = (global_uuid_resp.data or [None])[0] if global_uuid_resp else None
+                if row and (
+                    allow_any_company
+                    or str(row.get("id") or "") in assigned_ids
+                    or str(row.get("sarvam_campaign_id") or "") in assigned_ids
+                ):
+                    return row
+
+            if allow_any_company:
+                any_resp = (
+                    supabase_admin.table("outbound_campaigns")
+                    .select("*")
+                    .eq("sarvam_campaign_id", campaign_id)
+                    .limit(1)
+                    .execute()
+                )
+                any_row = (any_resp.data or [None])[0] if any_resp else None
+                if not any_row and is_uuid:
+                    any_uuid_resp = (
+                        supabase_admin.table("outbound_campaigns")
+                        .select("*")
+                        .eq("id", campaign_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    any_row = (any_uuid_resp.data or [None])[0] if any_uuid_resp else None
+                if any_row:
+                    return any_row
         except Exception as exc:
             if _is_missing_table_error(exc):
                 raise HTTPException(
@@ -453,14 +544,30 @@ class VoiceService:
 
         raise HTTPException(status_code=404, detail="Outbound campaign not found")
 
-    async def get_campaign(self, company_id: str, campaign_id: str) -> OutboundCampaignDetail:
+    async def get_campaign(
+        self,
+        company_id: str,
+        campaign_id: str,
+        *,
+        allow_any_company: bool = False,
+    ) -> OutboundCampaignDetail:
         """Read a single outbound campaign exclusively from Supabase."""
-        row = self._find_campaign_row(company_id, campaign_id)
-        agent_by_id, agent_by_ext = self._get_agent_maps(company_id)
+        row = self._find_campaign_row(company_id, campaign_id, allow_any_company=allow_any_company)
+        agent_by_id, agent_by_ext = self._get_agent_maps(str(row.get("company_id") or company_id))
         return _row_to_campaign_detail(row, agent_by_id, agent_by_ext)
 
-    async def get_campaign_agent(self, company_id: str, campaign_id: str) -> CampaignLinkedAgentResponse:
-        detail = await self.get_campaign(company_id, campaign_id)
+    async def get_campaign_agent(
+        self,
+        company_id: str,
+        campaign_id: str,
+        *,
+        allow_any_company: bool = False,
+    ) -> CampaignLinkedAgentResponse:
+        detail = await self.get_campaign(
+            company_id,
+            campaign_id,
+            allow_any_company=allow_any_company,
+        )
         return CampaignLinkedAgentResponse(
             campaign_id=detail.campaign_id,
             external_agent_id=detail.app_id,
@@ -869,14 +976,14 @@ class VoiceService:
             try:
                 detail_obj = await self.sarvam.get_campaign(ext_id)
             except SarvamAPIError as exc:
-                logger.warning("Failed to fetch Sarvam detail for campaign_id=%s: %s", ext_id, exc)
+                logger.warning("Failed to fetch campaign detail for campaign_id=%s: %s", ext_id, exc)
                 detail_obj = None
 
             cohorts: List[Dict[str, Any]] = []
             try:
                 cohorts = await self.sarvam.list_campaign_cohorts(ext_id)
             except SarvamAPIError as exc:
-                logger.warning("Failed to fetch Sarvam cohorts for campaign_id=%s: %s", ext_id, exc)
+                logger.warning("Failed to fetch campaign cohorts for campaign_id=%s: %s", ext_id, exc)
                 cohorts = []
 
             source = detail_obj or camp

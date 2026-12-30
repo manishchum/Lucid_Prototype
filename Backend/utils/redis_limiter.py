@@ -1,3 +1,4 @@
+import ipaddress
 from typing import Optional
 from fastapi import HTTPException, Request
 from utils.redis_client import redis_client
@@ -13,8 +14,12 @@ LIMITS = {
         "window": 3600,        # 10/hour
     },
     "gpt-feedback": {
-        "limit": 25,
-        "window": 3600,        # 25/hour
+        "limit": 60,
+        "window": 3600,        # 60/hour, AI quiz feedback only
+    },
+    "submit-assessment": {
+        "limit": 10,
+        "window": 60,          # abuse guard on quiz submissions
     },
     "training-plan": {
         "limit": 10,
@@ -41,16 +46,24 @@ LIMITS = {
         "window": 60,          # 30 requests/min per IP
     },
     "auth-send-otp": {
-        "limit": 5,
-        "window": 60,          # 5 OTP requests per minute per IP
+        "limit": 30,
+        "window": 60,          # per IP: an office or team shares one address
+    },
+    "auth-send-otp-window": {
+        "limit": 100,
+        "window": 1800,        # per IP
+    },
+    "auth-send-otp-global": {
+        "limit": 60,
+        "window": 60,          # all SMS together, to protect the SMS bill
     },
     "send-otp": {
         "limit": 5,
         "window": 60,
     },
     "auth-verify-otp": {
-        "limit": 10,
-        "window": 60,          # 10 OTP verification attempts per minute per IP
+        "limit": 60,
+        "window": 60,          # per IP; each code still allows only 5 wrong guesses
     },
     "verify-otp": {
         "limit": 10,
@@ -59,25 +72,55 @@ LIMITS = {
 }
 
 
-def get_client_ip(request: Request) -> str:
-    """Extract real client IP address from proxy / reverse-proxy headers."""
-    # 1. Cloudflare header
-    cf_ip = request.headers.get("cf-connecting-ip")
-    if cf_ip:
-        return cf_ip.strip()
+# https://www.cloudflare.com/ips/ (fetched 2026-12-30)
+CLOUDFLARE_RANGES = tuple(ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+    "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+    "2a06:98c0::/29", "2c0f:f248::/32",
+))
 
-    # 2. X-Forwarded-For header (standard reverse proxy / Cloud Run)
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
 
-    # 3. X-Real-IP header
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
+# A proxy or tunnel running next to the server. Listed explicitly: ipaddress.is_private is much wider.
+LOCAL_RANGES = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
+))
 
-    # 4. Direct socket client IP
+
+def _forwarded_hops(request: Request) -> list:
+    return [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+
+
+def _connecting_ip(request: Request) -> str:
+    """The address that connected to our platform: the LAST forwarded entry. Earlier ones are caller-supplied."""
+    hops = _forwarded_hops(request)
+    if hops:
+        return hops[-1]
     return request.client.host if request.client else "unknown"
+
+
+def _is_trusted_proxy(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in network for network in LOCAL_RANGES + CLOUDFLARE_RANGES)
+
+
+def describe_client_ip(request: Request) -> str:
+    """For logs, to confirm the proxy chain in production. Contains no addresses."""
+    via = "cloudflare-or-private" if _is_trusted_proxy(_connecting_ip(request)) else "direct"
+    return f"source={via} hops={len(_forwarded_hops(request))}"
+
+
+def get_client_ip(request: Request) -> str:
+    """Caller IP for rate limiting. Cloudflare's header is believed only when Cloudflare sent the request."""
+    peer = _connecting_ip(request)
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip and _is_trusted_proxy(peer):
+        return cf_ip
+    return peer
 
 
 async def check_rate_limit(

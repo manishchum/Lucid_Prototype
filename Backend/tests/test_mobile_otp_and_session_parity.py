@@ -32,8 +32,8 @@ from utils.auth_bridge import (
 )
 from utils.db.users_db import normalize_phone
 from utils.otp_service import (
-    HOURLY_RESEND_LIMIT,
-    check_hourly_limit,
+    WINDOW_RESEND_LIMIT,
+    check_window_limit,
     dispatch_sms_otp,
     generate_and_store_otp,
     normalize_phone_number,
@@ -65,8 +65,8 @@ def test_international_phone_normalization():
     assert normalize_phone("9876543210") == "+919876543210"
 
 
-def test_hourly_otp_limit_is_five():
-    assert HOURLY_RESEND_LIMIT == 5
+def test_otp_limit_is_five_per_30_minutes():
+    assert WINDOW_RESEND_LIMIT == 5
     phone = f"+1555{uuid.uuid4().int % 10_000_000:07d}"
     for key in (
         f"otp:{phone}",
@@ -78,13 +78,13 @@ def test_hourly_otp_limit_is_five():
 
     try:
         for idx in range(5):
-            limited, _ = check_hourly_limit(phone)
-            assert limited is False, f"Attempt {idx + 1} should be allowed under 5/hr limit"
+            limited, _ = check_window_limit(phone)
+            assert limited is False, f"Attempt {idx + 1} should be allowed under the 5 per 30 minutes limit"
             generate_and_store_otp(phone)
 
-        limited_sixth, remaining = check_hourly_limit(phone)
-        assert limited_sixth is True
-        assert remaining > 0
+        limited_next, remaining = check_window_limit(phone)
+        assert limited_next is True
+        assert 0 < remaining <= 1800
     finally:
         for key in (
             f"otp:{phone}",

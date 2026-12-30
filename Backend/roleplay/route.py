@@ -48,6 +48,56 @@ from ai.ai_gateway import AI
 from ai.cost_calculator import CostCalculator
 from ai.types import AIRequest, UsageLog
 from ai.usage_tracker import UsageTracker
+from ai.json_utils import parse_ai_json
+
+class _RoleplayAssessmentParameterSchema(BaseModel):
+    name: str
+    score: int
+    feedback: str
+
+
+class _RoleplayAssessmentSchema(BaseModel):
+    overallScore: int
+    summary: str
+    parameters: List[_RoleplayAssessmentParameterSchema]
+    recommendations: List[str]
+
+
+def _clamp_score(value: Any, default: int = 0) -> int:
+    try:
+        return max(0, min(100, int(round(float(value)))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_assessment_payload(parsed: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    required = ("overallScore", "summary", "parameters", "recommendations")
+    if not isinstance(parsed, dict) or not all(k in parsed for k in required):
+        return None
+    raw_params = parsed.get("parameters")
+    raw_recs = parsed.get("recommendations")
+    if not isinstance(raw_params, list) or not isinstance(raw_recs, list):
+        return None
+
+    normalized_params = []
+    for item in raw_params:
+        if not isinstance(item, dict):
+            continue
+        normalized_params.append({
+            "name": str(item.get("name") or "Parameter"),
+            "score": _clamp_score(item.get("score"), default=0),
+            "feedback": str(item.get("feedback") or ""),
+        })
+
+    if not normalized_params:
+        return None
+
+    return {
+        "overallScore": _clamp_score(parsed.get("overallScore"), default=0),
+        "summary": str(parsed.get("summary") or "").strip() or "Assessment completed.",
+        "parameters": normalized_params,
+        "recommendations": [str(r) for r in raw_recs if r is not None and str(r).strip()],
+    }
 router = APIRouter(
     prefix="/roleplay",
     tags=["Roleplay"],
@@ -1417,82 +1467,102 @@ async def generate_assessment(
         #             f"Assessment could not be generated because Gemini returned an error: {error_detail[:100]}"
         #         )
 
-        try:
-            ai_response = await AI.execute(
-                AIRequest(
-                    feature="roleplay_assessment",
-                    company_id=str(ctx.company_id),
-                    user_id=str(ctx.user_id),
-                    route="/roleplay/sessions/{session_id}/assessment",
-                    prompt_type="default",
-                    variables={
-                        "scenarioTitle": scenario_title,
-                        "learnerRole": learner_role,
-                        "aiRole": ai_role,
-                        "transcript": transcript,
-                    },
-                    response_format="json",
-                )
-            )
-        except Exception as e:
-            logging.exception(
-                "❌ Roleplay assessment AI Gateway error"
-            )
-            return fallback_assessment(
-                f"Assessment could not be generated at this moment: {str(e)[:200]}",
-                session_id=session_id,
-                employee_id=session["employee_id"],
-                metrics=metrics_data,
-            )
-
-        if not ai_response or not ai_response.content:
-            logging.error(
-                "❌ Roleplay assessment returned empty AI Gateway response"
-            )
-            return fallback_assessment(
-                "Assessment could not be generated because the AI service returned an empty response.",
-                session_id=session_id,
-                employee_id=session["employee_id"],
-                metrics=metrics_data,
-            )
-
-        logging.info(
-            "[Roleplay Assessment] AI Gateway: provider=%s model=%s prompt_version=%s",
-            ai_response.provider,
-            ai_response.model,
-            ai_response.prompt_version,
+        assessment: Optional[Dict[str, Any]] = None
+        last_raw_preview = ""
+        friendly_fallback_summary = (
+            "Your practice session has been saved! We're having trouble generating your detailed feedback "
+            "right now—please check back shortly or try again later."
         )
+        max_attempts = 2
 
-        assessment_text = str(ai_response.content).strip()
+        for attempt in range(1, max_attempts + 1):
+            try:
+                ai_response = await AI.execute(
+                    AIRequest(
+                        feature="roleplay_assessment",
+                        company_id=str(ctx.company_id),
+                        user_id=str(ctx.user_id),
+                        route="/roleplay/sessions/{session_id}/assessment",
+                        prompt_type="default",
+                        variables={
+                            "scenarioTitle": scenario_title,
+                            "learnerRole": learner_role,
+                            "aiRole": ai_role,
+                            "transcript": transcript,
+                        },
+                        response_format="json",
+                        generation_config={
+                            "response_schema": _RoleplayAssessmentSchema,
+                            "max_output_tokens": 4096,
+                        },
+                    )
+                )
+            except Exception as e:
+                logging.exception(
+                    "❌ Roleplay assessment AI Gateway error (attempt %d/%d)",
+                    attempt,
+                    max_attempts,
+                )
+                continue
 
-        if not assessment_text:
+            if not ai_response or not ai_response.content:
+                logging.error(
+                    "❌ Roleplay assessment returned empty AI Gateway response (attempt %d/%d, finish_reason=%s)",
+                    attempt,
+                    max_attempts,
+                    getattr(ai_response, "finish_reason", None),
+                )
+                continue
+
+            logging.info(
+                "[Roleplay Assessment] AI Gateway: provider=%s model=%s prompt_version=%s finish_reason=%s attempt=%d/%d",
+                ai_response.provider,
+                ai_response.model,
+                ai_response.prompt_version,
+                ai_response.finish_reason,
+                attempt,
+                max_attempts,
+            )
+
+            assessment_text = str(ai_response.content).strip()
+            if not assessment_text:
+                continue
+
+            last_raw_preview = assessment_text[:1000]
+            try:
+                parsed = parse_ai_json(assessment_text)
+            except ValueError as parse_err:
+                logging.warning(
+                    "Failed to parse AI Gateway assessment JSON (attempt %d/%d, finish_reason=%s): %s | preview=%s",
+                    attempt,
+                    max_attempts,
+                    ai_response.finish_reason,
+                    parse_err,
+                    last_raw_preview,
+                )
+                continue
+
+            normalized = _normalize_assessment_payload(parsed)
+            if not normalized:
+                logging.warning(
+                    "AI Gateway assessment JSON missing required structure (attempt %d/%d): keys=%s",
+                    attempt,
+                    max_attempts,
+                    list(parsed.keys()) if isinstance(parsed, dict) else type(parsed).__name__,
+                )
+                continue
+
+            assessment = normalized
+            break
+
+        if not assessment:
             logging.error(
-                "No assessment content returned by AI Gateway"
+                "Roleplay assessment failed after %d attempts. Last preview: %s",
+                max_attempts,
+                last_raw_preview,
             )
             return fallback_assessment(
-                "Assessment could not be generated because the AI service returned an empty response.",
-                session_id=session_id,
-                employee_id=session["employee_id"],
-                metrics=metrics_data,
-            )
-
-        # Remove markdown fences if the model returned them
-        assessment_text = re.sub(
-            r"^```(?:json)?\s*|\s*```$",
-            "",
-            assessment_text,
-            flags=re.IGNORECASE
-        ).strip()
-
-        try:
-            assessment = json.loads(assessment_text)
-        except json.JSONDecodeError:
-            logging.error(
-                "Failed to parse AI Gateway assessment JSON: %s",
-                assessment_text[:1000]
-            )
-            return fallback_assessment(
-                "Assessment could not be generated because the AI service returned an invalid response.",
+                friendly_fallback_summary,
                 session_id=session_id,
                 employee_id=session["employee_id"],
                 metrics=metrics_data,
@@ -1501,11 +1571,6 @@ async def generate_assessment(
         # Log the assessment structure for debugging
         logging.info("Assessment keys: %s", list(assessment.keys()))
         logging.info("Full assessment: %s", json.dumps(assessment, indent=2))
-
-        if not all(k in assessment for k in ("overallScore", "summary", "parameters", "recommendations")):
-            missing_keys = [k for k in ("overallScore", "summary", "parameters", "recommendations") if k not in assessment]
-            logging.error("Missing required keys: %s. Available keys: %s", missing_keys, list(assessment.keys()))
-            raise HTTPException(status_code=500, detail=f"Invalid assessment report structure. Missing: {missing_keys}")
 
         assessment["metrics"] = metrics_data
 

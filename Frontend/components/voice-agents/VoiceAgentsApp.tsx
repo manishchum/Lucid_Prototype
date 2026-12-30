@@ -1,43 +1,68 @@
 "use client";
 
-import React, { useState } from 'react';
-import { BarChart3, ListOrdered, PhoneOutgoing, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ListOrdered, PhoneOutgoing, Sparkles } from 'lucide-react';
 import { OutboundCampaignsDashboard } from '@/components/voice-agents/OutboundCampaignsDashboard';
 import { StartAiCallingFlow } from '@/components/voice-agents/StartAiCallingFlow';
 import { VoiceCallLogsView } from '@/components/voice-agents/VoiceCallLogsView';
-import { VoiceSurveyResultsView } from '@/components/voice-agents/VoiceSurveyResultsView';
+import { useAuth } from '@/contexts/auth-context';
+import { syncSarvamVoiceData } from '@/lib/voice/outbound-api';
 
 export default function VoiceAgentsApp() {
-  const [section, setSection] = useState<'campaigns' | 'start_calling' | 'survey_results' | 'call_logs'>('campaigns');
-  const [resultsBatchId, setResultsBatchId] = useState<string | undefined>(undefined);
+  const { isDeveloper, isSuperAdmin, isAdmin, isManager, isManagerofUsers } = useAuth();
+  const canManageGlobalCatalog = isDeveloper || isSuperAdmin;
+  const canSyncVoice = canManageGlobalCatalog || isAdmin;
+  const canViewCampaigns = canManageGlobalCatalog || isAdmin || isManager || isManagerofUsers;
+  const canStartCalling = isDeveloper || (!isSuperAdmin && (isAdmin || isManager || isManagerofUsers));
+  const [section, setSection] = useState<'campaigns' | 'start_calling' | 'call_logs'>(
+    canViewCampaigns ? 'campaigns' : 'call_logs'
+  );
+  const [syncTick, setSyncTick] = useState<number>(0);
+  const didSyncRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!canSyncVoice || didSyncRef.current) return;
+    didSyncRef.current = true;
+    void syncSarvamVoiceData()
+      .then(() => {
+        setSyncTick((t) => t + 1);
+      })
+      .catch(() => {
+        // Non-fatal: tabs still load from persisted DB state
+      });
+  }, [canSyncVoice]);
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50/50 text-slate-900">
       <div className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6">
-            <button
-              type="button"
-              onClick={() => setSection('campaigns')}
-              className={`py-3 text-sm font-medium border-b-2 inline-flex items-center gap-2 transition-colors ${
-                section === 'campaigns'
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <PhoneOutgoing className="w-4 h-4" /> Outbound Campaigns
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('survey_results')}
-              className={`py-3 text-sm font-medium border-b-2 inline-flex items-center gap-2 transition-colors ${
-                section === 'survey_results'
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" /> Survey Results
-            </button>
+            {canViewCampaigns && (
+              <button
+                type="button"
+                onClick={() => setSection('campaigns')}
+                className={`py-3 text-sm font-medium border-b-2 inline-flex items-center gap-2 transition-colors ${
+                  section === 'campaigns'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <PhoneOutgoing className="w-4 h-4" /> Outbound Campaigns
+              </button>
+            )}
+            {canStartCalling && (
+              <button
+                type="button"
+                onClick={() => setSection('start_calling')}
+                className={`py-3 text-sm font-medium border-b-2 inline-flex items-center gap-2 transition-colors ${
+                  section === 'start_calling'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" /> AI Call Setup
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSection('call_logs')}
@@ -50,28 +75,19 @@ export default function VoiceAgentsApp() {
               <ListOrdered className="w-4 h-4" /> Call Logs
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setSection('start_calling')}
-            className="my-2 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors"
-          >
-            <Sparkles className="w-4 h-4" /> Start AI Calling
-          </button>
         </div>
       </div>
 
-      {section === 'campaigns' && <OutboundCampaignsDashboard />}
+      {section === 'campaigns' && canViewCampaigns && <OutboundCampaignsDashboard />}
       {section === 'start_calling' && (
         <StartAiCallingFlow
-          onViewResults={(batchId) => {
-            setResultsBatchId(batchId);
-            setSection('survey_results');
+          key={`start-calling-${syncTick}`}
+          onViewResults={() => {
+            setSection('call_logs');
           }}
         />
       )}
-      {section === 'survey_results' && <VoiceSurveyResultsView initialBatchId={resultsBatchId} />}
-      {section === 'call_logs' && <VoiceCallLogsView />}
+      {section === 'call_logs' && <VoiceCallLogsView key={`call-logs-${syncTick}`} />}
     </div>
   );
 }
