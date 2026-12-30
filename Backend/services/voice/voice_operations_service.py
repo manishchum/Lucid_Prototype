@@ -455,7 +455,7 @@ class VoiceOperationsService:
                     ex_rows.extend(
                         supabase_admin.table("voiceagent_call_executions")
                         .select(
-                            "id, company_id, interaction_id, attempt_id, sarvam_campaign_id, "
+                            "id, company_id, interaction_id, attempt_id, user_identifier, sarvam_campaign_id, "
                             "employee_user_id, department_id, initiated_by_user_id, "
                             "completion_status, connectivity_status, executed_at, created_at, "
                             "duration_seconds, recipient_name, recipient_phone, "
@@ -573,6 +573,43 @@ class VoiceOperationsService:
                         .data
                         or []
                     )
+                    ev_attempt_ids = [
+                        str(ev.get("attempt_id") or "").strip()
+                        for ev in ev_rows
+                        if ev.get("attempt_id")
+                    ]
+                    ev_user_idents = [
+                        str((ev.get("payload") or {}).get("user_identifier") or "").strip()
+                        for ev in ev_rows
+                        if isinstance(ev.get("payload"), dict) and (ev.get("payload") or {}).get("user_identifier")
+                    ]
+                    ev_exec_by_att: Dict[str, Dict[str, Any]] = {}
+                    ev_exec_by_ident: Dict[str, Dict[str, Any]] = {}
+                    if ev_attempt_ids:
+                        for ex in (
+                            supabase_admin.table("voiceagent_call_executions")
+                            .select("attempt_id, user_identifier, recipient_name, recipient_phone")
+                            .eq("company_id", company_id)
+                            .in_("attempt_id", list(dict.fromkeys(ev_attempt_ids)))
+                            .execute()
+                            .data
+                            or []
+                        ):
+                            if ex.get("attempt_id"):
+                                ev_exec_by_att[str(ex["attempt_id"]).strip()] = ex
+                    if ev_user_idents:
+                        for ex in (
+                            supabase_admin.table("voiceagent_call_executions")
+                            .select("attempt_id, user_identifier, recipient_name, recipient_phone")
+                            .eq("company_id", company_id)
+                            .in_("user_identifier", list(dict.fromkeys(ev_user_idents)))
+                            .execute()
+                            .data
+                            or []
+                        ):
+                            if ex.get("user_identifier"):
+                                ev_exec_by_ident[str(ex["user_identifier"]).strip()] = ex
+
                     for ev in ev_rows:
                         iid = str(ev.get("interaction_id") or "").strip()
                         payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
@@ -581,6 +618,15 @@ class VoiceOperationsService:
                         summary, outcome, evaluation = _extract_summary_fields(payload)
                         gemini_report = _extract_gemini_report(payload, summary, outcome)
                         out_vars = payload.get("output_agent_variables") or payload.get("final_agent_variables") or {}
+                        matched_ev_exec = (
+                            ev_exec_by_att.get(str(ev.get("attempt_id") or "").strip())
+                            or ev_exec_by_ident.get(str(payload.get("user_identifier") or "").strip())
+                        )
+                        ev_rec_name = (
+                            str(matched_ev_exec["recipient_name"]).strip()
+                            if matched_ev_exec and matched_ev_exec.get("recipient_name")
+                            else None
+                        )
                         existing = executions_by_iid.get(iid)
                         if existing:
                             if not existing.get("summary") and summary:
@@ -591,6 +637,8 @@ class VoiceOperationsService:
                                 existing["output_variables"] = out_vars
                             if not existing.get("evaluation") and evaluation:
                                 existing["evaluation"] = evaluation
+                            if not existing.get("recipient_name") and ev_rec_name:
+                                existing["recipient_name"] = ev_rec_name
                             if isinstance(gemini_report, dict) and any(gemini_report.values()):
                                 existing["gemini_report"] = gemini_report
                             existing["has_report"] = bool(
@@ -608,6 +656,8 @@ class VoiceOperationsService:
                                 "status": str(payload.get("completion_status") or ev.get("processing_status") or "completed"),
                                 "connectivity_status": payload.get("connectivity_status"),
                                 "campaign_name": ev.get("sarvam_campaign_id"),
+                                "recipient_name": ev_rec_name,
+                                "recipient_phone": (matched_ev_exec.get("recipient_phone") if matched_ev_exec else None) or payload.get("user_phone_number"),
                                 "summary": summary,
                                 "outcome": outcome,
                                 "gemini_report": gemini_report,
@@ -617,6 +667,59 @@ class VoiceOperationsService:
                             }
                 except Exception as exc:
                     logger.debug("Webhook fallback lookup in _enrich_interactions failed: %s", exc)
+
+        # Fallback lookup of recipient_name from voiceagent_call_executions by phone (for bulk Excel uploads
+        # where interaction_id/attempt_id/user_identifier wasn't returned or matched)
+        exec_name_by_campaign_phone: Dict[Tuple[str, str], str] = {}
+        exec_name_by_phone: Dict[str, str] = {}
+        unresolved_phones: Set[str] = set()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("interaction_id") or it.get("id") or "").strip()
+            ex_rep = executions_by_iid.get(iid)
+            uid = str(it.get("user_identifier") or "").strip()
+            phone_raw = (
+                it.get("user_phone_number")
+                or it.get("user_contact")
+                or it.get("phone_number")
+                or it.get("to_number")
+                or (ex_rep.get("recipient_phone") if ex_rep else None)
+            )
+            pk = self._normalize_phone_key(phone_raw)
+            if not pk:
+                continue
+            if not (by_user_id.get(uid) or (ex_rep and ex_rep.get("recipient_name"))):
+                unresolved_phones.add(str(phone_raw).strip())
+                unresolved_phones.add(pk)
+                if len(pk) == 10 and pk.isdigit():
+                    unresolved_phones.add(f"+91{pk}")
+                    unresolved_phones.add(f"91{pk}")
+        if unresolved_phones:
+            try:
+                phone_exec_rows = (
+                    supabase_admin.table("voiceagent_call_executions")
+                    .select("sarvam_campaign_id, recipient_phone, recipient_name, created_at")
+                    .eq("company_id", company_id)
+                    .in_("recipient_phone", list(unresolved_phones))
+                    .order("created_at", desc=True)
+                    .limit(500)
+                    .execute()
+                    .data
+                    or []
+                )
+                for pex in phone_exec_rows:
+                    rname = str(pex.get("recipient_name") or "").strip()
+                    rpk = self._normalize_phone_key(pex.get("recipient_phone"))
+                    scid = str(pex.get("sarvam_campaign_id") or "").strip()
+                    if not rname or not rpk:
+                        continue
+                    if scid and (scid, rpk) not in exec_name_by_campaign_phone:
+                        exec_name_by_campaign_phone[(scid, rpk)] = rname
+                    if rpk not in exec_name_by_phone:
+                        exec_name_by_phone[rpk] = rname
+            except Exception as exc:
+                logger.debug("Phone fallback lookup in _enrich_interactions failed: %s", exc)
 
         filtered_items: List[Dict[str, Any]] = []
         for it in items:
@@ -647,14 +750,25 @@ class VoiceOperationsService:
                 if not in_scope:
                     continue
 
+            camp_key = str(it.get("campaign_id") or (ex_rep.get("campaign_name") if ex_rep else None) or "").strip()
             user_name = (
                 by_user_id.get(uid)
-                or by_phone.get(pk)
                 or (str(ex_rep["recipient_name"]).strip() if ex_rep and ex_rep.get("recipient_name") else None)
+                or (
+                    ((exec_name_by_campaign_phone.get((camp_key, pk)) if camp_key else None) or exec_name_by_phone.get(pk))
+                    if pk
+                    else None
+                )
+                or by_phone.get(pk)
             )
             if not user_name:
-                for var_key in ("output_agent_variables", "final_agent_variables", "initial_agent_variables"):
-                    vars_obj = it.get(var_key)
+                var_sources = [
+                    it.get("output_agent_variables"),
+                    it.get("final_agent_variables"),
+                    it.get("initial_agent_variables"),
+                    ex_rep.get("output_variables") if ex_rep else None,
+                ]
+                for vars_obj in var_sources:
                     if isinstance(vars_obj, dict):
                         for nk in ("user_name", "name", "full_name", "candidate_name"):
                             if vars_obj.get(nk):
