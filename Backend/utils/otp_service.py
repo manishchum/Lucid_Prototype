@@ -14,13 +14,13 @@ logger = logging.getLogger("lucid.otp_service")
 OTP_TTL_SECONDS = 300            # 5 minutes validity
 COOLDOWN_TTL_SECONDS = 30        # 30 seconds resend cooldown
 MAX_VERIFY_ATTEMPTS = 5          # Max 5 wrong guesses before OTP burn
-HOURLY_RESEND_LIMIT = 5          # Max 5 OTP requests per hour per number
-HOURLY_TTL_SECONDS = 3600        # 1 hour limit window
+WINDOW_RESEND_LIMIT = 5          # Max 5 OTP requests per window per number
+RESEND_WINDOW_SECONDS = 1800     # 30 minute limit window
 DAILY_RESEND_LIMIT = 15          # Max 15 OTP requests per day per number
 DAILY_TTL_SECONDS = 86400
 DAILY_PER_IP_LIMIT = 10          # Per number from one IP, so a single source cannot use up the daily 15
 DAILY_SMS_ALERT = 500            # Log an error when this many codes are sent in one day
-REVIEW_MAX_WRONG_PER_HOUR = 10   # The review number has a fixed code, so guesses must be capped
+REVIEW_MAX_WRONG_PER_WINDOW = 5  # The review number has a fixed code, so guesses must be capped
 
 
 def normalize_phone_number(raw_phone: str) -> str:
@@ -74,7 +74,7 @@ def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
         return False, "REVIEW_MODE_DISABLED"
     wrong_key = f"otp_review_wrong:{review_phone}"
     try:
-        if int(redis_client.get(wrong_key) or 0) >= REVIEW_MAX_WRONG_PER_HOUR:
+        if int(redis_client.get(wrong_key) or 0) >= REVIEW_MAX_WRONG_PER_WINDOW:
             return False, "MAX_ATTEMPTS_EXCEEDED"
     except Exception as e:
         logger.error(f"Error checking review OTP attempts: {e}")
@@ -86,7 +86,7 @@ def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
 
     try:
         if redis_client.incr(wrong_key) == 1:
-            redis_client.expire(wrong_key, HOURLY_TTL_SECONDS)
+            redis_client.expire(wrong_key, RESEND_WINDOW_SECONDS)
     except Exception as e:
         logger.error(f"Error counting review OTP attempts: {e}")
     return False, "INVALID_CODE"
@@ -109,9 +109,9 @@ def check_resend_cooldown(phone: str) -> Tuple[bool, int]:
     return False, 0
 
 
-def check_hourly_limit(phone: str) -> Tuple[bool, int]:
+def check_window_limit(phone: str) -> Tuple[bool, int]:
     """
-    Enforces hourly OTP resend limits (max 5 per hour).
+    Enforces the OTP resend limit (max 5 per 30 minutes).
     Returns (is_limit_exceeded, remaining_seconds_until_reset).
     """
     normalized_phone = normalize_phone_number(phone)
@@ -119,11 +119,11 @@ def check_hourly_limit(phone: str) -> Tuple[bool, int]:
     hourly_key = f"otp_hourly:{normalized_phone}"
     try:
         current_count = redis_client.get(hourly_key)
-        if current_count and int(current_count) >= HOURLY_RESEND_LIMIT:
+        if current_count and int(current_count) >= WINDOW_RESEND_LIMIT:
             ttl = redis_client.ttl(hourly_key)
             return True, max(ttl, 1)
     except Exception as e:
-        logger.warning(f"Error checking OTP hourly limit for {masked_phone}: {e}")
+        logger.warning(f"Error checking OTP resend limit for {masked_phone}: {e}")
     return False, 0
 
 
@@ -200,7 +200,7 @@ def _count_daily_sms(phone: str) -> None:
 def generate_and_store_otp(phone: str) -> str:
     """
     Generates a cryptographically secure 6-digit numeric OTP and stores it in Redis with 5-min TTL.
-    Also tracks 30s resend cooldown, 1-hr rate limit, and resets attempt counter.
+    Also tracks 30s resend cooldown, 30-minute rate limit, and resets attempt counter.
     """
     normalized_phone = normalize_phone_number(phone)
     masked_phone = mask_phone_number(normalized_phone)
@@ -218,9 +218,9 @@ def generate_and_store_otp(phone: str) -> str:
         redis_client.setex(cooldown_key, COOLDOWN_TTL_SECONDS, "active")
         redis_client.delete(attempts_key)
 
-        # Track hourly requests count
+        # Track requests in the current window
         if not redis_client.exists(hourly_key):
-            redis_client.setex(hourly_key, HOURLY_TTL_SECONDS, 1)
+            redis_client.setex(hourly_key, RESEND_WINDOW_SECONDS, 1)
         else:
             redis_client.incr(hourly_key)
 

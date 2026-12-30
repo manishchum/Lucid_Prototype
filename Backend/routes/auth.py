@@ -88,7 +88,7 @@ from utils.otp_service import (
     check_ip_daily_limit,
     count_ip_daily,
     reset_daily_counts,
-    check_hourly_limit,
+    check_window_limit,
     generate_and_store_otp,
     verify_otp_code,
     is_apple_review_phone,
@@ -120,10 +120,10 @@ class PasswordLoginRequest(BaseModel):
 
 @router.post("/send-otp")
 async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, request: Request):
-    # IP-level limits (30/min and 200/hour per IP) before any phone or DB lookups
+    # IP-level limits (30/min and 100 per 30 minutes per IP) before any phone or DB lookups
     client_ip = get_client_ip(request)
     await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-send-otp")
-    await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-send-otp-hourly")
+    await check_rate_limit(user_id=f"ip:{client_ip}", endpoint="auth-send-otp-window")
     print(f"[send-otp] client ip {describe_client_ip(request)}")
 
     phone = body.phone.strip()
@@ -142,10 +142,10 @@ async def send_otp(body: SendOTPRequest, background_tasks: BackgroundTasks, requ
                 detail=f"Please wait {remaining_seconds} seconds before requesting a new OTP."
             )
 
-        # Check 1-hour rate limit (max 5 per hour)
-        is_hourly_limit, remaining_hourly_seconds = check_hourly_limit(normalized_phone)
-        if is_hourly_limit:
-            minutes = max(1, remaining_hourly_seconds // 60)
+        # Check 30-minute rate limit (max 5 per window)
+        is_window_limit, remaining_window_seconds = check_window_limit(normalized_phone)
+        if is_window_limit:
+            minutes = max(1, remaining_window_seconds // 60)
             raise HTTPException(
                 status_code=429,
                 detail=f"Too many OTP requests for this phone number. Please try again in {minutes} minutes."
