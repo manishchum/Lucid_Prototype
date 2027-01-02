@@ -1546,6 +1546,7 @@ async def delete_evaluation_metric(
 class SimulationRequest(BaseModel):
     personas: List[str] = Field(default_factory=list)
     custom_persona: Optional[str] = None
+    custom_personas: List[str] = Field(default_factory=list)
     system_prompt: str
     brand_name: str = "Lucid"
     campaign_id: Optional[str] = None
@@ -1573,6 +1574,7 @@ async def simulate_adversarial_calls(
         items = await run_adversarial_simulation(
             personas=body.personas,
             custom_persona=body.custom_persona,
+            custom_personas=body.custom_personas,
             system_prompt=body.system_prompt,
             brand_name=body.brand_name or "Lucid",
             campaign_id=body.campaign_id,
@@ -1624,12 +1626,14 @@ async def run_prompt_regression_gate(
 
     adapter = TranscriptAdapter()
     evaluator = VoiceCallEvaluator()
+    active_metrics = EvaluationService.load_metrics_from_db(company_id=company_id, active_only=True)
     candidate_profile = EvaluationProfile(
         name="candidate_regression",
         version="candidate",
         agent_prompt=body.candidate_prompt,
         expected_brand_name=body.expected_brand_name or "Lucid",
         campaign_id=body.campaign_id,
+        metrics_config=active_metrics,
     )
 
     compared_items: List[Dict[str, Any]] = []
@@ -1641,17 +1645,48 @@ async def run_prompt_regression_gate(
     regressed_count = 0
     metric_deltas_acc: Dict[str, List[float]] = defaultdict(list)
 
-    for base in golden:
-        try:
-            conv = await adapter.load_interaction(
-                interaction_id=base.interaction_id,
-                app_id=base.agent_id,
-                company_id=company_id,
-            )
-        except Exception:
-            continue
+    import asyncio as _asyncio
 
-        cand = await evaluator.evaluate_conversation(conv, profile=candidate_profile)
+    reg_logger = logging.getLogger(__name__)
+    reg_logger.info(
+        "[Regression] Starting gate: company_id=%s campaign_id=%s golden_count=%d active_metrics=%d",
+        company_id,
+        body.campaign_id,
+        len(golden),
+        len(active_metrics),
+    )
+
+    sem = _asyncio.Semaphore(4)
+
+    async def _eval_one(idx: int, base: InteractionEvaluationResult):
+        async with sem:
+            reg_logger.info("[Regression] (%d/%d) Loading & evaluating %s", idx, len(golden), base.interaction_id)
+            try:
+                conv = await adapter.load_interaction(
+                    interaction_id=base.interaction_id,
+                    app_id=base.agent_id,
+                    company_id=company_id,
+                )
+            except Exception as exc:
+                reg_logger.warning("[Regression] Skipping %s (load failed: %s)", base.interaction_id, exc)
+                return None
+            cand = await evaluator.evaluate_conversation(conv, profile=candidate_profile)
+            reg_logger.info(
+                "[Regression] (%d/%d) Done %s: %s -> %s",
+                idx,
+                len(golden),
+                base.interaction_id,
+                base.decision,
+                cand.decision,
+            )
+            return base, cand
+
+    eval_pairs = await _asyncio.gather(*[_eval_one(i + 1, b) for i, b in enumerate(golden)])
+
+    for pair in eval_pairs:
+        if pair is None:
+            continue
+        base, cand = pair
         base_score = _compute_overall_score(base)
         cand_score = _compute_overall_score(cand)
 
@@ -1674,13 +1709,47 @@ async def run_prompt_regression_gate(
             if m.score is not None and m.metric_name in base_m_map:
                 metric_deltas_acc[m.metric_name].append(m.score - base_m_map[m.metric_name])
 
+        def _extract_reasons(ev: InteractionEvaluationResult) -> List[str]:
+            reasons: List[str] = []
+            for v in ev.critical_violations or []:
+                if v and v not in reasons:
+                    reasons.append(v)
+            for f in ev.findings or []:
+                if f.description and f.description not in reasons:
+                    reasons.append(f.description)
+            for m in ev.metric_results or []:
+                if m.passed is False and m.reason:
+                    label = f"{m.metric_name}: {m.reason}"
+                    if label not in reasons:
+                        reasons.append(label)
+            for rr in ev.review_reasons or []:
+                if rr and rr not in reasons:
+                    reasons.append(rr)
+            return reasons[:5]
+
+        def _compact_metrics(ev: InteractionEvaluationResult) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "metric_name": m.metric_name,
+                    "score": m.score,
+                    "passed": m.passed,
+                    "status": m.status,
+                    "reason": m.reason,
+                }
+                for m in (ev.metric_results or [])
+            ]
+
         compared_items.append(
             {
                 "interaction_id": base.interaction_id,
                 "baseline_decision": base.decision,
                 "baseline_score": base_score,
+                "baseline_reasons": _extract_reasons(base),
+                "baseline_metrics": _compact_metrics(base),
                 "candidate_decision": cand.decision,
                 "candidate_score": cand_score,
+                "candidate_reasons": _extract_reasons(cand),
+                "candidate_metrics": _compact_metrics(cand),
                 "status_change": (
                     "fixed"
                     if base.decision == "FAIL" and cand.decision == "PASS"
@@ -1707,7 +1776,7 @@ async def run_prompt_regression_gate(
         "candidate_pass_rate": candidate_pass_rate,
         "fixed_count": fixed_count,
         "regressed_count": regressed_count,
-        "gate_passed": regressed_count == 0 and candidate_pass_rate >= baseline_pass_rate,
+        "gate_passed": candidate_evaluable > 0 and regressed_count == 0 and candidate_pass_rate >= baseline_pass_rate,
         "metric_deltas": metric_deltas,
         "items": compared_items,
     }

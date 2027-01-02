@@ -125,6 +125,7 @@ async def run_adversarial_simulation(
     *,
     personas: List[str],
     custom_persona: Optional[str] = None,
+    custom_personas: Optional[List[str]] = None,
     system_prompt: str,
     brand_name: str = "Lucid",
     campaign_id: Optional[str] = None,
@@ -143,14 +144,23 @@ async def run_adversarial_simulation(
         metrics_config=active_metrics,
     )
 
-    targets: List[tuple[str, Optional[str]]] = [(p, None) for p in personas if p in PERSONA_PRESETS]
+    targets: List[tuple[str, Optional[str], Optional[str]]] = [
+        (p, None, None) for p in personas if p in PERSONA_PRESETS
+    ]
+    all_custom: List[str] = []
     if custom_persona and custom_persona.strip():
-        targets.append(("custom_persona", custom_persona.strip()))
+        all_custom.append(custom_persona.strip())
+    for cp in custom_personas or []:
+        if cp and cp.strip() and cp.strip() not in all_custom:
+            all_custom.append(cp.strip())
+    for idx, cp_text in enumerate(all_custom, start=1):
+        label = cp_text if len(cp_text) <= 45 else f"{cp_text[:42]}..."
+        targets.append((f"custom_persona_{idx}", cp_text, f"Custom: {label}"))
     if not targets:
-        targets = [(k, None) for k in PERSONA_PRESETS]
+        targets = [(k, None, None) for k in PERSONA_PRESETS]
 
     results: List[Dict[str, Any]] = []
-    for p_key, p_desc in targets:
+    for p_key, p_desc, p_label in targets:
         conv = await simulate_persona_conversation(
             persona_key=p_key,
             persona_description=p_desc,
@@ -169,7 +179,7 @@ async def run_adversarial_simulation(
         results.append(
             {
                 "persona_key": p_key,
-                "persona_label": PERSONA_PRESETS.get(p_key, {}).get("label", "Custom Persona"),
+                "persona_label": p_label or PERSONA_PRESETS.get(p_key, {}).get("label", "Custom Persona"),
                 "turns": [t.model_dump(mode="json") for t in conv.turns],
                 "evaluation": eval_dict,
             }

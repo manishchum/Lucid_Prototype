@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Bot, CheckCircle2, GitCompare, Loader2, Play, ShieldAlert } from 'lucide-react';
+import { Bot, CheckCircle2, ChevronDown, ChevronRight, GitCompare, Loader2, Play, Plus, ShieldAlert, X } from 'lucide-react';
 import {
   runAdversarialSimulation,
   runRegressionGate,
@@ -62,6 +62,7 @@ export function SimulatorRegressionTab({
     'one_word_answers',
   ]);
   const [customPersona, setCustomPersona] = useState<string>('');
+  const [customPersonas, setCustomPersonas] = useState<Array<{ id: string; text: string; active: boolean }>>([]);
   const [simRunning, setSimRunning] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
   const [simResults, setSimResults] = useState<SimulationItem[]>([]);
@@ -73,11 +74,36 @@ export function SimulatorRegressionTab({
   const [regRunning, setRegRunning] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regResult, setRegResult] = useState<RegressionGateResponse | null>(null);
+  const [expandedRegIds, setExpandedRegIds] = useState<Record<string, boolean>>({});
+
+  const toggleExpandedReg = (id: string) => {
+    setExpandedRegIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const togglePersona = (key: string) => {
     setSelectedPersonas((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
+  };
+
+  const handleAddCustomPersona = () => {
+    const trimmed = customPersona.trim();
+    if (!trimmed) return;
+    setCustomPersonas((prev) => [
+      ...prev,
+      { id: `cp-${Date.now()}-${prev.length}`, text: trimmed, active: true },
+    ]);
+    setCustomPersona('');
+  };
+
+  const toggleCustomPersona = (id: string) => {
+    setCustomPersonas((prev) =>
+      prev.map((cp) => (cp.id === id ? { ...cp, active: !cp.active } : cp))
+    );
+  };
+
+  const removeCustomPersona = (id: string) => {
+    setCustomPersonas((prev) => prev.filter((cp) => cp.id !== id));
   };
 
   const handleRunSimulation = async (e: React.FormEvent) => {
@@ -86,13 +112,21 @@ export function SimulatorRegressionTab({
       setSimError('Paste your agent system prompt to simulate conversations.');
       return;
     }
+    const activeCustom = customPersonas.filter((cp) => cp.active).map((cp) => cp.text);
+    if (customPersona.trim() && !activeCustom.includes(customPersona.trim())) {
+      activeCustom.push(customPersona.trim());
+    }
+    if (selectedPersonas.length === 0 && activeCustom.length === 0) {
+      setSimError('Select at least one persona or add a custom persona.');
+      return;
+    }
     setSimRunning(true);
     setSimError(null);
     try {
       const camp = campaigns.find((c) => c.id === simCampaignId);
       const res = await runAdversarialSimulation({
         personas: selectedPersonas,
-        custom_persona: customPersona.trim() || undefined,
+        custom_personas: activeCustom,
         system_prompt: systemPrompt.trim(),
         brand_name: brandName.trim() || 'Lucid',
         campaign_id: camp?.id,
@@ -240,6 +274,32 @@ export function SimulatorRegressionTab({
                     </button>
                   );
                 })}
+
+                {customPersonas.map((cp) => (
+                  <div
+                    key={cp.id}
+                    onClick={() => toggleCustomPersona(cp.id)}
+                    className={`relative cursor-pointer text-left p-3 pr-7 rounded-[12px] border transition-all duration-200 ${
+                      cp.active
+                        ? 'border-[#2563EB] bg-[#EFF6FF]/70 ring-1 ring-[#2563EB]/20'
+                        : 'border-[#E2E8F0] bg-white/70 hover:border-slate-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeCustomPersona(cp.id);
+                      }}
+                      aria-label="Remove custom persona"
+                      className="absolute top-2 right-2 p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="text-xs font-semibold text-[#0F172A]">Custom Persona</div>
+                    <div className="text-[11px] text-[#64748B] mt-0.5 line-clamp-2">{cp.text}</div>
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -247,13 +307,29 @@ export function SimulatorRegressionTab({
               <label className="block text-xs font-medium text-[#0F172A] mb-1">
                 Custom Persona (optional)
               </label>
-              <input
-                type="text"
-                value={customPersona}
-                onChange={(e) => setCustomPersona(e.target.value)}
-                placeholder="e.g. Caller refuses to share age and asks about data privacy..."
-                className="w-full rounded-[10px] border border-[#E2E8F0] px-3 py-2 text-xs bg-white/90 text-[#0F172A]"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={customPersona}
+                  onChange={(e) => setCustomPersona(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomPersona();
+                    }
+                  }}
+                  placeholder="e.g. Caller refuses to share age and asks about data privacy..."
+                  className="flex-1 rounded-[10px] border border-[#E2E8F0] px-3 py-2 text-xs bg-white/90 text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomPersona}
+                  disabled={!customPersona.trim()}
+                  className="px-3 py-2 rounded-[10px] border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-medium text-[#0F172A] inline-flex items-center gap-1 disabled:opacity-40 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Persona
+                </button>
+              </div>
             </div>
 
             {simError && (
@@ -274,7 +350,7 @@ export function SimulatorRegressionTab({
                   </>
                 ) : (
                   <>
-                    <Play className="w-3.5 h-3.5" /> Run Simulation
+                    <Play className="w-3.5 h-3.5" /> Start Simulation
                   </>
                 )}
               </button>
@@ -404,7 +480,12 @@ export function SimulatorRegressionTab({
               </div>
             )}
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {regRunning && (
+                <span className="text-[11px] text-[#64748B]">
+                  Evaluating {regLimit} golden calls in parallel (typically 20–45s)...
+                </span>
+              )}
               <button
                 type="submit"
                 disabled={regRunning}
@@ -496,55 +577,173 @@ export function SimulatorRegressionTab({
               )}
 
               <div className="bg-white/80 backdrop-blur-[18px] border border-[#E2E8F0]/80 rounded-[16px] overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
+                <div className="overflow-x-hidden">
+                  <table className="w-full table-fixed text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-[#E2E8F0] bg-slate-50/70 text-[#64748B]">
-                        <th className="py-2.5 px-4 font-medium">Interaction</th>
-                        <th className="py-2.5 px-4 font-medium">Baseline</th>
-                        <th className="py-2.5 px-4 font-medium">Candidate</th>
-                        <th className="py-2.5 px-4 font-medium text-right">Status</th>
+                        <th className="py-2.5 px-4 font-medium w-[22%]">Interaction</th>
+                        <th className="py-2.5 px-4 font-medium w-[34%]">Before (Baseline)</th>
+                        <th className="py-2.5 px-4 font-medium w-[34%]">After (Candidate)</th>
+                        <th className="py-2.5 px-4 font-medium text-right w-[10%]">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {regResult.items.map((row) => (
-                        <tr key={row.interaction_id} className="hover:bg-slate-50/60">
-                          <td className="py-2.5 px-4 font-mono text-[#0F172A]">
-                            {row.interaction_id.includes('/')
-                              ? row.interaction_id.split('/').pop()
-                              : row.interaction_id}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="inline-flex items-center gap-2">
-                              <DecisionBadge decision={row.baseline_decision} />
-                              <span className="font-mono text-[#64748B]">
-                                {formatScore(row.baseline_score)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="inline-flex items-center gap-2">
-                              <DecisionBadge decision={row.candidate_decision} />
-                              <span className="font-mono text-[#64748B]">
-                                {formatScore(row.candidate_score)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4 text-right">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium capitalize ${
-                                row.status_change === 'fixed'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : row.status_change === 'regressed'
-                                  ? 'bg-red-50 text-red-700 border border-red-200'
-                                  : 'bg-slate-100 text-[#64748B] border border-[#E2E8F0]'
-                              }`}
+                      {regResult.items.map((row) => {
+                        const isExpanded = Boolean(expandedRegIds[row.interaction_id]);
+                        const shortId = row.interaction_id.includes('/')
+                          ? row.interaction_id.split('/').pop()
+                          : row.interaction_id;
+                        const baseReason = row.baseline_reasons?.[0];
+                        const candReason = row.candidate_reasons?.[0];
+
+                        const baseMetricMap = new Map(
+                          (row.baseline_metrics || []).map((m) => [m.metric_name, m])
+                        );
+                        const candMetricMap = new Map(
+                          (row.candidate_metrics || []).map((m) => [m.metric_name, m])
+                        );
+                        const allMetricKeys = Array.from(
+                          new Set([...baseMetricMap.keys(), ...candMetricMap.keys()])
+                        );
+
+                        return (
+                          <React.Fragment key={row.interaction_id}>
+                            <tr
+                              onClick={() => toggleExpandedReg(row.interaction_id)}
+                              className="hover:bg-slate-50/70 cursor-pointer transition-colors align-top"
                             >
-                              {row.status_change}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-3 px-4 font-mono text-[#0F172A]">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  )}
+                                  <span className="truncate" title={row.interaction_id}>
+                                    {shortId}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="inline-flex items-center gap-2">
+                                  <DecisionBadge decision={row.baseline_decision} />
+                                  <span className="font-mono text-[#64748B]">
+                                    {formatScore(row.baseline_score)}
+                                  </span>
+                                </div>
+                                {baseReason && (
+                                  <p className="mt-1 text-[11px] text-red-700/90 line-clamp-2">
+                                    {baseReason}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="inline-flex items-center gap-2">
+                                  <DecisionBadge decision={row.candidate_decision} />
+                                  <span className="font-mono text-[#64748B]">
+                                    {formatScore(row.candidate_score)}
+                                  </span>
+                                </div>
+                                {candReason ? (
+                                  <p className="mt-1 text-[11px] text-amber-800/90 line-clamp-2">
+                                    {candReason}
+                                  </p>
+                                ) : row.candidate_decision === 'PASS' ? (
+                                  <p className="mt-1 text-[11px] text-emerald-700">
+                                    All active metrics passed
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium capitalize ${
+                                    row.status_change === 'fixed'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : row.status_change === 'regressed'
+                                      ? 'bg-red-50 text-red-700 border border-red-200'
+                                      : 'bg-slate-100 text-[#64748B] border border-[#E2E8F0]'
+                                  }`}
+                                >
+                                  {row.status_change}
+                                </span>
+                              </td>
+                            </tr>
+
+                            {isExpanded && (
+                              <tr className="bg-slate-50/60">
+                                <td colSpan={4} className="px-6 py-4 space-y-3">
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5">
+                                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                        Before (Baseline Failure Reasons)
+                                      </div>
+                                      {row.baseline_reasons && row.baseline_reasons.length > 0 ? (
+                                        <ul className="list-disc pl-4 space-y-1 text-[11px] text-red-700">
+                                          {row.baseline_reasons.map((r, i) => (
+                                            <li key={i}>{r}</li>
+                                          ))}
+                                        </ul>
+                                      ) : (
+                                        <p className="text-[11px] text-slate-500">No failure reasons recorded.</p>
+                                      )}
+                                    </div>
+
+                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5">
+                                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                        After (Candidate Evaluation Reasons)
+                                      </div>
+                                      {row.candidate_reasons && row.candidate_reasons.length > 0 ? (
+                                        <ul className="list-disc pl-4 space-y-1 text-[11px] text-amber-800">
+                                          {row.candidate_reasons.map((r, i) => (
+                                            <li key={i}>{r}</li>
+                                          ))}
+                                        </ul>
+                                      ) : (
+                                        <p className="text-[11px] text-emerald-700">
+                                          Passed all active metrics cleanly.
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {allMetricKeys.length > 0 && (
+                                    <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                                      <table className="w-full text-left text-[11px] border-collapse">
+                                        <thead>
+                                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                                            <th className="py-1.5 px-3 font-medium">Metric</th>
+                                            <th className="py-1.5 px-3 font-medium">Before</th>
+                                            <th className="py-1.5 px-3 font-medium">After</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {allMetricKeys.map((mk) => {
+                                            const bm = baseMetricMap.get(mk);
+                                            const cm = candMetricMap.get(mk);
+                                            return (
+                                              <tr key={mk}>
+                                                <td className="py-1.5 px-3 font-medium text-slate-800">
+                                                  {formatMetricName(mk)}
+                                                </td>
+                                                <td className="py-1.5 px-3 font-mono text-slate-600">
+                                                  {bm ? `${formatScore(bm.score)} (${bm.status})` : '—'}
+                                                </td>
+                                                <td className="py-1.5 px-3 font-mono text-slate-800">
+                                                  {cm ? `${formatScore(cm.score)} (${cm.status})` : '—'}
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

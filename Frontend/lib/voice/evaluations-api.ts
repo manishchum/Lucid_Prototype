@@ -607,6 +607,7 @@ export interface SimulationItem {
 export async function runAdversarialSimulation(payload: {
   personas: string[];
   custom_persona?: string;
+  custom_personas?: string[];
   system_prompt: string;
   brand_name?: string;
   campaign_id?: string;
@@ -618,6 +619,14 @@ export async function runAdversarialSimulation(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow<{ items: SimulationItem[]; total: number }>(res);
+}
+
+export interface RegressionMetricItem {
+  metric_name: string;
+  score: number | null;
+  passed: boolean | null;
+  status: string;
+  reason?: string;
 }
 
 export interface RegressionGateResponse {
@@ -632,8 +641,12 @@ export interface RegressionGateResponse {
     interaction_id: string;
     baseline_decision: EvaluationDecision;
     baseline_score: number | null;
+    baseline_reasons?: string[];
+    baseline_metrics?: RegressionMetricItem[];
     candidate_decision: EvaluationDecision;
     candidate_score: number | null;
+    candidate_reasons?: string[];
+    candidate_metrics?: RegressionMetricItem[];
     status_change: 'fixed' | 'regressed' | 'unchanged';
   }>;
 }

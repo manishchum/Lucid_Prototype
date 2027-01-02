@@ -60,21 +60,33 @@ async def evaluate_dynamic_metric(
             reason=f"Metric '{display_name}' has no prompt configured in the database.",
         )
 
-    context_parts = [db_prompt]
-    if profile.expected_brand_name:
-        context_parts.append(f"Expected brand/organization identity: {profile.expected_brand_name}")
-    if profile.agent_prompt:
-        context_parts.append(f"Agent system prompt reference:\n{profile.agent_prompt[:2000]}")
-    if profile.guardrails:
-        context_parts.append("Profile guardrails:\n" + "\n".join(f"- {g}" for g in profile.guardrails))
-    if profile.required_questions:
-        context_parts.append("Required questions:\n" + "\n".join(f"- {q}" for q in profile.required_questions))
-    if profile.expected_flow_steps:
-        context_parts.append("Expected flow steps:\n" + "\n".join(f"- {s}" for s in profile.expected_flow_steps))
-    if profile.language_requirements:
-        context_parts.append(f"Language requirements: {profile.language_requirements}")
+    criteria = db_prompt
+    replacements = {
+        "{{brand}}": profile.expected_brand_name or "",
+        "{{agent_prompt}}": (profile.agent_prompt or "")[:2000],
+        "{{guardrails}}": "\n".join(f"- {g}" for g in profile.guardrails) if profile.guardrails else "",
+        "{{required_questions}}": "\n".join(f"- {q}" for q in profile.required_questions) if profile.required_questions else "",
+        "{{flow_steps}}": "\n".join(f"- {s}" for s in profile.expected_flow_steps) if profile.expected_flow_steps else "",
+        "{{language}}": profile.language_requirements or "",
+    }
+    for placeholder, val in replacements.items():
+        if placeholder in criteria:
+            criteria = criteria.replace(placeholder, val)
 
-    criteria = "\n\n".join(context_parts)
+    # Append agent_prompt reference only if not already referenced via placeholder
+    if (
+        profile.agent_prompt
+        and "{{agent_prompt}}" not in db_prompt
+        and metric_cfg.evaluator_type != "summary_comparison"
+    ):
+        criteria = f"{criteria}\n\nAgent system prompt reference:\n{profile.agent_prompt[:2000]}"
+
+    if (
+        profile.required_questions
+        and "{{required_questions}}" not in db_prompt
+        and metric_cfg.evaluator_type != "summary_comparison"
+    ):
+        criteria = f"{criteria}\n\nRequired questions:\n" + "\n".join(f"- {q}" for q in profile.required_questions)
 
     if metric_cfg.evaluator_type == "summary_comparison":
         early = is_early_disconnect(conv)
