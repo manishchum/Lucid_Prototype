@@ -159,7 +159,7 @@ def test_repeat_submission_returns_the_saved_result(monkeypatch, stored_answers)
     # the request sends ["a","a"]; the saved ["b","b"] must be what comes back
     assert status == 200 and body["employee_assessment_id"] == "ea-0"
     assert body["feedback"] == "first feedback"
-    assert [a["userAnswer"] for a in body["correctAnswers"]] == ["b", "b"]
+    assert body["score"] == 1  # this row has no stored grade, so the saved ["b","b"] is graded
     assert not {"upsert", "update", "ai"} & set(_kinds(db))
     assert ("limit", "gpt-feedback", None) not in db.events
 
@@ -177,8 +177,16 @@ def test_losing_a_concurrent_first_submission_returns_the_winner(monkeypatch):
     db = _DB(saved=_saved_row(), hidden_lookups=1)
     status, body = _run(monkeypatch, db)
     assert status == 200 and body["employee_assessment_id"] == "ea-0" and body["feedback"] == "first feedback"
-    assert [a["userAnswer"] for a in body["correctAnswers"]] == ["b", "b"]
     assert not {"upsert", "update", "ai"} & set(_kinds(db))
+
+
+def test_retry_never_rebuilds_the_attempt_from_todays_questions(monkeypatch):
+    # editing a correctly answered question leaves the grade and feedback identical
+    edited = [QUESTIONS[0], dict(QUESTIONS[1], question="edited after the attempt")]
+    monkeypatch.setattr(sys.modules[__name__], "QUESTIONS", edited)
+    status, body = _run(monkeypatch, _DB(saved=_saved_row()))
+    assert status == 200 and body["score"] == 1 and body["correctAnswers"] is None
+    assert body["questionFeedback"] == json.loads(_saved_row()["question_feedback"])
 
 
 def test_retry_after_the_quiz_changed_returns_the_stored_grade(monkeypatch):
@@ -186,7 +194,7 @@ def test_retry_after_the_quiz_changed_returns_the_stored_grade(monkeypatch):
     status, body = _run(monkeypatch, _DB(saved=old))
     assert status == 200 and (body["score"], body["maxScore"], body["percentage"]) == (3, 3, 100)
     assert body["questionFeedback"] == ["Correct! Well done."] * 3
-    assert body["correctAnswers"] is None  # a breakdown of today's questions would contradict the grade
+    assert body["correctAnswers"] is None
 
 
 def test_a_row_without_answers_is_filled_once(monkeypatch):
