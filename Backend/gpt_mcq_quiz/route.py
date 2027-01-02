@@ -1,8 +1,10 @@
 import os
 import re
 import json
+import asyncio
 import hashlib
 from typing import Any, Dict, List, Optional
+import httpx
 
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
@@ -40,6 +42,132 @@ router = APIRouter()
 # -----------------------------
 # Deep comparison helpers for modules
 # -----------------------------
+QUIZ_LANGUAGE_NAMES: Dict[str, str] = {
+    "en": "English",
+    "hi": "Hindi",
+    "hinglish": "Hinglish",
+    "de": "German",
+    "ru": "Russian",
+    "fr": "French",
+    "it": "Italian",
+    "es": "Spanish",
+    "pl": "Polish",
+    "uk": "Ukrainian",
+    "ro": "Romanian",
+    "nl": "Dutch",
+    "kn": "Kannada",
+    "bn": "Bengali",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "mr": "Marathi",
+    "pa": "Punjabi",
+    "gu": "Gujarati",
+    "ur": "Urdu",
+    "or": "Odia",
+}
+
+QUIZ_NAME_TO_CODE: Dict[str, str] = {
+    name.lower(): code for code, name in QUIZ_LANGUAGE_NAMES.items()
+}
+QUIZ_NAME_TO_CODE["ukraine"] = "uk"
+
+
+def _get_company_quiz_languages(query_client: Any, company_id: Optional[str]) -> List[str]:
+    langs: List[str] = ["en"]
+    if not company_id:
+        return langs
+    try:
+        comp_res = (
+            query_client.table("companies")
+            .select("subscription_addons")
+            .eq("company_id", str(company_id))
+            .maybe_single()
+            .execute()
+        )
+        comp_data = getattr(comp_res, "data", None)
+        addons = comp_data.get("subscription_addons") if isinstance(comp_data, dict) else []
+        if isinstance(addons, str):
+            try:
+                addons = json.loads(addons)
+            except Exception:
+                addons = [x.strip() for x in addons.split(",") if x.strip()]
+        if isinstance(addons, list):
+            for item in addons:
+                raw = str(item or "").strip().lower()
+                code = raw if raw in QUIZ_LANGUAGE_NAMES else QUIZ_NAME_TO_CODE.get(raw)
+                if code and code not in langs:
+                    langs.append(code)
+    except Exception as exc:
+        print("[gpt-mcq-quiz] Error reading company languages:", exc)
+    return langs
+
+
+async def _translate_quiz_to_language(quiz: List[Any], lang_code: str) -> Optional[List[Any]]:
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key or not isinstance(quiz, list) or len(quiz) == 0:
+        return None
+
+    lang_name = QUIZ_LANGUAGE_NAMES.get(lang_code, lang_code)
+    prompt = (
+        f"Translate the following JSON array of multiple-choice quiz questions into {lang_name}.\n"
+        "Rules:\n"
+        "1. Return ONLY a valid JSON array with the EXACT same length and structure.\n"
+        "2. Translate 'question', each item in 'options' (keep exact order and count), 'correct' (or 'answer') so it matches the exact translated option string in 'options', and 'explanation' if present.\n"
+        "3. Keep 'bloom' unchanged.\n\n"
+        f"Input JSON:\n{json.dumps(quiz, ensure_ascii=False)}"
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            resp = await client.post(url, json=payload)
+        if resp.status_code != 200:
+            print(f"[gpt-mcq-quiz] Translation to {lang_code} failed ({resp.status_code}): {resp.text[:200]}")
+            return None
+        data = resp.json()
+        raw_text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+        )
+        cleaned_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw_text).strip(), flags=re.IGNORECASE)
+        translated = json.loads(cleaned_text)
+        if isinstance(translated, list) and len(translated) == len(quiz):
+            return translated
+    except Exception as exc:
+        print(f"[gpt-mcq-quiz] Exception translating quiz to {lang_code}: {exc}")
+    return None
+
+
+async def _build_missing_quiz_translations(
+    quiz: List[Any],
+    company_langs: List[str],
+    existing_translations: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    translations: Dict[str, Any] = dict(existing_translations or {})
+    missing = [code for code in company_langs if code != "en" and not translations.get(code)]
+    if not missing:
+        return translations
+
+    results = await asyncio.gather(
+        *[_translate_quiz_to_language(quiz, code) for code in missing],
+        return_exceptions=True,
+    )
+    for code, res in zip(missing, results):
+        if isinstance(res, list) and len(res) > 0:
+            translations[code] = res
+    return translations
+
+
 def normalizeModules(modules: Any):
     if not isinstance(modules, list):
         return []
@@ -334,12 +462,13 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
                 print("[gpt-mcq-quiz] Error querying processed_modules by original_module_id:", e)
 
         # If no processed module found, fallback to training_modules and create processed entry
+        trainingModule = None
         if not processedModuleId:
             try:
                 tmRes = (
                     query_client
                     .table("training_modules")
-                    .select("module_id, title, gpt_summary")
+                    .select("module_id, title, gpt_summary, company_id")
                     .eq("module_id", moduleId)
                     .maybe_single()
                     .execute()
@@ -420,23 +549,72 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
         moduleTitle = (existingProcessed.get("title") if isinstance(existingProcessed, dict) else "") or ""
         moduleContent = (existingProcessed.get("content") if isinstance(existingProcessed, dict) else "") or ""
 
+        resolved_company_id = trainingModule.get("company_id") if isinstance(trainingModule, dict) else None
+        if not resolved_company_id and isinstance(existingProcessed, dict) and existingProcessed.get("original_module_id"):
+            try:
+                tm_comp_res = (
+                    query_client.table("training_modules")
+                    .select("company_id")
+                    .eq("module_id", str(existingProcessed.get("original_module_id")))
+                    .maybe_single()
+                    .execute()
+                )
+                tm_comp_data = getattr(tm_comp_res, "data", None)
+                if isinstance(tm_comp_data, dict):
+                    resolved_company_id = tm_comp_data.get("company_id")
+            except Exception:
+                pass
+        if not resolved_company_id:
+            resolved_company_id = body.get("companyId")
+        if not resolved_company_id and body.get("userId"):
+            try:
+                u_comp_res = (
+                    query_client.table("users")
+                    .select("company_id")
+                    .eq("user_id", str(body.get("userId")))
+                    .maybe_single()
+                    .execute()
+                )
+                u_comp_data = getattr(u_comp_res, "data", None)
+                if isinstance(u_comp_data, dict):
+                    resolved_company_id = u_comp_data.get("company_id")
+            except Exception:
+                pass
+        company_langs = _get_company_quiz_languages(query_client, resolved_company_id)
+        print(f"[gpt-mcq-quiz] resolved_company_id={resolved_company_id}, company_langs={company_langs}")
+
         # Existing quiz check with Redis cache
         quiz_cache_key = f"quiz:module:{processedModuleId}:{learningStyle}"
         cached_quiz = get_cache(quiz_cache_key)
         if cached_quiz and isinstance(cached_quiz, dict) and cached_quiz.get("quiz"):
-            return JSONResponse(content=cached_quiz)
+            cached_langs = set(cached_quiz.get("availableLanguages") or ["en"])
+            if all(lang in cached_langs for lang in company_langs):
+                return JSONResponse(content=cached_quiz)
 
-        assessmentsRes = (
-            query_client
-                .table("assessments")
-            .select("assessment_id, questions")
-            .eq("type", "module")
-            .eq("processed_module_id", processedModuleId)
-            .eq("learning_style", learningStyle)
-            .order("assessment_id", desc=True)
-            .limit(1)
-            .execute()
-        )
+        try:
+            assessmentsRes = (
+                query_client
+                    .table("assessments")
+                .select("assessment_id, questions, questions_translations")
+                .eq("type", "module")
+                .eq("processed_module_id", processedModuleId)
+                .eq("learning_style", learningStyle)
+                .order("assessment_id", desc=True)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            assessmentsRes = (
+                query_client
+                    .table("assessments")
+                .select("assessment_id, questions")
+                .eq("type", "module")
+                .eq("processed_module_id", processedModuleId)
+                .eq("learning_style", learningStyle)
+                .order("assessment_id", desc=True)
+                .limit(1)
+                .execute()
+            )
 
         assessmentsList = getattr(assessmentsRes, "data", None)
         existing = assessmentsList[0] if isinstance(assessmentsList, list) and len(assessmentsList) > 0 else None
@@ -445,13 +623,37 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
             try:
                 quizExisting = existing.get("questions")
                 quizExisting = quizExisting if isinstance(quizExisting, list) else json.loads(quizExisting)
-                payload = {"quiz": quizExisting, "assessmentId": existing.get("assessment_id")}
-                set_cache(quiz_cache_key, payload, ttl=86400)
-                return JSONResponse(content=payload)
             except Exception:
-                payload = {"quiz": existing.get("questions"), "assessmentId": existing.get("assessment_id")}
-                set_cache(quiz_cache_key, payload, ttl=86400)
-                return JSONResponse(content=payload)
+                quizExisting = existing.get("questions")
+
+            raw_trans = existing.get("questions_translations")
+            if isinstance(raw_trans, str):
+                try:
+                    raw_trans = json.loads(raw_trans)
+                except Exception:
+                    raw_trans = {}
+            existing_trans = raw_trans if isinstance(raw_trans, dict) else {}
+
+            updated_trans = existing_trans
+            if isinstance(quizExisting, list) and len(quizExisting) > 0:
+                updated_trans = await _build_missing_quiz_translations(quizExisting, company_langs, existing_trans)
+                if len(updated_trans) > len(existing_trans):
+                    try:
+                        query_client.table("assessments").update(
+                            {"questions_translations": updated_trans}
+                        ).eq("assessment_id", existing.get("assessment_id")).execute()
+                    except Exception as upd_exc:
+                        print("[gpt-mcq-quiz] Could not persist quiz translations:", upd_exc)
+
+            available_langs = ["en"] + [k for k in updated_trans.keys() if k != "en"]
+            payload = {
+                "quiz": quizExisting,
+                "assessmentId": existing.get("assessment_id"),
+                "translations": updated_trans,
+                "availableLanguages": available_langs,
+            }
+            set_cache(quiz_cache_key, payload, ttl=86400)
+            return JSONResponse(content=payload)
 
         # ✅ TS PER-MODULE PROMPT (preserved EXACT structure/content)
         # prompt = f"""You are an expert instructional designer. Your task is to generate multiple-choice questions (MCQs) from the provided learning content using Bloom's Taxonomy.
@@ -616,21 +818,28 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
                 f"{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
             )
 
+            translations = await _build_missing_quiz_translations(quiz, company_langs)
+            available_langs = ["en"] + [k for k in translations.keys() if k != "en"]
+
             is_conflict = False
             try:
-                insertAssessmentRes = (
-                    query_client
-                    .table("assessments")
-                    .insert({
-                        "assessment_id": stableId,
-                        "type": "module",
-                        "processed_module_id": processedModuleId,
-                        "questions": json.dumps(quiz),
-                        "learning_style": learningStyle,
-                        "company_id": body.get("companyId") or None
-                    })
-                    .execute()
-                )
+                insert_row = {
+                    "assessment_id": stableId,
+                    "type": "module",
+                    "processed_module_id": processedModuleId,
+                    "questions": json.dumps(quiz),
+                    "questions_translations": translations,
+                    "learning_style": learningStyle,
+                    "company_id": resolved_company_id or None,
+                }
+                try:
+                    insertAssessmentRes = query_client.table("assessments").insert(insert_row).execute()
+                except Exception as col_exc:
+                    if "questions_translations" in str(col_exc):
+                        insert_row.pop("questions_translations", None)
+                        insertAssessmentRes = query_client.table("assessments").insert(insert_row).execute()
+                    else:
+                        raise col_exc
                 insertError = getattr(insertAssessmentRes, "error", None)
                 if insertError:
                     insert_code = (
@@ -703,7 +912,9 @@ async def POST(request: Request, auth_ctx: RequestAuth = Depends(get_request_aut
 
             new_quiz_payload = {
                 "quiz": quiz,
-                "assessmentId": stableId
+                "assessmentId": stableId,
+                "translations": translations,
+                "availableLanguages": available_langs,
             }
             set_cache(quiz_cache_key, new_quiz_payload, ttl=86400)
             return JSONResponse(content=new_quiz_payload)

@@ -18,6 +18,8 @@ from utils.redis_client import delete_cache_pattern
 
 router = APIRouter()
 
+SAVED_COLUMNS = "employee_assessment_id, answers, score, max_score, feedback, question_feedback"
+
 # Supabase client (same role as '@/lib/supabase')
 # supabaseUrl = os.getenv("NEXT_PUBLIC_SUPABASE_URL") or os.getenv("SUPABASE_URL") or ""
 # supabaseKey = (
@@ -35,90 +37,10 @@ router = APIRouter()
 baseUrl = os.getenv("NEXT_PUBLIC_BACKEND_URL")
 
 
-@router.post("/submit-assessment")
-async def POST(request: Request):
-    assessmentRes = None
-    try:
-        auth_ctx = get_request_auth_required_from_request(request)
-        user_supabase = supabase
-        if auth_ctx.claims:
-            user_supabase = get_service_supabase_client()
-        body = await request.json()
-
-        user_id = body.get("user_id")
-        assessment_id = body.get("assessment_id")
-        answers = body.get("answers")
-        type = body.get("type")
-
-        if (not user_id) or (not assessment_id) or (answers is None):
-            return JSONResponse(
-                content={"error": "Missing required fields: user_id, assessment_id, and answers are required"},
-                status_code=400
-            )
-
-        if str(user_id) != str(auth_ctx.user_id):
-            return JSONResponse(
-                content={"error": "user_id does not match authenticated token"},
-                status_code=403
-            )
-        await check_rate_limit(user_id=user_id, endpoint="gpt-feedback")
-        # Fetch the assessment questions
-        assessmentRes = (
-            user_supabase
-            .table("assessments")
-            .select("questions, type, processed_module_id, company_id")
-            .eq("assessment_id", assessment_id)
-            .single()
-            .execute()
-        )
-    except HTTPException as e:
-        print("❌ [submit-assessment] HTTP error:", e.detail)
-        return JSONResponse(content={"error": e.detail}, status_code=e.status_code)
-    except Exception as e:
-        print("❌ Error in assessment submission (early stage):", e)
-        return JSONResponse(
-            content={
-                "error": "Failed to process assessment submission",
-                "details": str(e) if str(e) else "Unknown error"
-            },
-            status_code=500
-        )
-
-    assessment = getattr(assessmentRes, "data", None)
-    assessmentError = getattr(assessmentRes, "error", None)
-
-    if assessmentError or (not assessment):
-        print("❌ Error fetching assessment:", assessmentError)
-        return JSONResponse(content={"error": "Assessment not found"}, status_code=404)
-
-    # Parse questions
-    questions: Any = None
-    try:
-        raw_questions = assessment.get("questions") if isinstance(assessment, dict) else None
-
-        questions = json.loads(raw_questions) if isinstance(raw_questions, str) else raw_questions
-
-        # Handle double-encoded JSON (e.g., "[ {...} ]" stored as a JSON string)
-        if isinstance(questions, str):
-            try:
-                questions = json.loads(questions)
-            except Exception:
-                pass
-
-    except Exception as parseError:
-        print("❌ Error parsing assessment questions:", parseError)
-        return JSONResponse(content={"error": "Invalid assessment questions format"}, status_code=500)
-
-    if (not isinstance(questions, list)) or len(questions) == 0:
-        print("❌ No valid questions found in assessment")
-        return JSONResponse(content={"error": "No questions found in assessment"}, status_code=500)
-
-    # Calculate score and generate feedback
+def _grade(questions: List[Any], userAnswers: List[Any]):
     score = 0
-    maxScore = len(questions)
     questionFeedback: List[Any] = []
     correctAnswers: List[Any] = []
-    userAnswers = answers if isinstance(answers, list) else []
 
     # Score each question
     for i in range(len(questions)):
@@ -185,7 +107,183 @@ async def POST(request: Request):
             feedback = explanation or f'Incorrect. The correct answer is: "{correctAnswerText}". You answered: "{userAnswerText}".'
             questionFeedback.append(feedback)
 
-    scorePercentage = round((score / maxScore) * 100) if maxScore > 0 else 0
+    return score, questionFeedback, correctAnswers
+
+
+def _percentage(score: int, maxScore: int) -> int:
+    return round((score / maxScore) * 100) if maxScore > 0 else 0
+
+
+def _standard_feedback(assessment, score: int, maxScore: int, correctAnswers: List[Any]) -> str:
+    scorePercentage = _percentage(score, maxScore)
+    incorrectLines = "\n".join([
+        f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
+        for a in correctAnswers
+        if not a.get("isCorrect")
+    ])
+    return f"""## Quiz Feedback Report
+
+**Assessment:** {assessment.get("type") or "Module"} Quiz
+**Score:** {score}/{maxScore} ({scorePercentage}%)
+
+### Overall Performance Summary
+
+You scored {scorePercentage}% on this assessment. {"Well done!" if scorePercentage >= 70 else "Keep studying to improve your understanding."}
+
+### Areas for Review
+
+{incorrectLines}
+
+### Next Steps
+
+Review the questions you missed and study the related concepts to improve your understanding."""
+
+
+def _stored_list(value: Any) -> List[Any]:
+    """A stored JSON list, or [] when the column holds something else."""
+    try:
+        value = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _build_response(assessment, assessment_id, employee_assessment_id, score, maxScore,
+                    feedback, questionFeedback, correctAnswers):
+    scorePercentage = _percentage(score, maxScore)
+    return JSONResponse(content={
+        "success": True,
+        "score": score,
+        "maxScore": maxScore,
+        "percentage": scorePercentage,
+        "feedback": feedback,
+        "questionFeedback": questionFeedback,
+        "correctAnswers": correctAnswers,
+        "assessment_id": assessment_id,
+        "type": assessment.get("type"),
+        "employee_assessment_id": employee_assessment_id,
+        "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
+    })
+
+
+def _saved_response(saved, questions, assessment, assessment_id):
+    """The first attempt as it was stored. Today's questions may differ from the ones answered,
+    so no per-question breakdown is rebuilt from them."""
+    score, maxScore = saved.get("score"), saved.get("max_score")
+    if score is None:  # a row stored without a grade
+        score = _grade(questions, _stored_list(saved["answers"]))[0]
+    if maxScore is None:
+        maxScore = len(questions)
+    feedback = saved.get("feedback") or _standard_feedback(assessment, score, maxScore, [])
+    return _build_response(assessment, assessment_id, saved.get("employee_assessment_id"), score, maxScore,
+                           feedback, _stored_list(saved.get("question_feedback")), None)
+
+
+@router.post("/submit-assessment")
+async def POST(request: Request):
+    assessmentRes = None
+    try:
+        auth_ctx = get_request_auth_required_from_request(request)
+        user_supabase = supabase
+        if auth_ctx.claims:
+            user_supabase = get_service_supabase_client()
+        body = await request.json()
+
+        user_id = body.get("user_id")
+        assessment_id = body.get("assessment_id")
+        answers = body.get("answers")
+        type = body.get("type")
+
+        if (not user_id) or (not assessment_id) or (answers is None):
+            return JSONResponse(
+                content={"error": "Missing required fields: user_id, assessment_id, and answers are required"},
+                status_code=400
+            )
+
+        if str(user_id) != str(auth_ctx.user_id):
+            return JSONResponse(
+                content={"error": "user_id does not match authenticated token"},
+                status_code=403
+            )
+        # Abuse guard only. The AI feedback limit is checked later and never blocks saving a score.
+        await check_rate_limit(user_id=user_id, endpoint="submit-assessment")
+        # Fetch the assessment questions
+        assessmentRes = (
+            user_supabase
+            .table("assessments")
+            .select("questions, type, processed_module_id, company_id")
+            .eq("assessment_id", assessment_id)
+            .single()
+            .execute()
+        )
+    except HTTPException as e:
+        print("❌ [submit-assessment] HTTP error:", e.detail)
+        return JSONResponse(content={"error": e.detail}, status_code=e.status_code)
+    except Exception as e:
+        print("❌ Error in assessment submission (early stage):", e)
+        return JSONResponse(
+            content={
+                "error": "Failed to process assessment submission",
+                "details": str(e) if str(e) else "Unknown error"
+            },
+            status_code=500
+        )
+
+    assessment = getattr(assessmentRes, "data", None)
+    assessmentError = getattr(assessmentRes, "error", None)
+
+    if assessmentError or (not assessment):
+        print("❌ Error fetching assessment:", assessmentError)
+        return JSONResponse(content={"error": "Assessment not found"}, status_code=404)
+
+    # Parse questions
+    questions: Any = None
+    try:
+        raw_questions = assessment.get("questions") if isinstance(assessment, dict) else None
+
+        questions = json.loads(raw_questions) if isinstance(raw_questions, str) else raw_questions
+
+        # Handle double-encoded JSON (e.g., "[ {...} ]" stored as a JSON string)
+        if isinstance(questions, str):
+            try:
+                questions = json.loads(questions)
+            except Exception:
+                pass
+
+    except Exception as parseError:
+        print("❌ Error parsing assessment questions:", parseError)
+        return JSONResponse(content={"error": "Invalid assessment questions format"}, status_code=500)
+
+    if (not isinstance(questions, list)) or len(questions) == 0:
+        print("❌ No valid questions found in assessment")
+        return JSONResponse(content={"error": "No questions found in assessment"}, status_code=500)
+
+    # A quiz can be attempted once: if a result is already saved, return it (no rewrite, no AI call).
+    def find_saved():
+        savedRes = (
+            user_supabase
+            .table("employee_assessments")
+            .select(SAVED_COLUMNS)
+            .eq("user_id", user_id)
+            .eq("assessment_id", assessment_id)
+            .maybe_single()
+            .execute()
+        )
+        row = getattr(savedRes, "data", None)
+        return row if row and row.get("answers") is not None else None
+
+    try:
+        saved = find_saved()
+    except Exception as lookupError:
+        print("⚠️ Could not check for a saved result:", lookupError)
+        saved = None
+    if saved:
+        return _saved_response(saved, questions, assessment, assessment_id)
+
+    userAnswers = answers if isinstance(answers, list) else []
+    score, questionFeedback, correctAnswers = _grade(questions, userAnswers)
+    maxScore = len(questions)
+    scorePercentage = _percentage(score, maxScore)
 
     # Generate AI feedback using Gemini
 #     aiFeedback: Optional[str] = None
@@ -264,94 +362,9 @@ async def POST(request: Request):
 # ### Next Steps
 # Review the questions you missed and study the related concepts to improve your understanding."""
 
-        # Generate AI feedback through the centralized AI Gateway.
-    aiFeedback: Optional[str] = None
+    # Standard text: saved with the score, and kept if AI feedback is unavailable.
+    aiFeedback: Optional[str] = _standard_feedback(assessment, score, maxScore, correctAnswers)
 
-    try:
-        performanceSummary = "".join([
-            f'''
-Question {index + 1}: {answer.get("question")}
-User Answer: {answer.get("userAnswer")}
-Correct Answer: {answer.get("correctAnswer")}
-Result: {'✓ Correct' if answer.get("isCorrect") else '✗ Incorrect'}
-Bloom's Level: {answer.get("bloomLevel") or 'N/A'}
-{('Explanation: ' + str(answer.get("explanation"))) if (answer.get("explanation") and (not answer.get("isCorrect"))) else ''}
-'''
-            for index, answer in enumerate(correctAnswers)
-        ])
-
-        ai_response = await AI.execute(
-            AIRequest(
-                feature="assessment_feedback",
-                company_id=str(assessment.get("company_id") or ""),
-                user_id=str(user_id),
-                route="/submit-assessment",
-                variables={
-                    "assessmentType": assessment.get("type") or "Module",
-                    "score": score,
-                    "maxScore": maxScore,
-                    "scorePercentage": scorePercentage,
-                    "performanceSummary": performanceSummary,
-                },
-                response_format="text",
-            )
-        )
-
-        if ai_response and ai_response.content:
-            rawFeedback = ai_response.content
-
-            # Standardize the response format.
-            import re
-
-            # Remove markdown code blocks.
-            rawFeedback = re.sub(
-                r"```[\s\S]*?```",
-                "",
-                rawFeedback
-            )
-
-            # Ensure consistent heading format.
-            rawFeedback = re.sub(
-                r"^#+\s*",
-                "## ",
-                rawFeedback,
-                flags=re.MULTILINE
-            )
-
-            # Clean up extra whitespace.
-            rawFeedback = re.sub(
-                r"\n{3,}",
-                "\n\n",
-                rawFeedback
-            )
-
-            aiFeedback = rawFeedback.strip()
-
-    except Exception as feedbackError:
-        print("🤖 Error generating AI feedback:", feedbackError)
-
-        incorrectLines = "\n".join([
-            f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
-            for a in correctAnswers
-            if not a.get("isCorrect")
-        ])
-
-        aiFeedback = f"""## Quiz Feedback Report
-
-**Assessment:** {assessment.get("type") or "Module"} Quiz
-**Score:** {score}/{maxScore} ({scorePercentage}%)
-
-### Overall Performance Summary
-
-You scored {scorePercentage}% on this assessment. {"Well done!" if scorePercentage >= 70 else "Keep studying to improve your understanding."}
-
-### Areas for Review
-
-{incorrectLines}
-
-### Next Steps
-
-Review the questions you missed and study the related concepts to improve your understanding."""
     # Save the assessment result
     rowToSave = {
         "user_id": user_id,
@@ -364,60 +377,31 @@ Review the questions you missed and study the related concepts to improve your u
         "completed_at": __import__("datetime").datetime.utcnow().isoformat()
     }
 
-    savedResult: Any = None
-    saveError: Any = None
-
-    # Prefer deterministic upsert if a suitable unique constraint exists.
-    upsertRes = (
-        user_supabase
-        .table("employee_assessments")
-        .upsert(rowToSave, on_conflict="user_id, assessment_id")
-        .execute()
-    )
-    savedResult = getattr(upsertRes, "data", None)
-    saveError = getattr(upsertRes, "error", None)
-
-    # If the DB doesn't have a unique constraint for ON CONFLICT, fall back to update-if-exists.
-    if saveError and isinstance(saveError, dict) and saveError.get("code") == "42P10":
-        print("⚠️ employee_assessments upsert fell back (missing unique constraint):", saveError)
-
-        existingRes = (
+    # First attempt wins: the unique (user_id, assessment_id) constraint decides between concurrent requests.
+    try:
+        savedResult = (
             user_supabase
             .table("employee_assessments")
-            .select("employee_assessment_id")
-            .eq("user_id", user_id)
-            .eq("assessment_id", assessment_id)
-            .order("completed_at", desc=True)
-            .limit(1)
-            .maybe_single()
+            .upsert(rowToSave, on_conflict="user_id,assessment_id", ignore_duplicates=True)
             .execute()
-        )
-        existing = getattr(existingRes, "data", None)
-        existingErr = getattr(existingRes, "error", None)
-
-        if existingErr:
-            saveError = existingErr
-        elif isinstance(existing, dict) and existing.get("employee_assessment_id"):
-            updRes = (
+        ).data
+        if not savedResult:
+            # A row can exist with no answers yet; only then may it be filled.
+            savedResult = (
                 user_supabase
                 .table("employee_assessments")
                 .update(rowToSave)
-                .eq("employee_assessment_id", existing.get("employee_assessment_id"))
+                .eq("user_id", user_id)
+                .eq("assessment_id", assessment_id)
+                .is_("answers", "null")
                 .execute()
-            )
-            savedResult = getattr(updRes, "data", None)
-            saveError = getattr(updRes, "error", None)
-        else:
-            insRes = (
-                user_supabase
-                .table("employee_assessments")
-                .insert(rowToSave)
-                .execute()
-            )
-            savedResult = getattr(insRes, "data", None)
-            saveError = getattr(insRes, "error", None)
-
-    if saveError:
+            ).data
+        if not savedResult:
+            winner = find_saved()
+            if not winner:
+                raise RuntimeError("result was neither saved nor found")
+            return _saved_response(winner, questions, assessment, assessment_id)
+    except Exception as saveError:
         print("❌ Error saving assessment result:", saveError)
         return JSONResponse(content={"error": "Failed to save assessment result"}, status_code=500)
 
@@ -470,12 +454,7 @@ Review the questions you missed and study the related concepts to improve your u
                 baseline_completion_error
             )
 
-    # Extract employee_assessment_id from savedResult (supabase-py returns list usually)
-    employee_assessment_id = None
-    if isinstance(savedResult, list) and len(savedResult) > 0 and isinstance(savedResult[0], dict):
-        employee_assessment_id = savedResult[0].get("employee_assessment_id")
-    elif isinstance(savedResult, dict):
-        employee_assessment_id = savedResult.get("employee_assessment_id")
+    employee_assessment_id = savedResult[0].get("employee_assessment_id")
 
     # If this is a module assessment, update module progress
     # if assessment.get("type") == "module" and assessment.get("processed_module_id"):
@@ -567,19 +546,61 @@ Review the questions you missed and study the related concepts to improve your u
         except Exception as moduleError:
             print("📚 Error updating module completion:", moduleError)
 
+    # AI feedback comes last, so a slow model or an exhausted limit can never lose the score.
+    try:
+        await check_rate_limit(user_id=user_id, endpoint="gpt-feedback")
+
+        performanceSummary = "".join([
+            f'''
+Question {index + 1}: {answer.get("question")}
+User Answer: {answer.get("userAnswer")}
+Correct Answer: {answer.get("correctAnswer")}
+Result: {'✓ Correct' if answer.get("isCorrect") else '✗ Incorrect'}
+Bloom's Level: {answer.get("bloomLevel") or 'N/A'}
+{('Explanation: ' + str(answer.get("explanation"))) if (answer.get("explanation") and (not answer.get("isCorrect"))) else ''}
+'''
+            for index, answer in enumerate(correctAnswers)
+        ])
+
+        ai_response = await AI.execute(
+            AIRequest(
+                feature="assessment_feedback",
+                company_id=str(assessment.get("company_id") or ""),
+                user_id=str(user_id),
+                route="/submit-assessment",
+                variables={
+                    "assessmentType": assessment.get("type") or "Module",
+                    "score": score,
+                    "maxScore": maxScore,
+                    "scorePercentage": scorePercentage,
+                    "performanceSummary": performanceSummary,
+                },
+                response_format="text",
+            )
+        )
+
+        if ai_response and ai_response.content:
+            import re
+
+            text = re.sub(r"```[\s\S]*?```", "", ai_response.content)     # remove code blocks
+            text = re.sub(r"^#+\s*", "## ", text, flags=re.MULTILINE)       # consistent headings
+            aiFeedback = re.sub(r"\n{3,}", "\n\n", text).strip()
+
+            # The database trigger copies this to module_progress.
+            (
+                user_supabase
+                .table("employee_assessments")
+                .update({"feedback": aiFeedback})
+                .eq("user_id", user_id)
+                .eq("assessment_id", assessment_id)
+                .execute()
+            )
+
+    except Exception as feedbackError:
+        print("🤖 AI feedback skipped, standard text kept:", feedbackError)
+
     from utils.redis_client import invalidate_user_caches
     invalidate_user_caches(user_id)
     # Return the complete result
-    return JSONResponse(content={
-        "success": True,
-        "score": score,
-        "maxScore": maxScore,
-        "percentage": scorePercentage,
-        "feedback": aiFeedback,
-        "questionFeedback": questionFeedback,
-        "correctAnswers": correctAnswers,
-        "assessment_id": assessment_id,
-        "type": assessment.get("type"),
-        "employee_assessment_id": employee_assessment_id,
-        "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
-    })
+    return _build_response(assessment, assessment_id, employee_assessment_id, score, maxScore,
+                           aiFeedback, questionFeedback, correctAnswers)

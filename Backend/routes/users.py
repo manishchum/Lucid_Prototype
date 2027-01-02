@@ -642,13 +642,22 @@ async def get_user_by_phone_route(
 
 @router.post("/record-login")
 async def record_user_login_route(
+    request: Request,
     auth_ctx: RequestAuth = Depends(get_request_auth_required),
 ):
     user_id = auth_ctx.user_id
     if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
-        
-    result = await record_login_in_db(user_id)
+
+    platform = (request.headers.get("X-Platform") or "mobile").strip().lower()
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("platform"):
+            platform = str(body.get("platform")).strip().lower()
+    except Exception:
+        pass
+
+    result = await record_login_in_db(user_id, platform=platform)
     if result.get("error"):
         raise HTTPException(status_code=500, detail=result["error"])
         

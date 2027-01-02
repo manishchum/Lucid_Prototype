@@ -41,17 +41,25 @@ def normalize_phone(phone: str) -> str:
     # fallback
     return f"+{digits}"
 
-async def record_login_in_db(user_id: str) -> Dict[str, Any]:
+async def record_login_in_db(user_id: str, platform: str = "mobile") -> Dict[str, Any]:
     """
-    Update last_login timestamp and increment login_count for a user.
+    Update last_login (mobile/app) or last_web_login (web) timestamp and increment login_count for a user.
     """
     try:
         service_client = get_service_supabase_client()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        normalized_platform = str(platform or "mobile").strip().lower()
+
+        if normalized_platform == "web":
+            service_client.table("users").update({
+                "last_web_login": now_iso,
+                "updated_at": now_iso
+            }).eq("user_id", user_id).execute()
+            return {"data": {"last_web_login": now_iso, "platform": "web"}, "error": None}
+
         user_resp = service_client.table("users").select("login_count").eq("user_id", user_id).limit(1).execute()
         rows = user_resp.data if hasattr(user_resp, 'data') else []
         current_count = int(rows[0].get("login_count") or 0) if rows else 0
-        
-        now_iso = datetime.now(timezone.utc).isoformat()
         new_count = current_count + 1
         
         service_client.table("users").update({
