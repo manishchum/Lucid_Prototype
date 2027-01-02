@@ -167,19 +167,16 @@ def _build_response(assessment, assessment_id, employee_assessment_id, score, ma
 
 
 def _saved_response(saved, questions, assessment, assessment_id):
-    """The first attempt as it was graded, even if the questions or grading have changed since."""
-    score, questionFeedback, correctAnswers = _grade(questions, _stored_list(saved["answers"]))
-    maxScore = len(questions)
-    savedScore = score if saved.get("score") is None else saved["score"]
-    savedMax = maxScore if saved.get("max_score") is None else saved["max_score"]
-    savedFeedback = _stored_list(saved.get("question_feedback")) or questionFeedback
-    # shortcut: no snapshot of the questions is stored, so a changed quiz is detected by its grade and
-    # the breakdown is left out; store the breakdown with the result if quizzes become editable.
-    if (savedScore, savedMax, savedFeedback) != (score, maxScore, questionFeedback):
-        correctAnswers = None
-    feedback = saved.get("feedback") or _standard_feedback(assessment, savedScore, savedMax, correctAnswers or [])
-    return _build_response(assessment, assessment_id, saved.get("employee_assessment_id"), savedScore,
-                           savedMax, feedback, savedFeedback, correctAnswers)
+    """The first attempt as it was stored. Today's questions may differ from the ones answered,
+    so no per-question breakdown is rebuilt from them."""
+    score, maxScore = saved.get("score"), saved.get("max_score")
+    if score is None:  # a row stored without a grade
+        score = _grade(questions, _stored_list(saved["answers"]))[0]
+    if maxScore is None:
+        maxScore = len(questions)
+    feedback = saved.get("feedback") or _standard_feedback(assessment, score, maxScore, [])
+    return _build_response(assessment, assessment_id, saved.get("employee_assessment_id"), score, maxScore,
+                           feedback, _stored_list(saved.get("question_feedback")), None)
 
 
 @router.post("/submit-assessment")
