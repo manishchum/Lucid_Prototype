@@ -54,6 +54,26 @@ def _get_apple_review_config() -> Tuple[bool, str, str]:
     return enabled and bool(phone) and bool(otp), phone, otp
 
 
+def _count(key: str, window: int) -> int:
+    """Increment a counter that expires. MULTI/EXEC, so it cannot be left without an expiry."""
+    pipe = redis_client.pipeline()
+    pipe.set(key, 0, ex=window, nx=True)
+    pipe.incr(key)
+    return pipe.execute()[1]
+
+
+def _blocked_for(key: str, limit: int, window: int) -> int:
+    """Seconds until a counter at its limit resets, or 0 if it is under the limit."""
+    count = redis_client.get(key)
+    if not count or int(count) < limit:
+        return 0
+    ttl = redis_client.ttl(key)
+    if ttl == -1:  # stuck without an expiry: it would block for ever
+        redis_client.expire(key, window)
+        return window
+    return max(ttl, 1)
+
+
 def is_apple_review_phone(phone: str) -> bool:
     """
     Returns True only when APPLE_REVIEW_MODE=true, APPLE_REVIEW_PHONE and APPLE_REVIEW_OTP
@@ -74,7 +94,7 @@ def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
         return False, "REVIEW_MODE_DISABLED"
     wrong_key = f"otp_review_wrong:{review_phone}"
     try:
-        if int(redis_client.get(wrong_key) or 0) >= REVIEW_MAX_WRONG_PER_WINDOW:
+        if _blocked_for(wrong_key, REVIEW_MAX_WRONG_PER_WINDOW, RESEND_WINDOW_SECONDS):
             return False, "MAX_ATTEMPTS_EXCEEDED"
     except Exception as e:
         logger.error(f"Error checking review OTP attempts: {e}")
@@ -85,8 +105,7 @@ def verify_apple_review_otp(phone: str, code: str) -> Tuple[bool, str]:
         return True, "SUCCESS"
 
     try:
-        if redis_client.incr(wrong_key) == 1:
-            redis_client.expire(wrong_key, RESEND_WINDOW_SECONDS)
+        _count(wrong_key, RESEND_WINDOW_SECONDS)
     except Exception as e:
         logger.error(f"Error counting review OTP attempts: {e}")
     return False, "INVALID_CODE"
@@ -118,10 +137,8 @@ def check_window_limit(phone: str) -> Tuple[bool, int]:
     masked_phone = mask_phone_number(normalized_phone)
     hourly_key = f"otp_hourly:{normalized_phone}"
     try:
-        current_count = redis_client.get(hourly_key)
-        if current_count and int(current_count) >= WINDOW_RESEND_LIMIT:
-            ttl = redis_client.ttl(hourly_key)
-            return True, max(ttl, 1)
+        wait = _blocked_for(hourly_key, WINDOW_RESEND_LIMIT, RESEND_WINDOW_SECONDS)
+        return wait > 0, wait
     except Exception as e:
         logger.warning(f"Error checking OTP resend limit for {masked_phone}: {e}")
     return False, 0
@@ -135,9 +152,8 @@ def check_daily_limit(phone: str) -> Tuple[bool, int]:
     normalized_phone = normalize_phone_number(phone)
     daily_key = f"otp_daily:{normalized_phone}"
     try:
-        current_count = redis_client.get(daily_key)
-        if current_count and int(current_count) >= DAILY_RESEND_LIMIT:
-            return True, max(redis_client.ttl(daily_key), 1)
+        wait = _blocked_for(daily_key, DAILY_RESEND_LIMIT, DAILY_TTL_SECONDS)
+        return wait > 0, wait
     except Exception as e:
         logger.warning(f"Error checking OTP daily limit for {mask_phone_number(normalized_phone)}: {e}")
     return False, 0
@@ -154,9 +170,8 @@ def check_ip_daily_limit(phone: str, client_ip: str) -> Tuple[bool, int]:
     """
     key = _ip_daily_key(phone, client_ip)
     try:
-        current_count = redis_client.get(key)
-        if current_count and int(current_count) >= DAILY_PER_IP_LIMIT:
-            return True, max(redis_client.ttl(key), 1)
+        wait = _blocked_for(key, DAILY_PER_IP_LIMIT, DAILY_TTL_SECONDS)
+        return wait > 0, wait
     except Exception as e:
         logger.warning(f"Error checking OTP per-IP daily limit: {e}")
     return False, 0
@@ -165,8 +180,7 @@ def check_ip_daily_limit(phone: str, client_ip: str) -> Tuple[bool, int]:
 def count_ip_daily(phone: str, client_ip: str) -> None:
     key = _ip_daily_key(phone, client_ip)
     try:
-        if redis_client.incr(key) == 1:
-            redis_client.expire(key, DAILY_TTL_SECONDS)
+        _count(key, DAILY_TTL_SECONDS)
     except Exception as e:
         logger.warning(f"Error counting OTP per-IP daily volume: {e}")
 
@@ -184,13 +198,10 @@ def _count_daily_sms(phone: str) -> None:
     """Per-number daily count, plus one alert when total volume for the day is unusually high."""
     try:
         daily_key = f"otp_daily:{phone}"
-        if redis_client.incr(daily_key) == 1:
-            redis_client.expire(daily_key, DAILY_TTL_SECONDS)
+        _count(daily_key, DAILY_TTL_SECONDS)
 
         total_key = f"otp_sms_total:{datetime.now(timezone.utc).date().isoformat()}"
-        total = redis_client.incr(total_key)
-        if total == 1:
-            redis_client.expire(total_key, DAILY_TTL_SECONDS * 2)
+        total = _count(total_key, DAILY_TTL_SECONDS * 2)
         if total == DAILY_SMS_ALERT:
             logger.error(f"[SMS OTP] ALERT: {DAILY_SMS_ALERT} codes sent today. Check for abuse.")
     except Exception as e:
@@ -219,10 +230,7 @@ def generate_and_store_otp(phone: str) -> str:
         redis_client.delete(attempts_key)
 
         # Track requests in the current window
-        if not redis_client.exists(hourly_key):
-            redis_client.setex(hourly_key, RESEND_WINDOW_SECONDS, 1)
-        else:
-            redis_client.incr(hourly_key)
+        _count(hourly_key, RESEND_WINDOW_SECONDS)
 
         _count_daily_sms(normalized_phone)
         logger.info(f"Generated secure OTP for {masked_phone}")
@@ -268,8 +276,7 @@ def verify_otp_code(phone: str, code: str) -> Tuple[bool, str]:
             return True, "SUCCESS"
         else:
             # Increment failed attempts
-            new_attempts = redis_client.incr(attempts_key)
-            redis_client.expire(attempts_key, OTP_TTL_SECONDS)
+            new_attempts = _count(attempts_key, OTP_TTL_SECONDS)
 
             if new_attempts >= MAX_VERIFY_ATTEMPTS:
                 redis_client.delete(otp_key)

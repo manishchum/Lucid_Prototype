@@ -51,8 +51,12 @@ class _Query:
     def order(self, *_, **__):
         return self
 
-    def upsert(self, row, **_):
-        self.op, self.payload = "upsert", row
+    def upsert(self, row, ignore_duplicates=False, **_):
+        self.op, self.payload, self.ignore_duplicates = "upsert", row, ignore_duplicates
+        return self
+
+    def is_(self, *_):
+        self.only_unanswered = True
         return self
 
     def update(self, row):
@@ -63,16 +67,23 @@ class _Query:
         if self.table_name == "assessments":
             return _Result({"questions": QUESTIONS, "type": "module", "processed_module_id": None, "company_id": "c"})
         if self.op == "select":
+            if self.db.hidden_lookups:  # a concurrent request has not written yet
+                self.db.hidden_lookups -= 1
+                return _Result(None)
             return _Result(self.db.saved)
+        if self.op == "upsert" and self.ignore_duplicates and self.db.saved:
+            return _Result([])
+        if getattr(self, "only_unanswered", False) and (not self.db.saved or self.db.saved["answers"] is not None):
+            return _Result([])
         self.db.events.append((self.op, self.table_name, self.payload))
-        if self.op == "upsert":
+        if self.op == "upsert" or getattr(self, "only_unanswered", False):
             return _Result([{"employee_assessment_id": "ea-1", **self.payload}])
         return _Result([])
 
 
 class _DB:
-    def __init__(self, saved=None):
-        self.saved, self.events = saved, []
+    def __init__(self, saved=None, hidden_lookups=0):
+        self.saved, self.events, self.hidden_lookups = saved, [], hidden_lookups
 
     def table(self, name):
         return _Query(self, name)
@@ -151,6 +162,37 @@ def test_repeat_submission_returns_the_saved_result(monkeypatch, stored_answers)
     assert [a["userAnswer"] for a in body["correctAnswers"]] == ["b", "b"]
     assert not {"upsert", "update", "ai"} & set(_kinds(db))
     assert ("limit", "gpt-feedback", None) not in db.events
+
+
+def _saved_row(**overrides):
+    # answered ["b","b"]: q1 wrong, q2 right
+    row = {"employee_assessment_id": "ea-0", "answers": json.dumps(["b", "b"]), "score": 1, "max_score": 2,
+           "feedback": "first feedback",
+           "question_feedback": json.dumps(['Incorrect. The correct answer is: "a". You answered: "b".',
+                                            "Correct! Well done."])}
+    return {**row, **overrides}
+
+
+def test_losing_a_concurrent_first_submission_returns_the_winner(monkeypatch):
+    db = _DB(saved=_saved_row(), hidden_lookups=1)
+    status, body = _run(monkeypatch, db)
+    assert status == 200 and body["employee_assessment_id"] == "ea-0" and body["feedback"] == "first feedback"
+    assert [a["userAnswer"] for a in body["correctAnswers"]] == ["b", "b"]
+    assert not {"upsert", "update", "ai"} & set(_kinds(db))
+
+
+def test_retry_after_the_quiz_changed_returns_the_stored_grade(monkeypatch):
+    old = _saved_row(score=3, max_score=3, question_feedback=json.dumps(["Correct! Well done."] * 3))
+    status, body = _run(monkeypatch, _DB(saved=old))
+    assert status == 200 and (body["score"], body["maxScore"], body["percentage"]) == (3, 3, 100)
+    assert body["questionFeedback"] == ["Correct! Well done."] * 3
+    assert body["correctAnswers"] is None  # a breakdown of today's questions would contradict the grade
+
+
+def test_a_row_without_answers_is_filled_once(monkeypatch):
+    db = _DB(saved={"employee_assessment_id": "ea-0", "answers": None})
+    status, body = _run(monkeypatch, db)
+    assert status == 200 and body["score"] == 1 and "update" in _kinds(db) and "ai" in _kinds(db)
 
 
 def test_abuse_guard_rejects_a_flood(monkeypatch):

@@ -44,6 +44,23 @@ class _Redis:
     def exists(self, k):
         return k in self.data
 
+    def set(self, k, v, ex=None, nx=False):
+        if not (nx and k in self.data):
+            self.data[k], self.ttls[k] = v, ex
+
+    def pipeline(self):
+        """MULTI/EXEC: queued commands run together on execute()."""
+        queued, store = [], self
+
+        class _Pipe:
+            def __getattr__(self, name):
+                return lambda *a, **kw: queued.append((name, a, kw))
+
+            def execute(self):
+                return [getattr(store, name)(*a, **kw) for name, a, kw in queued]
+
+        return _Pipe()
+
 
 @pytest.fixture
 def redis(monkeypatch):
@@ -144,6 +161,34 @@ def test_shared_sms_cap_stops_sending(redis):
 def test_unknown_numbers_do_not_use_up_the_shared_cap(redis):
     status, _ = _send(redis, registered=False)
     assert status == 404 and "ratelimit:all:auth-send-otp-global" not in redis.data
+
+
+def test_counters_get_their_expiry_even_if_expire_is_lost(redis, monkeypatch):
+    def dropped(*_):
+        raise ConnectionError("dropped")
+
+    monkeypatch.setattr(redis, "expire", dropped)
+    _review_env(monkeypatch)
+    otp_service.verify_apple_review_otp(REVIEW, "000000")
+    otp_service.count_ip_daily("+919800000001", CALLER)
+    otp_service.generate_and_store_otp("+919800000001")
+    otp_service.verify_otp_code("+919800000001", "0")
+    counters = [k for k in redis.data if not k.startswith(("otp:", "otp_cooldown:"))]
+    assert len(counters) == 6 and all(redis.ttl(k) > 0 for k in counters)
+
+
+@pytest.mark.parametrize("key,limit,window,check", [
+    ("otp_hourly:+919800000001", 5, 1800, lambda: otp_service.check_window_limit("+919800000001")[1]),
+    ("otp_daily:+919800000001", 15, 86400, lambda: otp_service.check_daily_limit("+919800000001")[1]),
+    (f"otp_ip_daily:{CALLER}:+919800000001", 10, 86400,
+     lambda: otp_service.check_ip_daily_limit("+919800000001", CALLER)[1]),
+    (f"otp_review_wrong:{REVIEW}", 5, 1800, lambda: otp_service.verify_apple_review_otp(REVIEW, "123456")),
+])
+def test_a_counter_already_stuck_without_expiry_gets_one(redis, monkeypatch, key, limit, window, check):
+    _review_env(monkeypatch)
+    redis.data[key] = limit
+    check()
+    assert redis.ttl(key) == window
 
 
 NUMBER = "+919800000001"

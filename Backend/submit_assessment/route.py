@@ -18,6 +18,8 @@ from utils.redis_client import delete_cache_pattern
 
 router = APIRouter()
 
+SAVED_COLUMNS = "employee_assessment_id, answers, score, max_score, feedback, question_feedback"
+
 # Supabase client (same role as '@/lib/supabase')
 # supabaseUrl = os.getenv("NEXT_PUBLIC_SUPABASE_URL") or os.getenv("SUPABASE_URL") or ""
 # supabaseKey = (
@@ -33,6 +35,151 @@ router = APIRouter()
 # genai.configure(api_key=os.getenv("GEMINI_API_KEY") or "")
 
 baseUrl = os.getenv("NEXT_PUBLIC_BACKEND_URL")
+
+
+def _grade(questions: List[Any], userAnswers: List[Any]):
+    score = 0
+    questionFeedback: List[Any] = []
+    correctAnswers: List[Any] = []
+
+    # Score each question
+    for i in range(len(questions)):
+        question = questions[i]
+        userAnswer = userAnswers[i] if i < len(userAnswers) else None
+        correctIndex = question.get("correctIndex") if isinstance(question, dict) else None
+
+        isCorrect = False
+        userAnswerText = ""
+        correctAnswerText = ""
+
+        # Ensure options array exists and correctIndex is valid
+        options = question.get("options") if isinstance(question, dict) else None
+        options = options if isinstance(options, list) else []
+
+        validCorrectIndex = (
+            isinstance(correctIndex, int)
+            and correctIndex >= 0
+            and correctIndex < len(options)
+        )
+
+        if validCorrectIndex:
+            try:
+                correctAnswerText = str(options[correctIndex]).strip()
+            except Exception:
+                correctAnswerText = "Invalid correct answer"
+        else:
+            correctAnswerText = "Invalid correct answer"
+            print(f"⚠️ Question {i + 1}: Invalid correctIndex", correctIndex, "for options", options)
+
+        # Handle string-based answers (what frontend actually sends)
+        if isinstance(userAnswer, str) and userAnswer.strip() != "":
+            userAnswerText = userAnswer.strip()
+            isCorrect = bool(validCorrectIndex and (userAnswerText == correctAnswerText))
+
+        # Handle index-based answers (fallback for compatibility)
+        elif isinstance(userAnswer, int) and userAnswer >= 0 and userAnswer < len(options):
+            userAnswerText = str(options[userAnswer]).strip()
+            isCorrect = bool(validCorrectIndex and (userAnswer == correctIndex))
+
+        # Handle case where no answer was provided
+        else:
+            userAnswerText = "No answer provided"
+            isCorrect = False
+
+        if isCorrect:
+            score += 1
+
+        correctAnswers.append({
+            "questionIndex": i,
+            "question": question.get("question") if isinstance(question, dict) else None,
+            "userAnswer": userAnswerText,
+            "correctAnswer": correctAnswerText,
+            "isCorrect": isCorrect,
+            "explanation": question.get("explanation") if isinstance(question, dict) else None,
+            "bloomLevel": question.get("bloomLevel") if isinstance(question, dict) else None
+        })
+
+        # Generate question-level feedback
+        if isCorrect:
+            questionFeedback.append("Correct! Well done.")
+        else:
+            explanation = question.get("explanation") if isinstance(question, dict) else None
+            feedback = explanation or f'Incorrect. The correct answer is: "{correctAnswerText}". You answered: "{userAnswerText}".'
+            questionFeedback.append(feedback)
+
+    return score, questionFeedback, correctAnswers
+
+
+def _percentage(score: int, maxScore: int) -> int:
+    return round((score / maxScore) * 100) if maxScore > 0 else 0
+
+
+def _standard_feedback(assessment, score: int, maxScore: int, correctAnswers: List[Any]) -> str:
+    scorePercentage = _percentage(score, maxScore)
+    incorrectLines = "\n".join([
+        f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
+        for a in correctAnswers
+        if not a.get("isCorrect")
+    ])
+    return f"""## Quiz Feedback Report
+
+**Assessment:** {assessment.get("type") or "Module"} Quiz
+**Score:** {score}/{maxScore} ({scorePercentage}%)
+
+### Overall Performance Summary
+
+You scored {scorePercentage}% on this assessment. {"Well done!" if scorePercentage >= 70 else "Keep studying to improve your understanding."}
+
+### Areas for Review
+
+{incorrectLines}
+
+### Next Steps
+
+Review the questions you missed and study the related concepts to improve your understanding."""
+
+
+def _stored_list(value: Any) -> List[Any]:
+    """A stored JSON list, or [] when the column holds something else."""
+    try:
+        value = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _build_response(assessment, assessment_id, employee_assessment_id, score, maxScore,
+                    feedback, questionFeedback, correctAnswers):
+    scorePercentage = _percentage(score, maxScore)
+    return JSONResponse(content={
+        "success": True,
+        "score": score,
+        "maxScore": maxScore,
+        "percentage": scorePercentage,
+        "feedback": feedback,
+        "questionFeedback": questionFeedback,
+        "correctAnswers": correctAnswers,
+        "assessment_id": assessment_id,
+        "type": assessment.get("type"),
+        "employee_assessment_id": employee_assessment_id,
+        "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
+    })
+
+
+def _saved_response(saved, questions, assessment, assessment_id):
+    """The first attempt as it was graded, even if the questions or grading have changed since."""
+    score, questionFeedback, correctAnswers = _grade(questions, _stored_list(saved["answers"]))
+    maxScore = len(questions)
+    savedScore = score if saved.get("score") is None else saved["score"]
+    savedMax = maxScore if saved.get("max_score") is None else saved["max_score"]
+    savedFeedback = _stored_list(saved.get("question_feedback")) or questionFeedback
+    # shortcut: no snapshot of the questions is stored, so a changed quiz is detected by its grade and
+    # the breakdown is left out; store the breakdown with the result if quizzes become editable.
+    if (savedScore, savedMax, savedFeedback) != (score, maxScore, questionFeedback):
+        correctAnswers = None
+    feedback = saved.get("feedback") or _standard_feedback(assessment, savedScore, savedMax, correctAnswers or [])
+    return _build_response(assessment, assessment_id, saved.get("employee_assessment_id"), savedScore,
+                           savedMax, feedback, savedFeedback, correctAnswers)
 
 
 @router.post("/submit-assessment")
@@ -115,100 +262,31 @@ async def POST(request: Request):
         return JSONResponse(content={"error": "No questions found in assessment"}, status_code=500)
 
     # A quiz can be attempted once: if a result is already saved, return it (no rewrite, no AI call).
-    saved = None
-    try:
+    def find_saved():
         savedRes = (
             user_supabase
             .table("employee_assessments")
-            .select("employee_assessment_id, answers, feedback")
+            .select(SAVED_COLUMNS)
             .eq("user_id", user_id)
             .eq("assessment_id", assessment_id)
             .maybe_single()
             .execute()
         )
-        saved = getattr(savedRes, "data", None)
-        if saved and saved.get("answers") is not None:
-            stored = saved["answers"]
-            answers = json.loads(stored) if isinstance(stored, str) else stored
-        else:
-            saved = None
+        row = getattr(savedRes, "data", None)
+        return row if row and row.get("answers") is not None else None
+
+    try:
+        saved = find_saved()
     except Exception as lookupError:
         print("⚠️ Could not check for a saved result:", lookupError)
         saved = None
+    if saved:
+        return _saved_response(saved, questions, assessment, assessment_id)
 
-    # Calculate score and generate feedback
-    score = 0
-    maxScore = len(questions)
-    questionFeedback: List[Any] = []
-    correctAnswers: List[Any] = []
     userAnswers = answers if isinstance(answers, list) else []
-
-    # Score each question
-    for i in range(len(questions)):
-        question = questions[i]
-        userAnswer = userAnswers[i] if i < len(userAnswers) else None
-        correctIndex = question.get("correctIndex") if isinstance(question, dict) else None
-
-        isCorrect = False
-        userAnswerText = ""
-        correctAnswerText = ""
-
-        # Ensure options array exists and correctIndex is valid
-        options = question.get("options") if isinstance(question, dict) else None
-        options = options if isinstance(options, list) else []
-
-        validCorrectIndex = (
-            isinstance(correctIndex, int)
-            and correctIndex >= 0
-            and correctIndex < len(options)
-        )
-
-        if validCorrectIndex:
-            try:
-                correctAnswerText = str(options[correctIndex]).strip()
-            except Exception:
-                correctAnswerText = "Invalid correct answer"
-        else:
-            correctAnswerText = "Invalid correct answer"
-            print(f"⚠️ Question {i + 1}: Invalid correctIndex", correctIndex, "for options", options)
-
-        # Handle string-based answers (what frontend actually sends)
-        if isinstance(userAnswer, str) and userAnswer.strip() != "":
-            userAnswerText = userAnswer.strip()
-            isCorrect = bool(validCorrectIndex and (userAnswerText == correctAnswerText))
-
-        # Handle index-based answers (fallback for compatibility)
-        elif isinstance(userAnswer, int) and userAnswer >= 0 and userAnswer < len(options):
-            userAnswerText = str(options[userAnswer]).strip()
-            isCorrect = bool(validCorrectIndex and (userAnswer == correctIndex))
-
-        # Handle case where no answer was provided
-        else:
-            userAnswerText = "No answer provided"
-            isCorrect = False
-
-        if isCorrect:
-            score += 1
-
-        correctAnswers.append({
-            "questionIndex": i,
-            "question": question.get("question") if isinstance(question, dict) else None,
-            "userAnswer": userAnswerText,
-            "correctAnswer": correctAnswerText,
-            "isCorrect": isCorrect,
-            "explanation": question.get("explanation") if isinstance(question, dict) else None,
-            "bloomLevel": question.get("bloomLevel") if isinstance(question, dict) else None
-        })
-
-        # Generate question-level feedback
-        if isCorrect:
-            questionFeedback.append("Correct! Well done.")
-        else:
-            explanation = question.get("explanation") if isinstance(question, dict) else None
-            feedback = explanation or f'Incorrect. The correct answer is: "{correctAnswerText}". You answered: "{userAnswerText}".'
-            questionFeedback.append(feedback)
-
-    scorePercentage = round((score / maxScore) * 100) if maxScore > 0 else 0
+    score, questionFeedback, correctAnswers = _grade(questions, userAnswers)
+    maxScore = len(questions)
+    scorePercentage = _percentage(score, maxScore)
 
     # Generate AI feedback using Gemini
 #     aiFeedback: Optional[str] = None
@@ -288,45 +366,7 @@ async def POST(request: Request):
 # Review the questions you missed and study the related concepts to improve your understanding."""
 
     # Standard text: saved with the score, and kept if AI feedback is unavailable.
-    incorrectLines = "\n".join([
-        f"* Question {a.get('questionIndex') + 1}: {a.get('question')}"
-        for a in correctAnswers
-        if not a.get("isCorrect")
-    ])
-    aiFeedback: Optional[str] = f"""## Quiz Feedback Report
-
-**Assessment:** {assessment.get("type") or "Module"} Quiz
-**Score:** {score}/{maxScore} ({scorePercentage}%)
-
-### Overall Performance Summary
-
-You scored {scorePercentage}% on this assessment. {"Well done!" if scorePercentage >= 70 else "Keep studying to improve your understanding."}
-
-### Areas for Review
-
-{incorrectLines}
-
-### Next Steps
-
-Review the questions you missed and study the related concepts to improve your understanding."""
-
-    def build_response(feedback, employee_assessment_id):
-        return JSONResponse(content={
-            "success": True,
-            "score": score,
-            "maxScore": maxScore,
-            "percentage": scorePercentage,
-            "feedback": feedback,
-            "questionFeedback": questionFeedback,
-            "correctAnswers": correctAnswers,
-            "assessment_id": assessment_id,
-            "type": assessment.get("type"),
-            "employee_assessment_id": employee_assessment_id,
-            "message": f"Assessment completed! You scored {score}/{maxScore} ({scorePercentage}%)"
-        })
-
-    if saved:
-        return build_response(saved.get("feedback") or aiFeedback, saved.get("employee_assessment_id"))
+    aiFeedback: Optional[str] = _standard_feedback(assessment, score, maxScore, correctAnswers)
 
     # Save the assessment result
     rowToSave = {
@@ -340,60 +380,31 @@ Review the questions you missed and study the related concepts to improve your u
         "completed_at": __import__("datetime").datetime.utcnow().isoformat()
     }
 
-    savedResult: Any = None
-    saveError: Any = None
-
-    # Prefer deterministic upsert if a suitable unique constraint exists.
-    upsertRes = (
-        user_supabase
-        .table("employee_assessments")
-        .upsert(rowToSave, on_conflict="user_id, assessment_id")
-        .execute()
-    )
-    savedResult = getattr(upsertRes, "data", None)
-    saveError = getattr(upsertRes, "error", None)
-
-    # If the DB doesn't have a unique constraint for ON CONFLICT, fall back to update-if-exists.
-    if saveError and isinstance(saveError, dict) and saveError.get("code") == "42P10":
-        print("⚠️ employee_assessments upsert fell back (missing unique constraint):", saveError)
-
-        existingRes = (
+    # First attempt wins: the unique (user_id, assessment_id) constraint decides between concurrent requests.
+    try:
+        savedResult = (
             user_supabase
             .table("employee_assessments")
-            .select("employee_assessment_id")
-            .eq("user_id", user_id)
-            .eq("assessment_id", assessment_id)
-            .order("completed_at", desc=True)
-            .limit(1)
-            .maybe_single()
+            .upsert(rowToSave, on_conflict="user_id,assessment_id", ignore_duplicates=True)
             .execute()
-        )
-        existing = getattr(existingRes, "data", None)
-        existingErr = getattr(existingRes, "error", None)
-
-        if existingErr:
-            saveError = existingErr
-        elif isinstance(existing, dict) and existing.get("employee_assessment_id"):
-            updRes = (
+        ).data
+        if not savedResult:
+            # A row can exist with no answers yet; only then may it be filled.
+            savedResult = (
                 user_supabase
                 .table("employee_assessments")
                 .update(rowToSave)
-                .eq("employee_assessment_id", existing.get("employee_assessment_id"))
+                .eq("user_id", user_id)
+                .eq("assessment_id", assessment_id)
+                .is_("answers", "null")
                 .execute()
-            )
-            savedResult = getattr(updRes, "data", None)
-            saveError = getattr(updRes, "error", None)
-        else:
-            insRes = (
-                user_supabase
-                .table("employee_assessments")
-                .insert(rowToSave)
-                .execute()
-            )
-            savedResult = getattr(insRes, "data", None)
-            saveError = getattr(insRes, "error", None)
-
-    if saveError:
+            ).data
+        if not savedResult:
+            winner = find_saved()
+            if not winner:
+                raise RuntimeError("result was neither saved nor found")
+            return _saved_response(winner, questions, assessment, assessment_id)
+    except Exception as saveError:
         print("❌ Error saving assessment result:", saveError)
         return JSONResponse(content={"error": "Failed to save assessment result"}, status_code=500)
 
@@ -446,12 +457,7 @@ Review the questions you missed and study the related concepts to improve your u
                 baseline_completion_error
             )
 
-    # Extract employee_assessment_id from savedResult (supabase-py returns list usually)
-    employee_assessment_id = None
-    if isinstance(savedResult, list) and len(savedResult) > 0 and isinstance(savedResult[0], dict):
-        employee_assessment_id = savedResult[0].get("employee_assessment_id")
-    elif isinstance(savedResult, dict):
-        employee_assessment_id = savedResult.get("employee_assessment_id")
+    employee_assessment_id = savedResult[0].get("employee_assessment_id")
 
     # If this is a module assessment, update module progress
     # if assessment.get("type") == "module" and assessment.get("processed_module_id"):
@@ -599,4 +605,5 @@ Bloom's Level: {answer.get("bloomLevel") or 'N/A'}
     from utils.redis_client import invalidate_user_caches
     invalidate_user_caches(user_id)
     # Return the complete result
-    return build_response(aiFeedback, employee_assessment_id)
+    return _build_response(assessment, assessment_id, employee_assessment_id, score, maxScore,
+                           aiFeedback, questionFeedback, correctAnswers)
