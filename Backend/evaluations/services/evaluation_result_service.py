@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from evaluations.models import EvaluationRunSummary, FailureFinding, InteractionEvaluationResult
 
@@ -14,6 +14,7 @@ class EvaluationResultService:
         results: List[InteractionEvaluationResult],
         run_id: Optional[str] = None,
         evaluator_version: str = "2.0.0",
+        active_metric_names: Optional[Set[str]] = None,
     ) -> EvaluationRunSummary:
         total = len(results)
         completed = sum(1 for r in results if r.status == "completed")
@@ -143,10 +144,12 @@ class EvaluationResultService:
                 camp_bucket["inconclusive"] += 1
 
         all_metric_names = set(metric_scores.keys()) | set(metric_inconclusive.keys()) | set(metric_failures.keys())
+        if active_metric_names is not None:
+            all_metric_names = all_metric_names & active_metric_names
         metric_averages = {
             k: round(sum(vals) / len(vals), 4)
             for k, vals in metric_scores.items()
-            if vals
+            if vals and (active_metric_names is None or k in active_metric_names)
         }
         metric_performance: Dict[str, Dict[str, Any]] = {}
         for m_name in sorted(all_metric_names):

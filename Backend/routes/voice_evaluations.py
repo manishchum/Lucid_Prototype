@@ -20,6 +20,7 @@ from evaluations.models import (
     HumanMetricReview,
     InteractionEvaluationResult,
     MetricResult,
+    MetricRuleConfig,
 )
 from evaluations.services.calibration_service import CalibrationService
 from evaluations.services.evaluation_result_service import EvaluationResultService
@@ -1041,7 +1042,12 @@ async def get_evaluation_summary(
         if not prev or item.evaluated_at > prev.evaluated_at:
             latest_by_id[item.interaction_id] = item
 
-    summary = EvaluationResultService.summarize(list(latest_by_id.values()))
+    active_metrics = EvaluationService.load_metrics_from_db(company_id=company_id, active_only=True)
+    active_metric_names = {m.metric_name for m in active_metrics}
+    summary = EvaluationResultService.summarize(
+        list(latest_by_id.values()),
+        active_metric_names=active_metric_names,
+    )
     return summary.model_dump(mode="json")
 
 
@@ -1105,6 +1111,24 @@ async def get_calibration_report(
     }
 
 
+class ProfileUpsertRequest(BaseModel):
+    name: str
+    version: str = "1.0.0"
+    agent_id: Optional[str] = None
+    campaign_id: Optional[str] = None
+    agent_prompt: Optional[str] = None
+    guardrails: List[str] = Field(default_factory=list)
+    required_questions: List[str] = Field(default_factory=list)
+    expected_flow_steps: List[str] = Field(default_factory=list)
+    language_requirements: Optional[str] = None
+    summary_required_fields: List[str] = Field(default_factory=lambda: ["call_summary"])
+    thresholds: Dict[str, float] = Field(default_factory=dict)
+    judge_provider: Optional[Literal["gemini", "openai", "anthropic", "litellm"]] = None
+    judge_model: Optional[str] = None
+    metrics_config: List[MetricRuleConfig] = Field(default_factory=list)
+    is_active: bool = True
+
+
 @router.get("/profiles")
 async def list_evaluation_profiles(
     ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
@@ -1116,6 +1140,7 @@ async def list_evaluation_profiles(
         resp = (
             supabase_admin.table("voice_evaluation_profiles")
             .select("*")
+            .eq("company_id", company_id)
             .order("updated_at", desc=True)
             .execute()
         )
@@ -1123,11 +1148,253 @@ async def list_evaluation_profiles(
     except Exception:
         profiles = []
 
-    default_profile = EvaluationProfile().model_dump(mode="json")
+    base_profile = EvaluationProfile()
+    base_profile.metrics_config = EvaluationService.load_metrics_from_db(
+        company_id=company_id,
+        active_only=True,
+    )
+    base_profile.thresholds = {m.metric_name: m.threshold for m in base_profile.metrics_config}
+    default_profile = base_profile.model_dump(mode="json")
     return {
         "default_profile": default_profile,
         "profiles": profiles,
     }
+
+
+@router.post("/profiles")
+async def create_evaluation_profile(
+    body: ProfileUpsertRequest,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Create a new DB-driven evaluation profile with custom metrics, prompts, thresholds, and on/off toggles."""
+    company_id, user_id = ctx
+    merged_thresholds = {**body.thresholds}
+    for m in body.metrics_config:
+        merged_thresholds[m.metric_name] = m.threshold
+
+    row = {
+        "company_id": company_id,
+        "name": body.name.strip(),
+        "version": body.version.strip() or "1.0.0",
+        "agent_id": body.agent_id,
+        "campaign_id": body.campaign_id,
+        "agent_prompt": body.agent_prompt,
+        "guardrails": body.guardrails,
+        "required_questions": body.required_questions,
+        "expected_flow_steps": body.expected_flow_steps,
+        "language_requirements": body.language_requirements,
+        "summary_required_fields": body.summary_required_fields,
+        "thresholds": merged_thresholds,
+        "judge_provider": body.judge_provider,
+        "judge_model": body.judge_model,
+        "metrics_config": [m.model_dump(mode="json") for m in body.metrics_config],
+        "is_active": body.is_active,
+        "created_by": user_id,
+    }
+    try:
+        resp = supabase_admin.table("voice_evaluation_profiles").insert(row).execute()
+        created = (resp.data or [row])[0]
+        return {"ok": True, "profile": created}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to create profile: {exc}") from exc
+
+
+@router.put("/profiles/{profile_id}")
+async def update_evaluation_profile(
+    profile_id: str,
+    body: ProfileUpsertRequest,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Update an existing DB evaluation profile (toggle metrics on/off, edit prompts or thresholds, add rules)."""
+    company_id, _ = ctx
+    merged_thresholds = {**body.thresholds}
+    for m in body.metrics_config:
+        merged_thresholds[m.metric_name] = m.threshold
+
+    updates = {
+        "name": body.name.strip(),
+        "version": body.version.strip() or "1.0.0",
+        "agent_id": body.agent_id,
+        "campaign_id": body.campaign_id,
+        "agent_prompt": body.agent_prompt,
+        "guardrails": body.guardrails,
+        "required_questions": body.required_questions,
+        "expected_flow_steps": body.expected_flow_steps,
+        "language_requirements": body.language_requirements,
+        "summary_required_fields": body.summary_required_fields,
+        "thresholds": merged_thresholds,
+        "judge_provider": body.judge_provider,
+        "judge_model": body.judge_model,
+        "metrics_config": [m.model_dump(mode="json") for m in body.metrics_config],
+        "is_active": body.is_active,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        resp = (
+            supabase_admin.table("voice_evaluation_profiles")
+            .update(updates)
+            .eq("id", profile_id)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        if not resp.data:
+            raise HTTPException(status_code=404, detail="Profile not found.")
+        return {"ok": True, "profile": resp.data[0]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to update profile: {exc}") from exc
+
+
+@router.delete("/profiles/{profile_id}")
+async def delete_evaluation_profile(
+    profile_id: str,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Delete a custom evaluation profile from voice_evaluation_profiles."""
+    company_id, _ = ctx
+    try:
+        supabase_admin.table("voice_evaluation_profiles").delete().eq("id", profile_id).eq("company_id", company_id).execute()
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to delete profile: {exc}") from exc
+
+
+class MetricUpsertRequest(BaseModel):
+    metric_name: str
+    display_name: str
+    description: Optional[str] = None
+    evaluator_type: Literal["llm_transcript", "summary_comparison", "audio"] = "llm_transcript"
+    prompt: str
+    threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    blocking: bool = True
+    severity_on_fail: Literal["critical", "high", "medium", "low"] = "medium"
+    failure_category: str = "custom_rule_violation"
+    sort_order: int = 0
+    judge_provider: Optional[Literal["gemini", "openai", "anthropic", "litellm"]] = None
+    judge_model: Optional[str] = None
+    is_active: bool = True
+
+
+@router.get("/metrics")
+async def list_evaluation_metrics(
+    active_only: bool = Query(default=False),
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """List DB-configured evaluation metrics from voice_evaluation_metrics."""
+    company_id, _ = ctx
+    metrics = EvaluationService.load_metrics_from_db(company_id=company_id, active_only=active_only)
+    return {"metrics": [m.model_dump(mode="json") for m in metrics]}
+
+
+@router.post("/metrics")
+async def create_evaluation_metric(
+    body: MetricUpsertRequest,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Create a new DB-driven evaluation metric in voice_evaluation_metrics."""
+    company_id, _ = ctx
+    row = {
+        "company_id": company_id,
+        "metric_name": body.metric_name.strip(),
+        "display_name": body.display_name.strip(),
+        "description": body.description,
+        "evaluator_type": body.evaluator_type,
+        "prompt": body.prompt.strip(),
+        "threshold": body.threshold,
+        "blocking": body.blocking,
+        "severity_on_fail": body.severity_on_fail,
+        "failure_category": body.failure_category.strip() or "custom_rule_violation",
+        "sort_order": body.sort_order,
+        "judge_provider": body.judge_provider,
+        "judge_model": body.judge_model,
+        "is_active": body.is_active,
+    }
+    try:
+        resp = supabase_admin.table("voice_evaluation_metrics").insert(row).execute()
+        return {"ok": True, "metric": (resp.data or [row])[0]}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to create metric: {exc}") from exc
+
+
+@router.put("/metrics/{metric_id}")
+async def update_evaluation_metric(
+    metric_id: str,
+    body: MetricUpsertRequest,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Update a DB-driven evaluation metric in voice_evaluation_metrics."""
+    company_id, _ = ctx
+    updates = {
+        "metric_name": body.metric_name.strip(),
+        "display_name": body.display_name.strip(),
+        "description": body.description,
+        "evaluator_type": body.evaluator_type,
+        "prompt": body.prompt.strip(),
+        "threshold": body.threshold,
+        "blocking": body.blocking,
+        "severity_on_fail": body.severity_on_fail,
+        "failure_category": body.failure_category.strip() or "custom_rule_violation",
+        "sort_order": body.sort_order,
+        "judge_provider": body.judge_provider,
+        "judge_model": body.judge_model,
+        "is_active": body.is_active,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        resp = (
+            supabase_admin.table("voice_evaluation_metrics")
+            .update(updates)
+            .eq("id", metric_id)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        if not resp.data:
+            raise HTTPException(status_code=404, detail="Metric not found.")
+        return {"ok": True, "metric": resp.data[0]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to update metric: {exc}") from exc
+
+
+@router.patch("/metrics/{metric_id}/toggle")
+async def toggle_evaluation_metric(
+    metric_id: str,
+    is_active: bool = Query(...),
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Toggle is_active for a metric in voice_evaluation_metrics."""
+    company_id, _ = ctx
+    try:
+        resp = (
+            supabase_admin.table("voice_evaluation_metrics")
+            .update({"is_active": is_active, "updated_at": datetime.now(timezone.utc).isoformat()})
+            .eq("id", metric_id)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        if not resp.data:
+            raise HTTPException(status_code=404, detail="Metric not found.")
+        return {"ok": True, "metric": resp.data[0]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to toggle metric: {exc}") from exc
+
+
+@router.delete("/metrics/{metric_id}")
+async def delete_evaluation_metric(
+    metric_id: str,
+    ctx: Tuple[str, str] = Depends(_get_eval_admin_ctx),
+) -> Dict[str, Any]:
+    """Delete a metric from voice_evaluation_metrics."""
+    company_id, _ = ctx
+    try:
+        supabase_admin.table("voice_evaluation_metrics").delete().eq("id", metric_id).eq("company_id", company_id).execute()
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to delete metric: {exc}") from exc
 
 
 class SimulationRequest(BaseModel):

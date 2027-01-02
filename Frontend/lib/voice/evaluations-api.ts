@@ -241,6 +241,24 @@ export interface EvaluationRunRecord {
   created_at: string;
 }
 
+export interface MetricRuleConfig {
+  id?: string;
+  metric_name: string;
+  display_name?: string | null;
+  description?: string | null;
+  is_active?: boolean;
+  enabled?: boolean;
+  evaluator_type: 'llm_transcript' | 'summary_comparison' | 'audio';
+  prompt: string;
+  threshold: number;
+  blocking: boolean;
+  severity_on_fail: Severity;
+  failure_category: string;
+  sort_order?: number;
+  judge_provider?: string | null;
+  judge_model?: string | null;
+}
+
 export interface EvaluationProfileConfig {
   id?: string;
   name: string;
@@ -255,6 +273,10 @@ export interface EvaluationProfileConfig {
   language_requirements?: string | null;
   summary_required_fields: string[];
   thresholds: Record<string, number>;
+  judge_provider?: string | null;
+  judge_model?: string | null;
+  metrics_config?: MetricRuleConfig[];
+  is_active?: boolean;
 }
 
 export interface HumanMetricReviewInput {
@@ -483,6 +505,40 @@ export async function fetchEvaluationProfiles(): Promise<{
   profiles: EvaluationProfileConfig[];
 }> {
   const res = await fetchWithAuth(`${API_BASE}/api/voice/evaluations/profiles`);
+  return parseJsonOrThrow(res);
+}
+
+export async function createEvaluationProfile(
+  payload: EvaluationProfileConfig
+): Promise<{ ok: boolean; profile: EvaluationProfileConfig }> {
+  const res = await fetchWithAuth(`${API_BASE}/api/voice/evaluations/profiles`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateEvaluationProfile(
+  profileId: string,
+  payload: EvaluationProfileConfig
+): Promise<{ ok: boolean; profile: EvaluationProfileConfig }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/evaluations/profiles/${encodeURIComponent(profileId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteEvaluationProfile(profileId: string): Promise<{ ok: boolean }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/evaluations/profiles/${encodeURIComponent(profileId)}`,
+    { method: 'DELETE' }
+  );
   return parseJsonOrThrow(res);
 }
 

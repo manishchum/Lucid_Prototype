@@ -590,6 +590,7 @@ export default function VoiceEvaluationApp() {
             defaultProfile={defaultProfile}
             profiles={profiles}
             loading={profilesLoading}
+            onProfilesChanged={loadProfiles}
           />
         )}
       </main>

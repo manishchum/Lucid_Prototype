@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 
-from evaluations.config import EvaluationConfig
+from evaluations.config import EvaluationConfig, generate_json_completion
 from evaluations.evaluator import VoiceCallEvaluator
 from evaluations.models import (
     EvaluationProfile,
@@ -64,9 +64,8 @@ async def simulate_persona_conversation(
     brand_name: str = "Lucid",
     max_turns: int = 8,
 ) -> NormalizedConversation:
-    """Use Gemini to simulate a realistic multi-turn call between the configured agent and an edge-case persona."""
+    """Use the configured LLM provider to simulate a realistic multi-turn call between the agent and an edge-case persona."""
     cfg = EvaluationConfig()
-    api_key = cfg.get_gemini_api_key()
 
     preset = PERSONA_PRESETS.get(persona_key, {})
     persona_label = preset.get("label") or persona_key.replace("_", " ").title()
@@ -86,28 +85,10 @@ async def simulate_persona_conversation(
         f'"extracted_variables": {{}}}}'
     )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{cfg.gemini_model}:generateContent?key={api_key}"
-    )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.4,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    async with httpx.AsyncClient(timeout=cfg.timeout_seconds) as client:
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
-        body = resp.json()
-
-    raw_text = (
-        body.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "{}")
+    raw_text = await generate_json_completion(
+        prompt=prompt,
+        eval_config=cfg,
+        temperature=0.4,
     )
     parsed = _parse_json_obj(raw_text)
     raw_turns = parsed.get("turns") or []

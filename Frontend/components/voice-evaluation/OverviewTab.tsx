@@ -477,6 +477,7 @@ export function OverviewTab({
                     <th className="py-2.5 px-4 font-medium">Outcome</th>
                     <th className="py-2.5 px-4 font-medium">Overall Score</th>
                     <th className="py-2.5 px-4 font-medium">Call Date</th>
+                    <th className="py-2.5 px-4 font-medium">Evaluated At</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -510,6 +511,9 @@ export function OverviewTab({
                       </td>
                       <td className="py-2.5 px-4 text-slate-500">
                         {formatDateTime(row.call_at || row.evaluated_at)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-500">
+                        {formatDateTime(row.evaluated_at)}
                       </td>
                     </tr>
                   ))}

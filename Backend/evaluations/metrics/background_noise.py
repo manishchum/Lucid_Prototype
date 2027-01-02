@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 import httpx
 from deepeval.test_case import ConversationalTestCase
 
-from evaluations.config import EvaluationConfig
+from evaluations.config import EvaluationConfig, evaluate_audio_with_llm
 from evaluations.models import EvaluationProfile, FailureFinding, MetricResult, NormalizedConversation
 from services.voice.sarvam_service import SarvamService
 from utils.supabase_client import supabase_admin
@@ -80,15 +80,21 @@ async def evaluate_background_noise(
     conv: NormalizedConversation,
     profile: EvaluationProfile,
     model: Any,
+    prompt_override: Optional[str] = None,
+    threshold_override: Optional[float] = None,
+    metric_name_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
+    model_override: Optional[str] = None,
 ) -> MetricResult:
     """Evaluate acoustic background noise directly from the call recording audio."""
     del test_case, model  # Audio-only evaluation; transcript is not used
-    threshold = profile.thresholds.get(METRIC_NAME, 0.2)
+    metric_name = metric_name_override or METRIC_NAME
+    threshold = threshold_override if threshold_override is not None else profile.thresholds.get(metric_name, 0.3)
 
     audio_bytes = await _fetch_recording_bytes(conv)
     if not audio_bytes:
         return MetricResult(
-            metric_name=METRIC_NAME,
+            metric_name=metric_name,
             threshold=threshold,
             status="INCONCLUSIVE",
             inconclusive=True,
@@ -97,52 +103,26 @@ async def evaluate_background_noise(
         )
 
     cfg = EvaluationConfig()
-    api_key = cfg.get_gemini_api_key()
     mime_type = _detect_audio_mime(audio_bytes)
-    encoded_audio = base64.b64encode(audio_bytes).decode("ascii")
+    prompt = (prompt_override or "").strip()
+    if not prompt:
+        return MetricResult(
+            metric_name=metric_name,
+            threshold=threshold,
+            status="ERROR",
+            inconclusive=True,
+            confidence=0.0,
+            error="Audio metric prompt is empty in voice_evaluation_metrics.",
+            reason=f"Metric '{metric_name}' has no prompt configured in the database.",
+        )
 
-    prompt = (
-        "Listen carefully to this voice call recording and evaluate ONLY the acoustic audio quality "
-        "and background noise level.\n"
-        "Score from 0.0 to 1.0:\n"
-        "- 0.9 to 1.0: Clean audio, minimal or no background noise.\n"
-        "- 0.7 to 0.89: Mild ambient noise that does not interfere with speech clarity.\n"
-        "- 0.4 to 0.69: Noticeable background noise (traffic, chatter, fan/static, echo) affecting clarity.\n"
-        "- 0.0 to 0.39: Severe background noise or distortion making speech difficult to understand.\n\n"
-        "Respond strictly with JSON:\n"
-        '{"score": <float 0.0-1.0>, "noise_level": "none|low|moderate|high", '
-        '"noise_sources": [<strings>], "reason": "<1-2 sentence acoustic summary>"}'
-    )
-
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{cfg.gemini_model}:generateContent?key={api_key}"
-    )
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"inline_data": {"mime_type": mime_type, "data": encoded_audio}},
-                    {"text": prompt},
-                ]
-            }
-        ],
-        "generationConfig": {
-            "temperature": cfg.temperature,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    async with httpx.AsyncClient(timeout=cfg.timeout_seconds) as client:
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
-        body = resp.json()
-
-    raw_text = (
-        body.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "{}")
+    raw_text = await evaluate_audio_with_llm(
+        audio_bytes=audio_bytes,
+        mime_type=mime_type,
+        prompt=prompt,
+        eval_config=cfg,
+        provider=provider_override,
+        model=model_override,
     )
     parsed = _parse_json_response(raw_text)
 
@@ -156,12 +136,12 @@ async def evaluate_background_noise(
     if not passed:
         findings.append(
             FailureFinding(
-                finding_id=f"{conv.interaction_id}:background_noise",
+                finding_id=f"{conv.interaction_id}:{metric_name}",
                 failure_category="audio_quality",
                 failure_subcategory="excessive_background_noise",
                 severity="high" if score < 0.4 else "medium",
                 confidence=0.88,
-                metric_name=METRIC_NAME,
+                metric_name=metric_name,
                 description=f"Detected {noise_level} background noise in call audio. {reason}",
                 transcript_evidence=[],
                 expected_behavior="Call audio should be clear enough for reliable STT and voice interaction.",
@@ -173,7 +153,7 @@ async def evaluate_background_noise(
         )
 
     return MetricResult(
-        metric_name=METRIC_NAME,
+        metric_name=metric_name,
         score=round(score, 3),
         threshold=threshold,
         passed=passed,

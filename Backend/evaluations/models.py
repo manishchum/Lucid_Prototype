@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 Severity = Literal["critical", "high", "medium", "low"]
 Attribution = Literal["agent", "prompt", "configuration", "data", "candidate", "evaluator", "unknown"]
@@ -78,16 +78,32 @@ class EvaluationProfile(BaseModel):
     )
     language_requirements: Optional[str] = None
     summary_required_fields: List[str] = Field(default_factory=lambda: ["call_summary"])
-    thresholds: Dict[str, float] = Field(
-        default_factory=lambda: {
-            "conversation_flow": 0.7,
-            "question_coverage": 0.7,
-            "response_handling": 0.7,
-            "guardrail_compliance": 0.8,
-            "summary_accuracy": 0.7,
-            "background_noise": 0.2,
-        }
-    )
+    thresholds: Dict[str, float] = Field(default_factory=dict)
+    judge_provider: Optional[str] = None
+    judge_model: Optional[str] = None
+    metrics_config: List["MetricRuleConfig"] = Field(default_factory=list)
+
+
+class MetricRuleConfig(BaseModel):
+    """DB-configurable evaluation rule/metric (prompt, threshold, is_active, gating, model)."""
+
+    id: Optional[str] = None
+    metric_name: str
+    display_name: Optional[str] = None
+    description: Optional[str] = None
+    is_active: bool = Field(default=True, validation_alias=AliasChoices("is_active", "enabled"))
+    evaluator_type: Literal["llm_transcript", "summary_comparison", "audio"] = "llm_transcript"
+    prompt: str = ""
+    threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    blocking: bool = True
+    severity_on_fail: Severity = "medium"
+    failure_category: str = "custom_rule_violation"
+    sort_order: int = 0
+    judge_provider: Optional[str] = None
+    judge_model: Optional[str] = None
+
+
+EvaluationProfile.model_rebuild()
 
 
 class FailureFinding(BaseModel):

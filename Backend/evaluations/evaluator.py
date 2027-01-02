@@ -7,16 +7,12 @@ from typing import Any, Callable, Coroutine, List, Optional
 
 from deepeval.test_case import ConversationalTestCase, Turn
 
-from evaluations.config import EvaluationConfig, create_eval_gemini_model
+from evaluations.config import EvaluationConfig, create_eval_judge_model
 from evaluations.deterministic import run_deterministic_validations
 from evaluations.findings import extract_deterministic_findings, is_early_disconnect
 from evaluations.metrics import (
     evaluate_background_noise,
-    evaluate_conversation_flow,
-    evaluate_guardrail_compliance,
-    evaluate_question_coverage,
-    evaluate_response_handling,
-    evaluate_summary_accuracy,
+    evaluate_dynamic_metric,
 )
 from evaluations.models import (
     EvaluationDecision,
@@ -24,6 +20,7 @@ from evaluations.models import (
     FailureFinding,
     InteractionEvaluationResult,
     MetricResult,
+    MetricRuleConfig,
     NormalizedConversation,
 )
 
@@ -84,11 +81,23 @@ class VoiceCallEvaluator:
     ) -> None:
         self.config = eval_config or EvaluationConfig()
         self._judge_model = judge_model
+        self._model_cache: dict[tuple[str, str], Any] = {}
 
-    def _get_model(self):
-        if self._judge_model is None:
-            self._judge_model = create_eval_gemini_model(self.config)
-        return self._judge_model
+    def _get_model(
+        self,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+    ):
+        if self._judge_model is not None and not provider and not model:
+            return self._judge_model
+        key = self.config.resolve_provider_and_model(provider, model)
+        if key not in self._model_cache:
+            self._model_cache[key] = create_eval_judge_model(
+                self.config,
+                provider=key[0],
+                model=key[1],
+            )
+        return self._model_cache[key]
 
     async def _run_metric_with_retry(
         self,
@@ -161,23 +170,85 @@ class VoiceCallEvaluator:
             else ConversationalTestCase(turns=[Turn(role="user", content="")])
         )
 
-        model = self._get_model()
+        resolved_prov, resolved_mod = self.config.resolve_provider_and_model(
+            prof.judge_provider,
+            prof.judge_model,
+        )
+        default_judge_label = f"{resolved_prov}:{resolved_mod}"
+        default_model = self._get_model(prof.judge_provider, prof.judge_model)
 
-        metric_specs = [
-            ("conversation_flow", evaluate_conversation_flow),
-            ("question_coverage", evaluate_question_coverage),
-            ("response_handling", evaluate_response_handling),
-            ("guardrail_compliance", evaluate_guardrail_compliance),
-            ("summary_accuracy", evaluate_summary_accuracy),
-            ("background_noise", evaluate_background_noise),
-        ]
+        configured_rules: List[MetricRuleConfig] = sorted(
+            list(prof.metrics_config or []),
+            key=lambda r: r.sort_order,
+        )
+        active_rules = [r for r in configured_rules if r.is_active]
+        for r in active_rules:
+            prof.thresholds[r.metric_name] = r.threshold
+
+        if not active_rules:
+            return InteractionEvaluationResult(
+                interaction_id=conv.interaction_id,
+                execution_id=conv.execution_id,
+                company_id=conv.company_id,
+                agent_id=conv.agent_id,
+                agent_name=conv.agent_name,
+                campaign_id=conv.campaign_id,
+                campaign_name=conv.campaign_name,
+                profile_name=prof.name,
+                profile_version=prof.version,
+                evaluator_version=self.config.evaluator_version,
+                judge_model=default_judge_label,
+                status="failed",
+                decision="REVIEW_REQUIRED",
+                overall_passed=None,
+                confidence=0.0,
+                early_disconnect=early,
+                deterministic_passed=deterministic_passed,
+                deterministic_checks=det_checks,
+                metric_results=[],
+                findings=det_findings,
+                review_reasons=["No active evaluation metrics configured in voice_evaluation_metrics."],
+                critical_violations=[c.message for c in critical_det_failures],
+                error_message="No active evaluation metrics configured in voice_evaluation_metrics.",
+            )
+
+        non_blocking_metrics = {r.metric_name for r in active_rules if not r.blocking}
 
         metric_results: List[MetricResult] = []
-        for m_name, m_fn in metric_specs:
+        for rule in active_rules:
+            m_name = rule.metric_name
+            rule_prov = rule.judge_provider or prof.judge_provider
+            rule_mod = rule.judge_model or prof.judge_model
+            if rule.evaluator_type == "audio":
+                coro_factory = lambda r=rule, rp=rule_prov, rm=rule_mod: evaluate_background_noise(
+                    test_case=test_case,
+                    conv=conv,
+                    profile=prof,
+                    model=default_model,
+                    prompt_override=r.prompt or None,
+                    threshold_override=r.threshold,
+                    metric_name_override=r.metric_name,
+                    provider_override=rp,
+                    model_override=rm,
+                )
+            else:
+                metric_model = (
+                    self._get_model(rule_prov, rule_mod)
+                    if (rule.judge_provider or rule.judge_model)
+                    else default_model
+                )
+                coro_factory = lambda r=rule, mm=metric_model: evaluate_dynamic_metric(
+                    test_case=test_case,
+                    conv=conv,
+                    profile=prof,
+                    metric_cfg=r,
+                    model=mm,
+                )
+
             res = await self._run_metric_with_retry(
                 m_name,
-                lambda fn=m_fn: fn(test_case=test_case, conv=conv, profile=prof, model=model),
-                threshold=prof.thresholds.get(m_name, self.config.default_threshold),
+                coro_factory,
+                threshold=rule.threshold,
             )
             metric_results.append(res)
 
@@ -206,7 +277,9 @@ class VoiceCallEvaluator:
             else 0.0
         )
 
-        failed_metrics = [m for m in evaluated_metrics if m.passed is False]
+        failed_metrics = [
+            m for m in evaluated_metrics if m.passed is False and m.metric_name not in non_blocking_metrics
+        ]
         low_conf_failures = [m for m in failed_metrics if m.confidence < self.config.low_confidence_threshold]
         has_critical_finding = any(f.severity == "critical" for f in all_findings)
         short_call = conv.duration_seconds is not None and conv.duration_seconds < 10.0
@@ -263,7 +336,7 @@ class VoiceCallEvaluator:
             profile_name=prof.name,
             profile_version=prof.version,
             evaluator_version=self.config.evaluator_version,
-            judge_model=self.config.gemini_model,
+            judge_model=default_judge_label,
             status=status,
             decision=decision,
             overall_passed=overall_passed,

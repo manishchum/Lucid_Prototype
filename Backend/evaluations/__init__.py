@@ -1,6 +1,6 @@
-"""Evaluation package for Lucid Voice Agents using DeepEval + Gemini."""
+"""Model-agnostic evaluation package for Lucid Voice Agents using DeepEval."""
 
-from evaluations.config import EvaluationConfig, create_eval_gemini_model
+from evaluations.config import EvaluationConfig, create_eval_gemini_model, create_eval_judge_model
 from evaluations.evaluator import VoiceCallEvaluator
 from evaluations.models import (
     DeterministicCheckResult,
@@ -25,4 +25,5 @@ __all__ = [
     "TranscriptAdapter",
     "VoiceCallEvaluator",
     "create_eval_gemini_model",
+    "create_eval_judge_model",
 ]

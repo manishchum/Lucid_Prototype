@@ -14,6 +14,7 @@ from evaluations.models import (
     EvaluationProfile,
     EvaluationRunSummary,
     InteractionEvaluationResult,
+    MetricRuleConfig,
     NormalizedConversation,
 )
 from evaluations.services.evaluation_result_service import EvaluationResultService
@@ -136,7 +137,7 @@ class EvaluationService:
                     "campaign_id": profile.campaign_id,
                     "profile_name": profile.name,
                     "profile_version": profile.version,
-                    "judge_model": self.config.gemini_model,
+                    "judge_model": f"{self.config.provider}:{self.config.model}",
                     "trigger_type": trigger_type,
                     "status": "running",
                     "total_interactions": total_interactions,
@@ -228,6 +229,101 @@ class EvaluationService:
         except Exception as exc:
             logger.warning("Skipping DB result upsert: %s", exc)
 
+    @staticmethod
+    def load_metrics_from_db(
+        company_id: Optional[str] = None,
+        *,
+        active_only: bool = True,
+    ) -> List[MetricRuleConfig]:
+        """Load evaluation metrics from voice_evaluation_metrics (company-specific overrides global)."""
+        try:
+            q = supabase_admin.table("voice_evaluation_metrics").select("*")
+            if company_id:
+                q = q.or_(f"company_id.eq.{company_id},company_id.is.null")
+            else:
+                q = q.is_("company_id", "null")
+            resp = q.order("sort_order", desc=False).execute()
+            rows = resp.data or []
+        except Exception as exc:
+            logger.debug("Skipping DB metrics lookup: %s", exc)
+            return []
+
+        merged: Dict[str, MetricRuleConfig] = {}
+        # Process global rows first, then company-specific rows so company overrides global
+        ordered_rows = sorted(rows, key=lambda r: (0 if r.get("company_id") is None else 1, int(r.get("sort_order") or 0)))
+        for row in ordered_rows:
+            m_name = str(row.get("metric_name") or "").strip()
+            if not m_name:
+                continue
+            merged[m_name] = MetricRuleConfig(
+                id=str(row["id"]) if row.get("id") else None,
+                metric_name=m_name,
+                display_name=row.get("display_name"),
+                description=row.get("description"),
+                is_active=bool(row.get("is_active", True)),
+                evaluator_type=row.get("evaluator_type") or "llm_transcript",
+                prompt=str(row.get("prompt") or ""),
+                threshold=float(row.get("threshold") if row.get("threshold") is not None else 0.7),
+                blocking=bool(row.get("blocking", True)),
+                severity_on_fail=row.get("severity_on_fail") or "medium",
+                failure_category=str(row.get("failure_category") or "custom_rule_violation"),
+                sort_order=int(row.get("sort_order") or 0),
+                judge_provider=row.get("judge_provider"),
+                judge_model=row.get("judge_model"),
+            )
+
+        rules = sorted(merged.values(), key=lambda r: (r.sort_order, r.metric_name))
+        if active_only:
+            return [r for r in rules if r.is_active]
+        return rules
+
+    def load_profile_from_db(
+        self,
+        *,
+        company_id: Optional[str],
+        profile_name: Optional[str] = None,
+        profile_version: Optional[str] = None,
+    ) -> Optional[EvaluationProfile]:
+        """Fetch an active evaluation profile (including metrics_config) from voice_evaluation_profiles."""
+        if not company_id:
+            return None
+        try:
+            q = (
+                supabase_admin.table("voice_evaluation_profiles")
+                .select("*")
+                .eq("company_id", company_id)
+                .eq("is_active", True)
+            )
+            if profile_name:
+                q = q.eq("name", profile_name)
+            if profile_version:
+                q = q.eq("version", profile_version)
+            resp = q.order("updated_at", desc=True).limit(1).execute()
+            row = (resp.data or [None])[0]
+            if not row:
+                return None
+            raw_metrics = row.get("metrics_config") or []
+            parsed_metrics = [MetricRuleConfig(**m) for m in raw_metrics if isinstance(m, dict)]
+            return EvaluationProfile(
+                name=str(row.get("name") or self.config.profile_name),
+                version=str(row.get("version") or self.config.profile_version),
+                agent_id=row.get("agent_id"),
+                campaign_id=row.get("campaign_id"),
+                agent_prompt=row.get("agent_prompt"),
+                guardrails=list(row.get("guardrails") or []),
+                required_questions=list(row.get("required_questions") or []),
+                expected_flow_steps=list(row.get("expected_flow_steps") or []),
+                language_requirements=row.get("language_requirements"),
+                summary_required_fields=list(row.get("summary_required_fields") or ["call_summary"]),
+                thresholds=dict(row.get("thresholds") or {}),
+                judge_provider=row.get("judge_provider"),
+                judge_model=row.get("judge_model"),
+                metrics_config=parsed_metrics,
+            )
+        except Exception as exc:
+            logger.debug("Skipping DB profile lookup: %s", exc)
+            return None
+
     async def evaluate_conversations(
         self,
         conversations: List[NormalizedConversation],
@@ -240,12 +336,28 @@ class EvaluationService:
         run_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Evaluate a list of NormalizedConversations concurrently with deduplication and persistence."""
-        prof = profile or EvaluationProfile(
-            name=self.config.profile_name,
-            version=self.config.profile_version,
-        )
         resolved_run_id = run_id or str(uuid4())
         resolved_company_id = company_id or (conversations[0].company_id if conversations else None)
+
+        prof = profile
+        if prof is None or not prof.metrics_config:
+            db_prof = self.load_profile_from_db(
+                company_id=resolved_company_id,
+                profile_name=prof.name if prof else None,
+                profile_version=prof.version if prof else None,
+            )
+            if db_prof is not None:
+                prof = db_prof
+        if prof is None:
+            prof = EvaluationProfile(
+                name=self.config.profile_name,
+                version=self.config.profile_version,
+            )
+        if not prof.metrics_config:
+            prof.metrics_config = self.load_metrics_from_db(
+                company_id=resolved_company_id,
+                active_only=True,
+            )
 
         to_evaluate: List[NormalizedConversation] = []
         skipped_existing: List[str] = []
@@ -309,7 +421,7 @@ class EvaluationService:
             "status": final_status,
             "profile_name": prof.name,
             "profile_version": prof.version,
-            "judge_model": self.config.gemini_model,
+            "judge_model": f"{self.config.provider}:{self.config.model}",
             "skipped_already_evaluated": skipped_existing,
             "summary": summary,
             "results": results,

@@ -160,13 +160,14 @@ export function CallEvaluationsTab({
                   <th className="py-2.5 px-3">User</th>
                   <th className="py-2.5 px-3">Campaign</th>
                   <th className="py-2.5 px-3">Duration</th>
+                  <th className="py-2.5 px-3">Call Date</th>
                   <th className="py-2.5 px-3">
                     <button
                       type="button"
                       onClick={() => onSortChange('evaluated_at')}
                       className="inline-flex items-center gap-1 hover:text-slate-800"
                     >
-                      Date <ArrowUpDown className="w-3 h-3" />
+                      Evaluated At <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
                   <th className="py-2.5 px-3">
@@ -261,6 +262,9 @@ export function CallEvaluationsTab({
                         </td>
                         <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
                           {formatDateTime(row.call_at || row.evaluated_at)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
+                          {formatDateTime(row.evaluated_at)}
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="inline-flex items-center gap-1.5">
