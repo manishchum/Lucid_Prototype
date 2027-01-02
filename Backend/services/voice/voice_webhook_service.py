@@ -593,6 +593,31 @@ class VoiceWebhookService:
                         {"is_latest_attempt": False}
                     ).eq("id", str(a["id"])).execute()
 
+        resolved_recipient_name = str(base_exec.get("recipient_name") or "").strip() or None
+        if not resolved_recipient_name:
+            for var_key in ("final_agent_variables", "output_agent_variables", "initial_agent_variables"):
+                vars_obj = payload.get(var_key) or base_exec.get(var_key)
+                if isinstance(vars_obj, dict):
+                    for name_key in ("user_name", "candidate_name", "full_name", "customer_name", "recipient_name", "name"):
+                        if vars_obj.get(name_key):
+                            resolved_recipient_name = str(vars_obj.get(name_key)).strip()
+                            break
+                if resolved_recipient_name:
+                    break
+        if not resolved_recipient_name and base_exec.get("employee_user_id"):
+            try:
+                u_res = (
+                    supabase_admin.table("users")
+                    .select("name")
+                    .eq("user_id", str(base_exec["employee_user_id"]))
+                    .limit(1)
+                    .execute()
+                )
+                if u_res.data and u_res.data[0].get("name"):
+                    resolved_recipient_name = str(u_res.data[0]["name"]).strip()
+            except Exception:
+                pass
+
         update_fields: Dict[str, Any] = {
             "cohort_id": cohort_id or base_exec.get("cohort_id"),
             "attempt_id": attempt_id,
@@ -613,6 +638,8 @@ class VoiceWebhookService:
             "webhook_event_id": event_id,
             "is_latest_attempt": is_newest,
         }
+        if resolved_recipient_name and not base_exec.get("recipient_name"):
+            update_fields["recipient_name"] = resolved_recipient_name
 
         if target_row or retry_attempt == 0:
             supabase_admin.table("voiceagent_call_executions").update(update_fields).eq(

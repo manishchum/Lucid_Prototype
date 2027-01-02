@@ -69,12 +69,35 @@ class CalibrationService:
         )
 
         reviewed_calls = 0
+        call_reviewed = 0
+        call_agreements = 0
+        call_fp = 0
+        call_fn = 0
+        call_auto_fails = 0
+        call_auto_passes = 0
+
         for cal in calibration_records:
             ev = by_interaction.get(cal.interaction_id)
             if not ev:
                 continue
             reviewed_calls += 1
             metric_map = {m.metric_name: m for m in ev.metric_results}
+
+            if cal.overall_human_decision:
+                call_reviewed += 1
+                auto_dec = ev.decision
+                human_dec = cal.overall_human_decision
+                if auto_dec == "FAIL":
+                    call_auto_fails += 1
+                elif auto_dec == "PASS":
+                    call_auto_passes += 1
+
+                if human_dec == auto_dec:
+                    call_agreements += 1
+                elif auto_dec == "FAIL" and human_dec == "PASS":
+                    call_fp += 1
+                elif auto_dec == "PASS" and human_dec == "FAIL":
+                    call_fn += 1
 
             for rev in cal.metric_reviews:
                 m_res = metric_map.get(rev.metric_name)
@@ -112,9 +135,14 @@ class CalibrationService:
                     auto_passes += 1
                     bucket["false_negatives"] += 1
 
-        agreement_rate = round((agreements / total_metrics) * 100.0, 2) if total_metrics else 0.0
-        fp_rate = round((false_positives / auto_fails) * 100.0, 2) if auto_fails else 0.0
-        fn_rate = round((false_negatives / auto_passes) * 100.0, 2) if auto_passes else 0.0
+        if call_reviewed > 0:
+            agreement_rate = round((call_agreements / call_reviewed) * 100.0, 2)
+            fp_rate = round((call_fp / call_auto_fails) * 100.0, 2) if call_auto_fails else 0.0
+            fn_rate = round((call_fn / call_auto_passes) * 100.0, 2) if call_auto_passes else 0.0
+        else:
+            agreement_rate = round((agreements / total_metrics) * 100.0, 2) if total_metrics else 0.0
+            fp_rate = round((false_positives / auto_fails) * 100.0, 2) if auto_fails else 0.0
+            fn_rate = round((false_negatives / auto_passes) * 100.0, 2) if auto_passes else 0.0
 
         over_scoring: List[str] = []
         under_scoring: List[str] = []

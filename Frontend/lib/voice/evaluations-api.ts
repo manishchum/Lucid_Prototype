@@ -493,7 +493,11 @@ export async function submitCalibrationReview(payload: {
 
 export async function fetchCalibrationReport(
   evaluatorVersion = '2.0.0'
-): Promise<{ report: CalibrationReport; calibrations: CalibrationRecord[] }> {
+): Promise<{
+  report: CalibrationReport;
+  calibrations: CalibrationRecord[];
+  auto_decisions?: Record<string, { decision: EvaluationDecision; overall_score?: number | null }>;
+}> {
   const res = await fetchWithAuth(
     `${API_BASE}/api/voice/evaluations/calibrations?evaluator_version=${encodeURIComponent(evaluatorVersion)}`
   );

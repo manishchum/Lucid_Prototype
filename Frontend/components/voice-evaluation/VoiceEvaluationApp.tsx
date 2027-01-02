@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Play, RefreshCw } from 'lucide-react';
+import { Play, RefreshCw } from 'lucide-react';
 import { formatDateTime } from './eval-ui-helpers';
 import { useAuth } from '@/contexts/auth-context';
 import { useTenant } from '@/contexts/tenant-context';
@@ -37,14 +37,13 @@ export default function VoiceEvaluationApp() {
   const hasAccess = isDeveloper;
 
   const [activeTab, setActiveTab] = useState<MainTab>('overview');
-  const [dateFrom, setDateFrom] = useState<string>('');
-  const [dateTo, setDateTo] = useState<string>('');
 
   // Filter & pagination state
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [campaignFilter, setCampaignFilter] = useState<string>('all');
   const [decisionFilter, setDecisionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [sortBy, setSortBy] = useState<string>('evaluated_at');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState<number>(1);
@@ -64,6 +63,9 @@ export default function VoiceEvaluationApp() {
 
   const [calReport, setCalReport] = useState<CalibrationReport | null>(null);
   const [calRecords, setCalRecords] = useState<CalibrationRecord[]>([]);
+  const [calAutoDecisions, setCalAutoDecisions] = useState<
+    Record<string, { decision: 'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'REVIEW_REQUIRED'; overall_score?: number | null }>
+  >({});
   const [calLoading, setCalLoading] = useState<boolean>(false);
   const [calError, setCalError] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<InteractionEvaluationResult | null>(null);
@@ -130,7 +132,17 @@ export default function VoiceEvaluationApp() {
     }
   }, []);
 
+  const resultsReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const loadResults = useCallback(async () => {
+    const reqId = ++resultsReqSeqRef.current;
     setResultsLoading(true);
     setResultsError(null);
     try {
@@ -138,39 +150,37 @@ export default function VoiceEvaluationApp() {
         agent_id: agentFilter,
         campaign_id: campaignFilter,
         decision: decisionFilter,
-        date_from: dateFrom ? new Date(dateFrom).toISOString() : undefined,
-        date_to: dateTo ? new Date(`${dateTo}T23:59:59`).toISOString() : undefined,
-        search: searchQuery,
+        search: debouncedSearch,
         sort_by: sortBy,
         sort_dir: sortDir,
         page,
         page_size: pageSize,
       });
+      if (reqId !== resultsReqSeqRef.current) return;
       setResults(res.items || []);
       setTotal(res.total || 0);
       setTotalPages(res.total_pages || 1);
     } catch (err) {
+      if (reqId !== resultsReqSeqRef.current) return;
       setResultsError(err instanceof Error ? err.message : 'Failed to load evaluation results.');
     } finally {
-      setResultsLoading(false);
+      if (reqId === resultsReqSeqRef.current) {
+        setResultsLoading(false);
+      }
     }
-  }, [activeCompanyId, agentFilter, campaignFilter, decisionFilter, dateFrom, dateTo, searchQuery, sortBy, sortDir, page]);
+  }, [activeCompanyId, agentFilter, campaignFilter, decisionFilter, debouncedSearch, sortBy, sortDir, page]);
 
   const loadSummary = useCallback(async () => {
     setSummaryLoading(true);
     setSummaryError(null);
-    const fromIso = dateFrom ? new Date(dateFrom).toISOString() : undefined;
-    const toIso = dateTo ? new Date(`${dateTo}T23:59:59`).toISOString() : undefined;
     try {
       const [filteredRes, allRes] = await Promise.all([
         fetchEvaluationSummary({
           agent_id: agentFilter,
           campaign_id: campaignFilter,
-          date_from: fromIso,
-          date_to: toIso,
         }),
         campaignFilter !== 'all' || agentFilter !== 'all'
-          ? fetchEvaluationSummary({ date_from: fromIso, date_to: toIso }).catch(() => null)
+          ? fetchEvaluationSummary({}).catch(() => null)
           : Promise.resolve(null),
       ]);
       setSummary(filteredRes);
@@ -180,7 +190,7 @@ export default function VoiceEvaluationApp() {
     } finally {
       setSummaryLoading(false);
     }
-  }, [activeCompanyId, agentFilter, campaignFilter, dateFrom, dateTo]);
+  }, [activeCompanyId, agentFilter, campaignFilter]);
 
   const loadCalibration = useCallback(async () => {
     setCalLoading(true);
@@ -189,6 +199,7 @@ export default function VoiceEvaluationApp() {
       const res = await fetchCalibrationReport();
       setCalReport(res.report);
       setCalRecords(res.calibrations || []);
+      setCalAutoDecisions(res.auto_decisions || {});
     } catch (err) {
       setCalError(err instanceof Error ? err.message : 'Failed to load calibration data.');
     } finally {
@@ -333,33 +344,6 @@ export default function VoiceEvaluationApp() {
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-              {activeTab !== 'overview' && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#E2E8F0] bg-white/90 text-xs text-[#0F172A] shadow-2xs">
-                  <Calendar className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                  <input
-                    type="date"
-                    value={dateFrom}
-                    onChange={(e) => {
-                      setDateFrom(e.target.value);
-                      setPage(1);
-                    }}
-                    aria-label="Date from"
-                    className="bg-transparent focus:outline-none text-xs w-[112px]"
-                  />
-                  <span className="text-slate-300">–</span>
-                  <input
-                    type="date"
-                    value={dateTo}
-                    onChange={(e) => {
-                      setDateTo(e.target.value);
-                      setPage(1);
-                    }}
-                    aria-label="Date to"
-                    className="bg-transparent focus:outline-none text-xs w-[112px]"
-                  />
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={() => {
@@ -563,6 +547,7 @@ export default function VoiceEvaluationApp() {
           <CalibrationTab
             report={calReport}
             calibrations={calRecords}
+            autoDecisions={calAutoDecisions}
             results={results}
             loading={calLoading}
             error={calError}
@@ -602,8 +587,8 @@ export default function VoiceEvaluationApp() {
         campaigns={campaigns}
         selectedInteractionIds={selectedIds}
         failedInteractionIds={failedInteractionIds}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
+        dateFrom=""
+        dateTo=""
         profiles={profiles}
         defaultProfile={defaultProfile}
         onCompleted={() => {

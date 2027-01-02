@@ -618,6 +618,7 @@ async def list_evaluation_results(
 ) -> Dict[str, Any]:
     """List saved interaction evaluations with filtering, sorting, and pagination."""
     company_id, _ = ctx
+    search_term = (search or "").strip()
     raw_rows = _safe_query_eval_results(
         company_id=company_id,
         agent_id=agent_id,
@@ -625,7 +626,7 @@ async def list_evaluation_results(
         decision=decision,
         date_from=date_from,
         date_to=date_to,
-        search=search,
+        search=None,
     )
     grouped = _group_metric_rows_to_interactions(raw_rows)
 
@@ -648,20 +649,25 @@ async def list_evaluation_results(
     else:
         items.sort(key=lambda r: r.evaluated_at, reverse=reverse)
 
-    total = len(items)
     start = (page - 1) * page_size
-    paged = items[start : start + page_size]
-    paged_ids = [r.interaction_id for r in paged]
+    if search_term:
+        target_rows = items
+    else:
+        total = len(items)
+        paged = items[start : start + page_size]
+        target_rows = paged
+    paged_ids = [r.interaction_id for r in target_rows]
 
-    # Enrich paged rows with user_name, duration_seconds, and call_at from DB, sync logs, then Sarvam fallback
+    # Enrich target_rows with user_name, duration_seconds, and call_at from DB, sync logs, Sarvam, then users table
     meta_by_id: Dict[str, Dict[str, Any]] = {}
     phone_by_id: Dict[str, str] = {}
     if paged_ids:
         # 1. voiceagent_call_executions by interaction_id
+        emp_uid_by_iid: Dict[str, str] = {}
         try:
             ex_resp = (
                 supabase_admin.table("voiceagent_call_executions")
-                .select("interaction_id, recipient_name, recipient_phone, duration_seconds, output_agent_variables, executed_at, created_at")
+                .select("interaction_id, employee_user_id, user_identifier, recipient_name, recipient_phone, duration_seconds, final_agent_variables, output_agent_variables, executed_at, created_at")
                 .in_("interaction_id", paged_ids)
                 .execute()
             )
@@ -669,18 +675,27 @@ async def list_evaluation_results(
                 iid = str(ex.get("interaction_id") or "")
                 if not iid:
                     continue
-                out_vars = ex.get("output_agent_variables") or {}
-                if isinstance(out_vars, str):
-                    try:
-                        out_vars = json.loads(out_vars)
-                    except Exception:
-                        out_vars = {}
+                emp_uid = str(ex.get("employee_user_id") or ex.get("user_identifier") or "").strip()
+                if emp_uid:
+                    emp_uid_by_iid[iid] = emp_uid
                 uname = ex.get("recipient_name")
-                if not uname and isinstance(out_vars, dict):
-                    for k in ("user_name", "candidate_name", "full_name", "customer_name", "recipient_name", "name"):
-                        if out_vars.get(k):
-                            uname = out_vars.get(k)
-                            break
+                for var_field in ("final_agent_variables", "output_agent_variables"):
+                    if uname:
+                        break
+                    v_obj = ex.get(var_field) or {}
+                    if isinstance(v_obj, str):
+                        try:
+                            v_obj = json.loads(v_obj)
+                        except Exception:
+                            v_obj = {}
+                    if isinstance(v_obj, dict):
+                        for k in ("user_name", "candidate_name", "full_name", "customer_name", "recipient_name", "name"):
+                            if v_obj.get(k):
+                                uname = v_obj.get(k)
+                                break
+                ex_ph = str(ex.get("recipient_phone") or "").strip()
+                if ex_ph and iid not in phone_by_id:
+                    phone_by_id[iid] = ex_ph
                 dur = ex.get("duration_seconds")
                 call_ts = ex.get("executed_at") or ex.get("created_at")
                 meta_by_id[iid] = {
@@ -688,8 +703,8 @@ async def list_evaluation_results(
                     "duration_seconds": float(dur) if dur is not None else None,
                     "call_at": str(call_ts) if call_ts else None,
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("voiceagent_call_executions enrichment skipped: %s", exc)
 
         # 2. voice_agent_sync_logs by interaction_id (has metadata.user_name, user_contact, duration_seconds)
         try:
@@ -710,6 +725,16 @@ async def list_evaluation_results(
                     if lg_meta.get(k):
                         uname = str(lg_meta.get(k)).strip()
                         break
+                if not uname:
+                    for var_key in ("final_agent_variables", "output_agent_variables", "initial_agent_variables", "input_agent_variables"):
+                        nested_vars = lg_meta.get(var_key)
+                        if isinstance(nested_vars, dict):
+                            for k in ("user_name", "candidate_name", "full_name", "customer_name", "recipient_name", "name"):
+                                if nested_vars.get(k):
+                                    uname = str(nested_vars.get(k)).strip()
+                                    break
+                        if uname:
+                            break
                 ph = str(lg_meta.get("user_contact") or lg_meta.get("user_phone_number") or "").strip()
                 if ph and iid not in phone_by_id:
                     phone_by_id[iid] = ph
@@ -727,62 +752,17 @@ async def list_evaluation_results(
         except Exception:
             pass
 
-        # 3. Lookup recipient_name by phone in voiceagent_call_executions for rows still missing user_name
-        missing_phone_iids = [
-            iid for iid in paged_ids if not meta_by_id.get(iid, {}).get("user_name") and iid in phone_by_id
-        ]
-        if missing_phone_iids:
-            try:
-                import re as _re_ph
-                candidate_phones = set()
-                digits_by_iid: Dict[str, str] = {}
-                for iid in missing_phone_iids:
-                    raw_ph = phone_by_id[iid]
-                    candidate_phones.add(raw_ph)
-                    digits = _re_ph.sub(r"\D", "", raw_ph)
-                    if len(digits) == 12 and digits.startswith("91"):
-                        digits = digits[2:]
-                    if len(digits) == 10:
-                        candidate_phones.add(digits)
-                        candidate_phones.add(f"+91{digits}")
-                    digits_by_iid[iid] = digits
-                ph_rows = (
-                    supabase_admin.table("voiceagent_call_executions")
-                    .select("recipient_phone, recipient_name, created_at")
-                    .in_("recipient_phone", list(candidate_phones))
-                    .order("created_at", desc=True)
-                    .limit(200)
-                    .execute()
-                    .data
-                    or []
-                )
-                name_by_digits: Dict[str, str] = {}
-                for pr in ph_rows:
-                    rn = str(pr.get("recipient_name") or "").strip()
-                    d_ph = _re_ph.sub(r"\D", "", str(pr.get("recipient_phone") or ""))
-                    if len(d_ph) == 12 and d_ph.startswith("91"):
-                        d_ph = d_ph[2:]
-                    if rn and d_ph and d_ph not in name_by_digits:
-                        name_by_digits[d_ph] = rn
-                for iid in missing_phone_iids:
-                    matched_name = name_by_digits.get(digits_by_iid.get(iid, ""))
-                    if matched_name:
-                        existing = meta_by_id.get(iid, {})
-                        existing["user_name"] = matched_name
-                        meta_by_id[iid] = existing
-            except Exception:
-                pass
-
-        # 4. Fallback to Sarvam list_interactions for historical calls missing duration/call_at/user_name
+        # 3. Fallback to Sarvam list_interactions for historical calls missing duration/call_at/user_name/phone
         missing_agent_ids = {
             r.agent_id
-            for r in paged
+            for r in target_rows
             if r.agent_id
             and (
                 r.interaction_id not in meta_by_id
                 or meta_by_id[r.interaction_id].get("duration_seconds") is None
                 or meta_by_id[r.interaction_id].get("call_at") is None
                 or meta_by_id[r.interaction_id].get("user_name") is None
+                or r.interaction_id not in phone_by_id
             )
         }
         if missing_agent_ids:
@@ -816,9 +796,12 @@ async def list_evaluation_results(
                             or it.get("start_time")
                             or it.get("created_at")
                         )
+                        sarvam_ph = str(it.get("user_contact") or it.get("user_phone_number") or "").strip()
+                        if sarvam_ph and iid not in phone_by_id:
+                            phone_by_id[iid] = sarvam_ph
                         existing = meta_by_id.get(iid, {})
                         meta_by_id[iid] = {
-                            "user_name": existing.get("user_name") or uname,
+                            "user_name": existing.get("user_name") or uname or None,
                             "duration_seconds": existing.get("duration_seconds")
                             if existing.get("duration_seconds") is not None
                             else dur_val,
@@ -826,6 +809,157 @@ async def list_evaluation_results(
                         }
                 except Exception:
                     continue
+
+        # 4. Lookup recipient_name by phone in voiceagent_call_executions for rows still missing user_name
+        missing_phone_iids = [
+            iid for iid in paged_ids if not meta_by_id.get(iid, {}).get("user_name") and iid in phone_by_id
+        ]
+        if missing_phone_iids:
+            try:
+                import re as _re_ph
+                candidate_phones = set()
+                digits_by_iid: Dict[str, str] = {}
+                for iid in missing_phone_iids:
+                    raw_ph = phone_by_id[iid]
+                    candidate_phones.add(raw_ph)
+                    digits = _re_ph.sub(r"\D", "", raw_ph)
+                    if len(digits) == 12 and digits.startswith("91"):
+                        digits = digits[2:]
+                    if len(digits) == 10:
+                        candidate_phones.add(digits)
+                        candidate_phones.add(f"91{digits}")
+                        candidate_phones.add(f"+91{digits}")
+                    digits_by_iid[iid] = digits
+                ph_rows = (
+                    supabase_admin.table("voiceagent_call_executions")
+                    .select("recipient_phone, user_identifier, recipient_name, created_at")
+                    .eq("company_id", company_id)
+                    .in_("recipient_phone", list(candidate_phones))
+                    .not_.is_("recipient_name", "null")
+                    .order("created_at", desc=True)
+                    .limit(200)
+                    .execute()
+                    .data
+                    or []
+                )
+                if not ph_rows:
+                    # Fallback without company_id filter in case super-admin is viewing cross-company calls
+                    ph_rows = (
+                        supabase_admin.table("voiceagent_call_executions")
+                        .select("recipient_phone, user_identifier, recipient_name, created_at")
+                        .in_("recipient_phone", list(candidate_phones))
+                        .not_.is_("recipient_name", "null")
+                        .order("created_at", desc=True)
+                        .limit(200)
+                        .execute()
+                        .data
+                        or []
+                    )
+                uid_ph_rows = (
+                    supabase_admin.table("voiceagent_call_executions")
+                    .select("recipient_phone, user_identifier, recipient_name, created_at")
+                    .eq("company_id", company_id)
+                    .in_("user_identifier", list(candidate_phones))
+                    .not_.is_("recipient_name", "null")
+                    .order("created_at", desc=True)
+                    .limit(200)
+                    .execute()
+                    .data
+                    or []
+                )
+                name_by_digits: Dict[str, str] = {}
+                for pr in [*ph_rows, *uid_ph_rows]:
+                    rn = str(pr.get("recipient_name") or "").strip()
+                    raw_p = str(pr.get("recipient_phone") or pr.get("user_identifier") or "")
+                    d_ph = _re_ph.sub(r"\D", "", raw_p)
+                    if len(d_ph) == 12 and d_ph.startswith("91"):
+                        d_ph = d_ph[2:]
+                    if rn and d_ph and d_ph not in name_by_digits:
+                        name_by_digits[d_ph] = rn
+                for iid in missing_phone_iids:
+                    matched_name = name_by_digits.get(digits_by_iid.get(iid, ""))
+                    if matched_name:
+                        existing = meta_by_id.get(iid, {})
+                        existing["user_name"] = matched_name
+                        meta_by_id[iid] = existing
+            except Exception as exc:
+                logging.getLogger(__name__).warning("voiceagent_call_executions phone lookup failed: %s", exc)
+
+    # 5. Match against company users table by employee_user_id or normalized phone
+    still_missing = [iid for iid in paged_ids if not (meta_by_id.get(iid) or {}).get("user_name")]
+    if still_missing:
+        try:
+            import re as _re_u
+            u_rows = (
+                supabase_admin.table("users")
+                .select("user_id, name, phone")
+                .eq("company_id", company_id)
+                .limit(2000)
+                .execute()
+                .data
+                or []
+            )
+            name_by_uid: Dict[str, str] = {}
+            name_by_u_phone: Dict[str, str] = {}
+            for u in u_rows:
+                un = str(u.get("name") or "").strip()
+                if not un:
+                    continue
+                uid = str(u.get("user_id") or "").strip()
+                if uid:
+                    name_by_uid[uid] = un
+                up = _re_u.sub(r"\D", "", str(u.get("phone") or ""))
+                if len(up) == 12 and up.startswith("91"):
+                    up = up[2:]
+                if len(up) >= 10:
+                    name_by_u_phone[up[-10:]] = un
+            for iid in still_missing:
+                matched = name_by_uid.get(emp_uid_by_iid.get(iid, ""))
+                if not matched and iid in phone_by_id:
+                    pd = _re_u.sub(r"\D", "", phone_by_id[iid])
+                    if len(pd) == 12 and pd.startswith("91"):
+                        pd = pd[2:]
+                    if len(pd) >= 10:
+                        matched = name_by_u_phone.get(pd[-10:])
+                if matched:
+                    existing = meta_by_id.get(iid, {})
+                    existing["user_name"] = matched
+                    meta_by_id[iid] = existing
+        except Exception as exc:
+            logging.getLogger(__name__).debug("users table enrichment skipped: %s", exc)
+
+    # Fall back to phone number if no human name was found anywhere
+    for iid in paged_ids:
+        existing = meta_by_id.get(iid)
+        if existing and not existing.get("user_name") and phone_by_id.get(iid):
+            existing["user_name"] = phone_by_id[iid]
+        elif not existing and phone_by_id.get(iid):
+            meta_by_id[iid] = {"user_name": phone_by_id[iid]}
+
+    if search_term:
+        import re as _re_s
+        q_lower = search_term.lower()
+        q_digits = _re_s.sub(r"\D", "", search_term)
+
+        def _matches_search(row: InteractionEvaluationResult) -> bool:
+            iid = row.interaction_id or ""
+            if q_lower in iid.lower():
+                return True
+            uname = str((meta_by_id.get(iid) or {}).get("user_name") or "")
+            if q_lower in uname.lower():
+                return True
+            ph = phone_by_id.get(iid, "")
+            if ph and q_lower in ph.lower():
+                return True
+            if q_digits and len(q_digits) >= 3:
+                ph_digits = _re_s.sub(r"\D", "", ph)
+                if q_digits in ph_digits:
+                    return True
+            return False
+
+        items = [r for r in items if _matches_search(r)]
+        total = len(items)
+        paged = items[start : start + page_size]
 
     import re as _re
     _iid_ts_re = _re.compile(r"^(\d{4})(\d{2})(\d{2})/[^-]+-(\d{2}:\d{2}:\d{2})-")
@@ -1105,9 +1239,21 @@ async def get_calibration_report(
         calibration_records=cal_records,
         evaluator_version=evaluator_version,
     )
+    auto_decisions: Dict[str, Dict[str, Any]] = {}
+    for ev in eval_results:
+        ev_ts = ev.evaluated_at.isoformat() if ev.evaluated_at else ""
+        prev = auto_decisions.get(ev.interaction_id)
+        if not prev or ev_ts > prev["evaluated_at"]:
+            auto_decisions[ev.interaction_id] = {
+                "decision": ev.decision,
+                "overall_score": _compute_overall_score(ev),
+                "evaluated_at": ev_ts,
+            }
+
     return {
         "report": report.model_dump(mode="json"),
         "calibrations": [c.model_dump(mode="json") for c in cal_records],
+        "auto_decisions": auto_decisions,
     }
 
 

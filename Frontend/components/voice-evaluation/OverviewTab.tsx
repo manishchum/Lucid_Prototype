@@ -452,7 +452,7 @@ export function OverviewTab({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="Search by Interaction ID"
+                  placeholder="Search by Interaction ID, Name, or Phone"
                   className="w-full pl-8 pr-3 py-2 text-xs rounded-[10px] border border-[#E2E8F0] bg-white/85 backdrop-blur-[12px] text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
