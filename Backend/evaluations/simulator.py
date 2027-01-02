@@ -53,7 +53,12 @@ def _parse_json_obj(text: str) -> Dict[str, Any]:
     fence = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.DOTALL)
     if fence:
         cleaned = fence.group(1)
-    return json.loads(cleaned)
+    data = json.loads(cleaned)
+    if isinstance(data, list):
+        if len(data) == 1 and isinstance(data[0], dict) and "turns" in data[0]:
+            return data[0]
+        return {"turns": data}
+    return data if isinstance(data, dict) else {}
 
 
 async def simulate_persona_conversation(
@@ -95,6 +100,8 @@ async def simulate_persona_conversation(
 
     turns: List[NormalizedTurn] = []
     for idx, t in enumerate(raw_turns, start=1):
+        if not isinstance(t, dict):
+            continue
         role = str(t.get("role") or "user").lower()
         if role not in ("assistant", "user", "system"):
             role = "user"
@@ -122,13 +129,18 @@ async def run_adversarial_simulation(
     brand_name: str = "Lucid",
     campaign_id: Optional[str] = None,
     campaign_name: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Simulate edge-case personas and evaluate each with VoiceEvaluator."""
+    from evaluations.services.evaluation_service import EvaluationService
+
     evaluator = VoiceCallEvaluator()
+    active_metrics = EvaluationService.load_metrics_from_db(company_id=company_id, active_only=True)
     profile = EvaluationProfile(
         expected_brand_name=brand_name,
         agent_prompt=system_prompt,
         campaign_id=campaign_id,
+        metrics_config=active_metrics,
     )
 
     targets: List[tuple[str, Optional[str]]] = [(p, None) for p in personas if p in PERSONA_PRESETS]

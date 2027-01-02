@@ -542,6 +542,57 @@ export async function deleteEvaluationProfile(profileId: string): Promise<{ ok: 
   return parseJsonOrThrow(res);
 }
 
+export async function fetchEvaluationMetrics(
+  activeOnly = false
+): Promise<{ metrics: MetricRuleConfig[] }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/evaluations/metrics?active_only=${activeOnly ? 'true' : 'false'}`
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function createEvaluationMetric(
+  payload: MetricRuleConfig
+): Promise<{ ok: boolean; metric: MetricRuleConfig }> {
+  const res = await fetchWithAuth(`${API_BASE}/api/voice/evaluations/metrics`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      display_name: payload.display_name || payload.metric_name,
+      is_active: payload.is_active ?? payload.enabled ?? true,
+    }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateEvaluationMetric(
+  metricId: string,
+  payload: MetricRuleConfig
+): Promise<{ ok: boolean; metric: MetricRuleConfig }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/evaluations/metrics/${encodeURIComponent(metricId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        display_name: payload.display_name || payload.metric_name,
+        is_active: payload.is_active ?? payload.enabled ?? true,
+      }),
+    }
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteEvaluationMetric(metricId: string): Promise<{ ok: boolean }> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/api/voice/evaluations/metrics/${encodeURIComponent(metricId)}`,
+    { method: 'DELETE' }
+  );
+  return parseJsonOrThrow(res);
+}
+
 export interface SimulationItem {
   persona_key: string;
   persona_label: string;

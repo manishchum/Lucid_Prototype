@@ -1,15 +1,16 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Save, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Check, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
-  createEvaluationProfile,
-  deleteEvaluationProfile,
-  updateEvaluationProfile,
+  createEvaluationMetric,
+  deleteEvaluationMetric,
+  fetchEvaluationMetrics,
+  updateEvaluationMetric,
   type EvaluationProfileConfig,
   type MetricRuleConfig,
+  type Severity,
 } from '@/lib/voice/evaluations-api';
-import { formatMetricName } from './eval-ui-helpers';
 
 interface EvaluationProfilesTabProps {
   defaultProfile: EvaluationProfileConfig | null;
@@ -18,154 +19,143 @@ interface EvaluationProfilesTabProps {
   onProfilesChanged?: () => void;
 }
 
-function buildInitialMetrics(profile: EvaluationProfileConfig | null): MetricRuleConfig[] {
-  if (profile?.metrics_config && profile.metrics_config.length > 0) {
-    return profile.metrics_config;
-  }
-  const thresholds = profile?.thresholds || {};
-  return Object.entries(thresholds).map(([metric_name, threshold]) => ({
-    metric_name,
-    display_name: formatMetricName(metric_name),
+const EVALUATOR_LABELS: Record<MetricRuleConfig['evaluator_type'], string> = {
+  llm_transcript: 'LLM Transcript',
+  summary_comparison: 'Summary Comparison',
+  audio: 'Audio',
+};
+
+const PROVIDER_LABELS: Record<string, string> = {
+  '': 'Default (.env)',
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  litellm: 'LiteLLM',
+};
+
+function makeEmptyMetric(sortOrder: number): MetricRuleConfig {
+  return {
+    metric_name: '',
+    display_name: '',
     is_active: true,
     enabled: true,
-    evaluator_type: metric_name === 'background_noise' ? 'audio' : 'llm_transcript',
+    evaluator_type: 'llm_transcript',
     prompt: '',
-    threshold,
-    blocking: metric_name !== 'background_noise',
-    severity_on_fail: metric_name === 'guardrail_compliance' ? 'high' : 'medium',
+    threshold: 0.7,
+    blocking: true,
+    severity_on_fail: 'medium',
     failure_category: 'custom_rule_violation',
-  }));
+    sort_order: sortOrder,
+    judge_provider: null,
+    judge_model: null,
+  };
 }
 
 export function EvaluationProfilesTab({
   defaultProfile,
-  profiles,
   loading,
   onProfilesChanged,
 }: EvaluationProfilesTabProps) {
-  const [selectedId, setSelectedId] = useState<string>('new');
-  const [name, setName] = useState('custom_voice_profile');
-  const [version, setVersion] = useState('1.0.0');
   const [metrics, setMetrics] = useState<MetricRuleConfig[]>([]);
+  const [metricsLoading, setMetricsLoading] = useState(true);
+  const [editingKey, setEditingKey] = useState<string | null>(null); // metric id or '__new__'
+  const [draft, setDraft] = useState<MetricRuleConfig | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (profiles.length > 0 && selectedId === 'new') {
-      const first = profiles[0];
-      setSelectedId(first.id || 'new');
-      setName(first.name);
-      setVersion(first.version);
-      setMetrics(buildInitialMetrics(first));
-    } else if (selectedId === 'new' && defaultProfile) {
-      setName('custom_voice_profile');
-      setVersion('1.0.0');
-      setMetrics(buildInitialMetrics(defaultProfile));
+  const loadMetrics = useCallback(async () => {
+    setMetricsLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchEvaluationMetrics(false);
+      const list = (res.metrics || []).map((m) => ({
+        ...m,
+        is_active: m.is_active ?? m.enabled ?? true,
+        enabled: m.is_active ?? m.enabled ?? true,
+      }));
+      setMetrics(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load metrics from database.');
+    } finally {
+      setMetricsLoading(false);
     }
-  }, [profiles, defaultProfile, selectedId]);
+  }, []);
 
-  const handleSelectProfile = (id: string) => {
+  useEffect(() => {
+    void loadMetrics();
+  }, [loadMetrics]);
+
+  const startAdd = () => {
     setStatusMsg(null);
     setErrorMsg(null);
-    setSelectedId(id);
-    if (id === 'new') {
-      setName('custom_voice_profile');
-      setVersion('1.0.0');
-      setMetrics(buildInitialMetrics(defaultProfile));
-      return;
-    }
-    const found = profiles.find((p) => p.id === id);
-    if (found) {
-      setName(found.name);
-      setVersion(found.version);
-      setMetrics(buildInitialMetrics(found));
-    }
+    setConfirmingDeleteId(null);
+    setEditingKey('__new__');
+    setDraft(makeEmptyMetric(metrics.length + 1));
   };
 
-  const updateRule = (idx: number, patch: Partial<MetricRuleConfig>) => {
-    setMetrics((prev) => prev.map((m, i) => (i === idx ? { ...m, ...patch } : m)));
+  const startEdit = (m: MetricRuleConfig) => {
+    setStatusMsg(null);
+    setErrorMsg(null);
+    setConfirmingDeleteId(null);
+    setEditingKey(m.id || m.metric_name);
+    setDraft({ ...m });
   };
 
-  const handleAddRule = () => {
-    setMetrics((prev) => [
-      ...prev,
-      {
-        metric_name: `custom_rule_${prev.length + 1}`,
-        display_name: `Custom Rule ${prev.length + 1}`,
-        enabled: true,
-        evaluator_type: 'llm_transcript',
-        prompt: 'Evaluate whether the agent followed this rule accurately and politely.',
-        threshold: 0.7,
-        blocking: true,
-        severity_on_fail: 'medium',
-        failure_category: 'custom_rule_violation',
-      },
-    ]);
+  const cancelEdit = () => {
+    setEditingKey(null);
+    setDraft(null);
+    setErrorMsg(null);
   };
 
-  const handleRemoveRule = (idx: number) => {
-    setMetrics((prev) => prev.filter((_, i) => i !== idx));
-  };
-
-  const handleSave = async () => {
-    if (!name.trim()) {
-      setErrorMsg('Profile name is required.');
+  const handleConfirmSave = async () => {
+    if (!draft) return;
+    if (!draft.metric_name.trim() || !draft.prompt.trim()) {
+      setErrorMsg('Metric Key and Evaluation Prompt are required.');
       return;
     }
     setSaving(true);
-    setStatusMsg(null);
     setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      const thresholds: Record<string, number> = {};
-      for (const m of metrics) {
-        thresholds[m.metric_name] = m.threshold;
-      }
-      const base =
-        (selectedId !== 'new' ? profiles.find((p) => p.id === selectedId) : null) || defaultProfile;
-      const payload: EvaluationProfileConfig = {
-        name: name.trim(),
-        version: version.trim() || '1.0.0',
-        agent_id: base?.agent_id ?? null,
-        campaign_id: base?.campaign_id ?? null,
-        agent_prompt: base?.agent_prompt ?? null,
-        guardrails: base?.guardrails || [],
-        required_questions: base?.required_questions || [],
-        expected_flow_steps: base?.expected_flow_steps || [],
-        language_requirements: base?.language_requirements ?? null,
-        summary_required_fields: base?.summary_required_fields || ['call_summary'],
-        thresholds,
-        metrics_config: metrics,
-        is_active: true,
+      const payload: MetricRuleConfig = {
+        ...draft,
+        metric_name: draft.metric_name.trim().toLowerCase().replace(/\s+/g, '_'),
+        display_name: (draft.display_name || draft.metric_name).trim(),
+        is_active: draft.is_active ?? draft.enabled ?? true,
       };
-
-      if (selectedId !== 'new') {
-        await updateEvaluationProfile(selectedId, payload);
-        setStatusMsg('Profile saved to database.');
-      } else {
-        const res = await createEvaluationProfile(payload);
-        if (res.profile?.id) setSelectedId(res.profile.id);
-        setStatusMsg('New evaluation profile created in database.');
+      if (editingKey === '__new__') {
+        await createEvaluationMetric(payload);
+        setStatusMsg(`Created metric "${payload.display_name}".`);
+      } else if (draft.id) {
+        await updateEvaluationMetric(draft.id, payload);
+        setStatusMsg(`Updated metric "${payload.display_name}".`);
       }
+      setEditingKey(null);
+      setDraft(null);
+      await loadMetrics();
       onProfilesChanged?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save profile.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save metric to database.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async () => {
-    if (selectedId === 'new') return;
+  const handleConfirmDelete = async (m: MetricRuleConfig) => {
+    if (!m.id) return;
     setSaving(true);
     setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      await deleteEvaluationProfile(selectedId);
-      setSelectedId('new');
-      setStatusMsg('Profile deleted.');
+      await deleteEvaluationMetric(m.id);
+      setConfirmingDeleteId(null);
+      setStatusMsg(`Deleted metric "${m.display_name || m.metric_name}".`);
+      await loadMetrics();
       onProfilesChanged?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete profile.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete metric.');
     } finally {
       setSaving(false);
     }
@@ -173,216 +163,402 @@ export function EvaluationProfilesTab({
 
   if (loading) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-500">
-        Loading evaluation profiles...
+      <div className="bg-white/80 backdrop-blur-[18px] border border-[#E2E8F0]/80 rounded-[16px] p-8 text-center text-sm text-slate-500">
+        Loading evaluation configuration...
       </div>
     );
   }
 
   return (
     <div className="space-y-5 text-xs">
-      <div className="p-4 rounded-[16px] border border-[#E2E8F0]/80 bg-white/75 backdrop-blur-[18px] text-[#64748B] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.04)]">
-        Configure DB-driven evaluation rules in <code className="font-mono text-slate-800">voice_evaluation_profiles</code>.
-        Turn metrics on/off, adjust thresholds, edit evaluation prompts, or add new custom rules without code changes.
-      </div>
-
-      {/* DB Profile Editor */}
+      {/* Evaluation Metrics Catalog */}
       <section className="bg-white/80 backdrop-blur-[18px] border border-[#E2E8F0]/80 rounded-[16px] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.05)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <select
-              value={selectedId}
-              onChange={(e) => handleSelectProfile(e.target.value)}
-              className="rounded-md border border-slate-200 px-3 py-1.5 text-xs bg-white font-medium text-slate-800"
-            >
-              {profiles.map((p) => (
-                <option key={p.id || `${p.name}-${p.version}`} value={p.id || ''}>
-                  {p.name} (v{p.version})
-                </option>
-              ))}
-              <option value="new">+ Create New DB Profile</option>
-            </select>
-
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Profile name"
-              className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs w-48"
-            />
-            <input
-              type="text"
-              value={version}
-              onChange={(e) => setVersion(e.target.value)}
-              placeholder="Version"
-              className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs w-24 font-mono"
-            />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Evaluation Metrics</h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Stored in <code className="font-mono text-slate-700">voice_evaluation_metrics</code>. Only{' '}
+              <code className="font-mono text-slate-700">Active</code> metrics are evaluated and shown in the dashboard.
+            </p>
           </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleAddRule}
-              className="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Rule
-            </button>
-            {selectedId !== 'new' && (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={saving}
-                className="px-2.5 py-1.5 rounded-md border border-red-200 text-red-600 hover:bg-red-50 inline-flex items-center gap-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={saving}
-              className="px-3.5 py-1.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" /> {saving ? 'Saving...' : 'Save Profile'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={startAdd}
+            disabled={editingKey === '__new__' || saving}
+            className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Metric
+          </button>
         </div>
 
         {statusMsg && (
-          <div className="p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700">
+          <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700">
             {statusMsg}
           </div>
         )}
         {errorMsg && (
-          <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-red-700">
+          <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
             {errorMsg}
           </div>
         )}
 
-        <div className="space-y-3">
-          {metrics.map((rule, idx) => (
-            <div
-              key={`${rule.metric_name}-${idx}`}
-              className={`p-3.5 rounded-lg border ${
-                (rule.is_active ?? rule.enabled ?? true) ? 'border-slate-200 bg-white' : 'border-slate-200/60 bg-slate-50 opacity-70'
-              } space-y-2.5`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
-                    <input
-                      type="checkbox"
-                      checked={rule.is_active ?? rule.enabled ?? true}
-                      onChange={(e) => updateRule(idx, { is_active: e.target.checked, enabled: e.target.checked })}
-                      className="rounded border-slate-300"
-                    />
-                    Active
-                  </label>
+        {/* New Metric Form (only when + Add Metric is clicked) */}
+        {editingKey === '__new__' && draft && (
+          <MetricEditCard
+            draft={draft}
+            isNew
+            saving={saving}
+            onChange={(patch) => setDraft((prev) => (prev ? { ...prev, ...patch } : prev))}
+            onCancel={cancelEdit}
+            onConfirmSave={handleConfirmSave}
+          />
+        )}
 
-                  <input
-                    type="text"
-                    value={rule.metric_name}
-                    onChange={(e) =>
-                      updateRule(idx, {
-                        metric_name: e.target.value.toLowerCase().replace(/\s+/g, '_'),
-                      })
-                    }
-                    placeholder="metric_key"
-                    className="rounded border border-slate-200 px-2 py-1 font-mono text-xs w-44"
+        {metricsLoading ? (
+          <div className="py-8 text-center text-slate-500">Loading metrics from database...</div>
+        ) : metrics.length === 0 && editingKey !== '__new__' ? (
+          <div className="py-8 text-center text-slate-500">
+            No metrics configured in <code className="font-mono">voice_evaluation_metrics</code>. Click &ldquo;Add Metric&rdquo; to create one.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {metrics.map((m) => {
+              const rowKey = m.id || m.metric_name;
+              const isEditing = editingKey === rowKey;
+              const isActive = m.is_active ?? m.enabled ?? true;
+              const isConfirmingDelete = Boolean(m.id && confirmingDeleteId === m.id);
+
+              if (isEditing && draft) {
+                return (
+                  <MetricEditCard
+                    key={rowKey}
+                    draft={draft}
+                    isNew={false}
+                    saving={saving}
+                    onChange={(patch) => setDraft((prev) => (prev ? { ...prev, ...patch } : prev))}
+                    onCancel={cancelEdit}
+                    onConfirmSave={handleConfirmSave}
                   />
+                );
+              }
 
-                  <select
-                    value={rule.evaluator_type}
-                    onChange={(e) =>
-                      updateRule(idx, {
-                        evaluator_type: e.target.value as MetricRuleConfig['evaluator_type'],
-                      })
-                    }
-                    className="rounded border border-slate-200 px-2 py-1 text-xs bg-white"
-                  >
-                    <option value="llm_transcript">LLM Transcript Rule</option>
-                    <option value="summary_comparison">Summary Comparison Rule</option>
-                    <option value="audio">Audio Rule</option>
-                  </select>
+              return (
+                <div
+                  key={rowKey}
+                  className={`rounded-[14px] border p-4 transition-colors ${
+                    isActive
+                      ? 'border-slate-200/90 bg-white shadow-[0_2px_10px_-4px_rgba(15,23,42,0.04)]'
+                      : 'border-slate-200/60 bg-slate-50/70 opacity-75'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-900">
+                          {m.display_name || m.metric_name}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono text-[11px]">
+                          {m.metric_name}
+                        </span>
+                        {isActive ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-medium">
+                            Active
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-medium">
+                            Inactive
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                        <span>
+                          Type:{' '}
+                          <strong className="font-medium text-slate-700">
+                            {EVALUATOR_LABELS[m.evaluator_type] || m.evaluator_type}
+                          </strong>
+                        </span>
+                        <span>
+                          Threshold:{' '}
+                          <strong className="font-mono font-medium text-slate-700">
+                            {Number(m.threshold).toFixed(2)}
+                          </strong>
+                        </span>
+                        <span>
+                          Judge:{' '}
+                          <strong className="font-medium text-slate-700">
+                            {PROVIDER_LABELS[m.judge_provider || ''] || m.judge_provider}
+                            {m.judge_model ? ` (${m.judge_model})` : ''}
+                          </strong>
+                        </span>
+                        <span>
+                          Fail Severity:{' '}
+                          <strong className="font-medium capitalize text-slate-700">
+                            {m.severity_on_fail}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1">
+                          <span className="text-[11px] text-red-700 font-medium">Delete from DB?</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingDeleteId(null)}
+                            disabled={saving}
+                            className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-[11px]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDelete(m)}
+                            disabled={saving}
+                            className="px-2 py-0.5 rounded bg-red-600 text-white hover:bg-red-700 text-[11px] font-medium disabled:opacity-50"
+                          >
+                            {saving ? 'Deleting...' : 'Confirm'}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startEdit(m)}
+                            disabled={saving}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          {m.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmingDeleteId(m.id!);
+                                cancelEdit();
+                              }}
+                              disabled={saving}
+                              className="px-2.5 py-1.5 rounded-lg border border-red-200/80 bg-white hover:bg-red-50 text-red-600 font-medium inline-flex items-center gap-1"
+                              title="Delete metric"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="mt-3 text-xs text-slate-600 leading-relaxed whitespace-pre-line bg-slate-50/70 rounded-lg border border-slate-100 px-3 py-2.5">
+                    {m.prompt}
+                  </p>
                 </div>
-
-                <div className="flex items-center gap-3">
-                  <label className="flex items-center gap-1.5 text-slate-700">
-                    Threshold:
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={rule.threshold}
-                      onChange={(e) =>
-                        updateRule(idx, {
-                          threshold: Math.min(1, Math.max(0, Number(e.target.value) || 0)),
-                        })
-                      }
-                      className="w-16 rounded border border-slate-200 px-2 py-1 font-mono text-xs"
-                    />
-                  </label>
-
-                  <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={rule.blocking}
-                      onChange={(e) => updateRule(idx, { blocking: e.target.checked })}
-                      className="rounded border-slate-300"
-                    />
-                    Gating
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveRule(idx)}
-                    className="p-1 text-slate-400 hover:text-red-600"
-                    title="Remove rule"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <textarea
-                  rows={2}
-                  value={rule.prompt}
-                  onChange={(e) => updateRule(idx, { prompt: e.target.value })}
-                  placeholder={
-                    rule.evaluator_type === 'builtin'
-                      ? 'Optional: leave blank to use default built-in prompt, or enter custom prompt to override from DB...'
-                      : 'Enter evaluation prompt / criteria for this rule...'
-                  }
-                  className="w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
-                />
-              </div>
-            </div>
-          ))}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
-      {/* Tier 1: Global Guardrails */}
-      <section className="bg-white/80 backdrop-blur-[18px] border border-[#E2E8F0]/80 rounded-[16px] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.05)] p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Lock className="w-3.5 h-3.5 text-slate-500" />
-            <h3 className="text-sm font-semibold text-slate-900">Global Guardrails Baseline</h3>
-          </div>
-          {defaultProfile && (
+      {/* Global Guardrails Baseline (Read-Only Reference) */}
+      {defaultProfile && (
+        <section className="bg-white/80 backdrop-blur-[18px] border border-[#E2E8F0]/80 rounded-[16px] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.05)] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-slate-500" />
+              <h3 className="text-sm font-semibold text-slate-900">Global Guardrails Baseline</h3>
+            </div>
             <span className="font-mono text-slate-500">
               {defaultProfile.name} v{defaultProfile.version}
             </span>
-          )}
+          </div>
+          <ul className="space-y-1.5 text-slate-700 list-disc pl-5">
+            {defaultProfile.guardrails.map((g, i) => (
+              <li key={i}>{g}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function MetricEditCard({
+  draft,
+  isNew,
+  saving,
+  onChange,
+  onCancel,
+  onConfirmSave,
+}: {
+  draft: MetricRuleConfig;
+  isNew: boolean;
+  saving: boolean;
+  onChange: (patch: Partial<MetricRuleConfig>) => void;
+  onCancel: () => void;
+  onConfirmSave: () => void;
+}) {
+  const isActive = draft.is_active ?? draft.enabled ?? true;
+  return (
+    <div className="rounded-[14px] border-2 border-[#2563EB]/40 bg-blue-50/20 p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="text-sm font-semibold text-slate-900">
+            {isNew ? 'New Evaluation Metric' : `Editing: ${draft.display_name || draft.metric_name}`}
+          </span>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1 rounded-full border border-slate-200 bg-white text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={isActive}
+              onChange={(e) => onChange({ is_active: e.target.checked, enabled: e.target.checked })}
+              className="rounded border-slate-300 text-[#2563EB]"
+            />
+            Active
+          </label>
         </div>
 
-        <ul className="list-disc pl-5 space-y-1 text-slate-700">
-          {(defaultProfile?.guardrails || []).map((g, i) => (
-            <li key={i}>{g}</li>
-          ))}
-        </ul>
-      </section>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={saving}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1"
+          >
+            <X className="w-3.5 h-3.5" /> Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirmSave}
+            disabled={saving}
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" /> {saving ? 'Saving to DB...' : 'Confirm & Save'}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Metric Key
+          </span>
+          <input
+            type="text"
+            value={draft.metric_name}
+            onChange={(e) =>
+              onChange({ metric_name: e.target.value.toLowerCase().replace(/\s+/g, '_') })
+            }
+            placeholder="e.g. conversation_flow"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Display Name
+          </span>
+          <input
+            type="text"
+            value={draft.display_name || ''}
+            onChange={(e) => onChange({ display_name: e.target.value })}
+            placeholder="e.g. Conversation Flow"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Evaluator Type
+          </span>
+          <select
+            value={draft.evaluator_type}
+            onChange={(e) =>
+              onChange({ evaluator_type: e.target.value as MetricRuleConfig['evaluator_type'] })
+            }
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          >
+            <option value="llm_transcript">LLM Transcript</option>
+            <option value="summary_comparison">Summary Comparison</option>
+            <option value="audio">Audio</option>
+          </select>
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Pass Threshold (0–1)
+          </span>
+          <input
+            type="number"
+            min={0}
+            max={1}
+            step={0.05}
+            value={draft.threshold}
+            onChange={(e) =>
+              onChange({ threshold: Math.min(1, Math.max(0, Number(e.target.value) || 0)) })
+            }
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Judge Provider
+          </span>
+          <select
+            value={draft.judge_provider || ''}
+            onChange={(e) => onChange({ judge_provider: e.target.value || null })}
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          >
+            <option value="">Default (.env)</option>
+            <option value="gemini">Gemini</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="litellm">LiteLLM</option>
+          </select>
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Judge Model
+          </span>
+          <input
+            type="text"
+            value={draft.judge_model || ''}
+            onChange={(e) => onChange({ judge_model: e.target.value || null })}
+            placeholder="Default model"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Severity on Fail
+          </span>
+          <select
+            value={draft.severity_on_fail}
+            onChange={(e) => onChange({ severity_on_fail: e.target.value as Severity })}
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#2563EB]"
+          >
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+      </div>
+
+      <label className="block space-y-1">
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-500">
+          Evaluation Prompt
+        </span>
+        <textarea
+          rows={5}
+          value={draft.prompt}
+          onChange={(e) => onChange({ prompt: e.target.value })}
+          placeholder="Enter evaluation prompt..."
+          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs leading-relaxed text-slate-800 focus:outline-none focus:border-[#2563EB]"
+        />
+      </label>
     </div>
   );
 }

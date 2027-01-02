@@ -1346,7 +1346,7 @@ async def update_evaluation_metric(
             supabase_admin.table("voice_evaluation_metrics")
             .update(updates)
             .eq("id", metric_id)
-            .eq("company_id", company_id)
+            .or_(f"company_id.eq.{company_id},company_id.is.null")
             .execute()
         )
         if not resp.data:
@@ -1371,7 +1371,7 @@ async def toggle_evaluation_metric(
             supabase_admin.table("voice_evaluation_metrics")
             .update({"is_active": is_active, "updated_at": datetime.now(timezone.utc).isoformat()})
             .eq("id", metric_id)
-            .eq("company_id", company_id)
+            .or_(f"company_id.eq.{company_id},company_id.is.null")
             .execute()
         )
         if not resp.data:
@@ -1391,7 +1391,7 @@ async def delete_evaluation_metric(
     """Delete a metric from voice_evaluation_metrics."""
     company_id, _ = ctx
     try:
-        supabase_admin.table("voice_evaluation_metrics").delete().eq("id", metric_id).eq("company_id", company_id).execute()
+        supabase_admin.table("voice_evaluation_metrics").delete().eq("id", metric_id).or_(f"company_id.eq.{company_id},company_id.is.null").execute()
         return {"ok": True}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to delete metric: {exc}") from exc
@@ -1431,6 +1431,7 @@ async def simulate_adversarial_calls(
             brand_name=body.brand_name or "Lucid",
             campaign_id=body.campaign_id,
             campaign_name=body.campaign_name,
+            company_id=_company_id,
         )
         return {"items": items, "total": len(items)}
     except Exception as exc:
